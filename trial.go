@@ -1,0 +1,925 @@
+package assay
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"maps"
+	"math/rand/v2"
+	"os"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/greatliontech/assay/internal/choicetree"
+	"github.com/greatliontech/assay/internal/ir"
+	"github.com/greatliontech/assay/internal/shrink"
+)
+
+type execMode uint8
+
+const (
+	modeAuto execMode = iota
+	modeMustExhaust
+	modeAdaptiveReplay
+	modeStrictReplay
+	modeMakeFuzz
+	modeStandaloneBridge
+)
+
+type trialOutcome uint8
+
+const (
+	outcomePass trialOutcome = iota
+	outcomeDiscard
+	outcomeUnexpectedGoexit
+	outcomeFail
+)
+
+type capturedDraw struct {
+	label string
+	value string
+}
+
+type recordedDiag struct {
+	site string
+	msg  string
+}
+
+type driverTelemetryKind uint8
+
+const (
+	driverEvExecuted driverTelemetryKind = iota
+	driverEvIneligible
+	driverEvEarlyStop
+)
+
+type driverTelemetryEvent struct {
+	kind     driverTelemetryKind
+	phaseIdx int
+	opName   string
+}
+
+type driverPhaseKey struct {
+	driverSite string
+	ordinal    int
+}
+
+type trialDriverPhase struct {
+	key      driverPhaseKey
+	maxSteps int
+	executed int
+}
+
+// T is the per-trial execution context passed to property functions, Custom
+// generators, and state-machine callbacks. T implements TB without embedding
+// testing.TB and intentionally omits Skip, Skipf, SkipNow, Setenv, Chdir, and
+// Parallel.
+type T struct {
+	env            *runnerEnv
+	outerTB        TB
+	mode           execMode
+	standalone     bool
+	outerWasFailed bool
+	active         atomic.Bool
+
+	// Trial-goroutine Choice-IR state.
+	rng            *rand.Rand
+	walk           *choicetree.WalkCursor
+	hintCursor     *shrink.ReplayCursor
+	hintEnabled    bool
+	hintSpanDepth  int
+	adaptive       *shrink.ReplayCursor
+	strict         *strictReplayCursor
+	fuzz           *fuzzDecoder
+	tape           shrink.Tape
+	recordMeta     bool
+	swarmEnabled   bool
+	swarmMasks     map[*byte][]bool
+	permGroupSeq   uint32
+	drawDepth      int
+	drawCalls      int
+	recSpanDepth   int
+	spanKindStack  []ir.SpanKind
+	execGuardDepth int
+	captureDraws   bool
+	capturedDraws  []capturedDraw
+	shrinkRejected bool
+
+	// Per-trial state-machine driver accounting.
+	driverPhases []trialDriverPhase
+	driverEvents []driverTelemetryEvent
+
+	// Mutex-synchronized TB and property state shared with child goroutines.
+	mu                  sync.Mutex
+	helpers             map[string]struct{}
+	logBuf              bytes.Buffer
+	failed              bool
+	failureCount        int
+	errors              []recordedDiag
+	cleanups            []func()
+	ctx                 context.Context
+	cancel              context.CancelFunc
+	inCleanup           bool
+	stepIntentionalExit bool
+	unexpectedGoexit    bool
+	discarded           bool
+	discardReason       string
+	filterCapDiscard    bool
+	contractErr         string
+	replayDivergeMsg    string
+
+	explicitVerdict    string
+	hasExplicitVerdict bool
+	autoVerdict        verdictKey
+	autoDisplaySite    string
+
+	trialLabels     map[string]struct{}
+	trialTargets    map[string]float64
+	onFailure       []func() string
+	standaloneFired int
+}
+
+const trialGoroutineEntryFunc = "github.com/greatliontech/assay.(*T).runTrialGoroutine"
+
+var _ TB = (*T)(nil)
+
+func (t *T) requireActive(op string) {
+	if !t.active.Load() {
+		panic("assay: " + op + " called on inactive *T")
+	}
+}
+
+type trialOutputWriter struct {
+	t *T
+}
+
+func (w trialOutputWriter) Write(p []byte) (int, error) {
+	w.t.requireActive("Output.Write")
+	if w.t.standalone {
+		return w.t.outerTB.Output().Write(p)
+	}
+	w.t.mu.Lock()
+	defer w.t.mu.Unlock()
+	return w.t.logBuf.Write(p)
+}
+
+// Helper marks the calling function as a test helper function when resolving
+// failure verdict and display call sites.
+func (t *T) Helper() {
+	if !t.active.Load() {
+		return
+	}
+	if t.standalone {
+		t.outerTB.Helper()
+		return
+	}
+	var pcs [16]uintptr
+	n := runtime.Callers(1, pcs[:])
+	t.recordHelperFromPCs(pcs[:n])
+}
+
+func (t *T) recordHelperFromPCs(pcs []uintptr) {
+	fn := helperFuncFromPCs(pcs)
+	if fn == "" {
+		return
+	}
+	t.mu.Lock()
+	if t.helpers == nil {
+		t.helpers = make(map[string]struct{}, 4)
+	}
+	t.helpers[fn] = struct{}{}
+	t.mu.Unlock()
+}
+
+// Name returns the enclosing outer TB's test name.
+func (t *T) Name() string {
+	if t.outerTB == nil {
+		return ""
+	}
+	return t.outerTB.Name()
+}
+
+// Context returns a trial-scoped context cancelled immediately before
+// per-trial Cleanup callbacks execute (returning an already-cancelled context
+// if first called inside a Cleanup callback or after trial completion).
+func (t *T) Context() context.Context {
+	if t.standalone {
+		return t.outerTB.Context()
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.ctx == nil {
+		parent := context.Background()
+		if t.env != nil && t.env.parentCtx != nil {
+			parent = t.env.parentCtx
+		}
+		t.ctx, t.cancel = context.WithCancel(parent)
+		if t.inCleanup || !t.active.Load() {
+			t.cancel()
+		}
+	}
+	return t.ctx
+}
+
+// TempDir creates a fresh, distinct isolated temporary directory removed in
+// per-trial Cleanup.
+func (t *T) TempDir() string {
+	t.requireActive("TempDir")
+	if t.standalone {
+		return t.outerTB.TempDir()
+	}
+	base := t.env.lazyBaseTempDir()
+	dir, err := os.MkdirTemp(base, "trial-*")
+	if err != nil {
+		msg := "TempDir creation failed: " + err.Error()
+		if !t.onTrialGoroutine() {
+			t.recordContractFailure(msg)
+			return ""
+		}
+		t.failContract(msg)
+	}
+	t.Cleanup(func() {
+		_ = os.RemoveAll(dir)
+	})
+	return dir
+}
+
+// Cleanup registers fn to execute in LIFO order when the trial finishes.
+// Panics if fn == nil or t is inactive.
+func (t *T) Cleanup(fn func()) {
+	if fn == nil {
+		panic("assay: Cleanup requires non-nil callback")
+	}
+	t.requireActive("Cleanup")
+	if t.standalone {
+		t.outerTB.Cleanup(fn)
+		return
+	}
+	t.mu.Lock()
+	t.cleanups = append(t.cleanups, fn)
+	t.mu.Unlock()
+}
+
+// Output returns a mutex-synchronized io.Writer buffered with trial logs and
+// emitted strictly on the final minimized counterexample.
+func (t *T) Output() io.Writer {
+	return trialOutputWriter{t: t}
+}
+
+// Log formats its arguments using default formatting and buffers the line for
+// failure reporting.
+func (t *T) Log(args ...any) {
+	t.requireActive("Log")
+	if t.standalone {
+		t.outerTB.Helper()
+		t.outerTB.Log(args...)
+		return
+	}
+	msg := fmt.Sprintln(args...)
+	t.appendLogLine(msg)
+}
+
+// Logf formats its arguments according to format and buffers the line for
+// failure reporting.
+func (t *T) Logf(format string, args ...any) {
+	t.requireActive("Logf")
+	if t.standalone {
+		t.outerTB.Helper()
+		t.outerTB.Logf(format, args...)
+		return
+	}
+	msg := fmt.Sprintf(format, args...)
+	if !strings.HasSuffix(msg, "\n") {
+		msg += "\n"
+	}
+	t.appendLogLine(msg)
+}
+
+func (t *T) appendLogLine(msg string) {
+	t.mu.Lock()
+	t.logBuf.WriteString(msg)
+	t.mu.Unlock()
+}
+
+// Error records a non-fatal failure on the trial.
+func (t *T) Error(args ...any) {
+	t.requireActive("Error")
+	if t.standalone {
+		t.outerTB.Helper()
+		t.markStandaloneFailed()
+		t.outerTB.Error(args...)
+		return
+	}
+	msg := strings.TrimSuffix(fmt.Sprintln(args...), "\n")
+	t.recordReportFailure(msg)
+}
+
+// Errorf records a formatted non-fatal failure on the trial.
+func (t *T) Errorf(format string, args ...any) {
+	t.requireActive("Errorf")
+	if t.standalone {
+		t.outerTB.Helper()
+		t.markStandaloneFailed()
+		t.outerTB.Errorf(format, args...)
+		return
+	}
+	msg := strings.TrimSuffix(fmt.Sprintf(format, args...), "\n")
+	t.recordReportFailure(msg)
+}
+
+// Fail marks the trial as failed while continuing execution.
+func (t *T) Fail() {
+	t.requireActive("Fail")
+	if t.standalone {
+		t.outerTB.Helper()
+		t.markStandaloneFailed()
+		t.outerTB.Fail()
+		return
+	}
+	t.recordReportFailure("trial failed via Fail()")
+}
+
+// Failed reports whether the trial has failed.
+func (t *T) Failed() bool {
+	if t.standalone {
+		t.mu.Lock()
+		f := t.failed
+		t.mu.Unlock()
+		return f || t.outerTB.Failed()
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.failed || t.unexpectedGoexit
+}
+
+// Fatal records a failure and unwinds the trial goroutine immediately via
+// runtime.Goexit().
+func (t *T) Fatal(args ...any) {
+	t.requireActive("Fatal")
+	if t.standalone {
+		t.outerTB.Helper()
+		t.markStandaloneFailed()
+		t.outerTB.Fatal(args...)
+		return
+	}
+	msg := strings.TrimSuffix(fmt.Sprintln(args...), "\n")
+	t.recordReportFailure(msg)
+	t.exitIntentional()
+}
+
+// Fatalf records a formatted failure and unwinds the trial goroutine
+// immediately via runtime.Goexit().
+func (t *T) Fatalf(format string, args ...any) {
+	t.requireActive("Fatalf")
+	if t.standalone {
+		t.outerTB.Helper()
+		t.markStandaloneFailed()
+		t.outerTB.Fatalf(format, args...)
+		return
+	}
+	msg := strings.TrimSuffix(fmt.Sprintf(format, args...), "\n")
+	t.recordReportFailure(msg)
+	t.exitIntentional()
+}
+
+// FailNow marks the trial as failed and unwinds the trial goroutine
+// immediately via runtime.Goexit().
+func (t *T) FailNow() {
+	t.requireActive("FailNow")
+	if t.standalone {
+		t.outerTB.Helper()
+		t.markStandaloneFailed()
+		t.outerTB.FailNow()
+		return
+	}
+	t.recordReportFailure("trial failed via FailNow()")
+	t.exitIntentional()
+}
+
+// Verdict overrides automatic failure verdict latching for the current trial
+// (last call before trial finalization wins). Panics if class == "" or t is inactive.
+func (t *T) Verdict(class string) {
+	if class == "" {
+		panic("assay: Verdict class must not be empty")
+	}
+	t.requireActive("Verdict")
+	if t.mode == modeMakeFuzz || t.standalone {
+		return
+	}
+	t.mu.Lock()
+	t.explicitVerdict = class
+	t.hasExplicitVerdict = true
+	t.mu.Unlock()
+}
+
+// Discard aborts the current trial as inapplicable due to precondition
+// rejection and unwinds via runtime.Goexit(). Fails immediately as a
+// non-shrinkable contract error if called inside a Driver executor or
+// invariant callback.
+func (t *T) Discard(reason string) {
+	t.requireActive("Discard")
+	if t.execGuardDepth > 0 {
+		if t.standalone {
+			t.outerTB.Helper()
+		}
+		t.failContract("Discard is forbidden inside Driver executor or invariant callback")
+		return
+	}
+	if reason == "" {
+		reason = "discard@" + callerFileLine()
+	}
+	t.mu.Lock()
+	if !t.discarded {
+		t.discarded = true
+		t.discardReason = reason
+	}
+	t.mu.Unlock()
+	t.exitIntentional()
+}
+
+// Classify records a boolean coverage label hit for the current trial,
+// deduplicated per trial. Panics if label == "" or t is inactive.
+func (t *T) Classify(label string, hit bool) {
+	if label == "" {
+		panic("assay: Classify label must not be empty")
+	}
+	t.requireActive("Classify")
+	if !hit || t.mode == modeMakeFuzz || t.standalone || t.mode == modeAdaptiveReplay {
+		return
+	}
+	if t.mode == modeStrictReplay && t.strict != nil && t.strict.isFlakyCheck {
+		return
+	}
+	t.mu.Lock()
+	if t.trialLabels == nil {
+		t.trialLabels = make(map[string]struct{}, 4)
+	}
+	t.trialLabels[label] = struct{}{}
+	t.mu.Unlock()
+}
+
+// Event is exact shorthand for t.Classify(label, true). Panics if label == "" or t is inactive.
+func (t *T) Event(label string) {
+	t.Classify(label, true)
+}
+
+// Target supplies a quantitative maximization objective for label in AUTO
+// search mode. Panics across all modes if label == "" or t is inactive; fails
+// immediately as a non-shrinkable contract error under MustExhaust (even if
+// score is NaN); and acts as a no-op during shrinking, flaky-replay,
+// ASSAY_REPLAY, MakeFuzz, and standalone TB execution.
+func (t *T) Target(label string, score float64) {
+	if label == "" {
+		panic("assay: Target label must not be empty")
+	}
+	t.requireActive("Target")
+	if t.mode == modeMustExhaust {
+		t.failContract("t.Target(" + label + ") is forbidden under MustExhaust")
+	}
+	if t.mode != modeAuto || t.standalone {
+		return
+	}
+	t.mu.Lock()
+	t.trialTargets = shrink.RecordTrialScore(t.trialTargets, label, score)
+	t.mu.Unlock()
+}
+
+// OnFailure registers fn to produce additional diagnostic text if the trial
+// becomes the final verified counterexample. Panics if fn == nil or t is inactive.
+func (t *T) OnFailure(fn func() string) {
+	if fn == nil {
+		panic("assay: OnFailure requires non-nil callback")
+	}
+	t.requireActive("OnFailure")
+	t.mu.Lock()
+	t.onFailure = append(t.onFailure, fn)
+	t.mu.Unlock()
+}
+
+// FlushRepro immediately flushes a copy-pasteable ASSAY_REPLAY="assay1:..."
+// prefix-token reproduction command and depth-0 drawn-value summary to the
+// eager output sink during top-level search trials and ASSAY_REPLAY (acting as
+// a no-op during shrinking, flaky-replay verification, MakeFuzz, and
+// standalone TB execution). Panics if t is inactive.
+func (t *T) FlushRepro() {
+	t.requireActive("FlushRepro")
+	if t.standalone || t.mode == modeAdaptiveReplay || t.mode == modeMakeFuzz {
+		return
+	}
+	if t.mode == modeStrictReplay && t.strict != nil && t.strict.isFlakyCheck {
+		return
+	}
+	// Snapshot current recorded events safely under t.mu.
+	t.mu.Lock()
+	evs := ir.CloneEvents(t.tape.Events)
+	t.mu.Unlock()
+	t.env.writeFlushRepro(evs)
+}
+
+func (t *T) markStandaloneFailed() {
+	t.mu.Lock()
+	t.failed = true
+	t.mu.Unlock()
+}
+
+func (t *T) flushStandaloneOnFailure() {
+	t.outerTB.Helper()
+	t.mu.Lock()
+	failedDuringStep := t.failed || (!t.outerWasFailed && t.outerTB.Failed())
+	if !failedDuringStep || t.standaloneFired >= len(t.onFailure) {
+		t.mu.Unlock()
+		return
+	}
+	cbs := slices.Clone(t.onFailure[t.standaloneFired:])
+	t.standaloneFired = len(t.onFailure)
+	t.mu.Unlock()
+	for _, out := range invokeOnFailureCallbacks(cbs) {
+		if out != "" {
+			t.outerTB.Logf("%s", out)
+		}
+	}
+}
+
+func (t *T) currentFailureCount() int {
+	t.mu.Lock()
+	n := t.failureCount
+	t.mu.Unlock()
+	return n
+}
+
+func (t *T) recordReportFailure(msg string) {
+	t.mu.Lock()
+	innermost, nonHelper, display := captureReportSites(t.helpers)
+	t.failed = true
+	t.failureCount++
+	t.errors = append(t.errors, recordedDiag{site: display, msg: msg})
+	if t.autoVerdict.kind == verdictNone {
+		t.autoVerdict = verdictKey{
+			kind:      verdictReport,
+			innermost: innermost,
+			nonHelper: nonHelper,
+		}
+		t.autoDisplaySite = display
+	}
+	t.mu.Unlock()
+}
+
+func (t *T) recordPanic(val any, pcs []uintptr) {
+	t.mu.Lock()
+	site, typeName, display := capturePanicIdentity(val, pcs, t.helpers)
+	t.failed = true
+	t.failureCount++
+	t.errors = append(t.errors, recordedDiag{site: display, msg: formatPanicMessage(val)})
+	if t.autoVerdict.kind == verdictNone {
+		t.autoVerdict = verdictKey{
+			kind:      verdictPanic,
+			panicSite: site,
+			panicType: typeName,
+		}
+		t.autoDisplaySite = display
+	}
+	t.mu.Unlock()
+}
+
+func (t *T) recordUnexpectedGoexit() {
+	t.mu.Lock()
+	t.unexpectedGoexit = true
+	t.failureCount++
+	t.errors = append(t.errors, recordedDiag{msg: "unexpected runtime.Goexit() in trial or cleanup"})
+	if t.autoVerdict.kind == verdictNone {
+		t.autoVerdict = verdictKey{kind: verdictUnexpectedGoexit}
+	}
+	t.mu.Unlock()
+}
+
+func (t *T) recordContractFailure(msg string) {
+	t.mu.Lock()
+	if t.contractErr == "" {
+		t.contractErr = msg
+	}
+	t.failed = true
+	t.failureCount++
+	t.mu.Unlock()
+}
+
+func (t *T) failContract(msg string) {
+	if t.standalone {
+		t.outerTB.Helper()
+		t.markStandaloneFailed()
+		t.outerTB.Fatalf("assay: contract error: %s", msg)
+		return
+	}
+	t.recordContractFailure(msg)
+	t.exitIntentional()
+}
+
+func (t *T) abortReplayDivergence(msg string) {
+	t.mu.Lock()
+	if t.replayDivergeMsg == "" {
+		t.replayDivergeMsg = msg
+	}
+	t.mu.Unlock()
+	t.exitIntentional()
+}
+
+func (t *T) onTrialGoroutine() bool {
+	var pcs [32]uintptr
+	for skip := 2; ; skip += len(pcs) {
+		n := runtime.Callers(skip, pcs[:])
+		if n == 0 {
+			return false
+		}
+		frames := runtime.CallersFrames(pcs[:n])
+		for {
+			fr, more := frames.Next()
+			if fr.Function == trialGoroutineEntryFunc {
+				return true
+			}
+			if !more {
+				break
+			}
+		}
+	}
+}
+
+func (t *T) exitIntentional() {
+	if t.onTrialGoroutine() {
+		t.mu.Lock()
+		t.stepIntentionalExit = true
+		t.mu.Unlock()
+	}
+	runtime.Goexit()
+}
+
+func (t *T) clearStepIntentionalExit() {
+	t.mu.Lock()
+	t.stepIntentionalExit = false
+	t.mu.Unlock()
+}
+
+func (t *T) wasStepIntentionalExit() bool {
+	t.mu.Lock()
+	v := t.stepIntentionalExit
+	t.mu.Unlock()
+	return v
+}
+
+func (t *T) cancelContextForCleanup() {
+	t.mu.Lock()
+	t.inCleanup = true
+	cancel := t.cancel
+	t.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (t *T) popCleanup() (func(), bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	n := len(t.cleanups)
+	if n == 0 {
+		return nil, false
+	}
+	fn := t.cleanups[n-1]
+	t.cleanups[n-1] = nil
+	t.cleanups = t.cleanups[:n-1]
+	return fn, true
+}
+
+func (t *T) runOneStep(fn func()) (completedNormally bool) {
+	stepFinished := false
+	t.clearStepIntentionalExit()
+	defer func() {
+		if !stepFinished && !t.wasStepIntentionalExit() {
+			t.recordUnexpectedGoexit()
+		}
+	}()
+	panicked, pVal, pPCs := runStepCatchingPanic(fn)
+	stepFinished = true
+	if panicked {
+		t.recordPanic(pVal, pPCs)
+		return false
+	}
+	return true
+}
+
+func (t *T) drainCleanupsRecursive(cleanupAborted *bool) {
+	fn, ok := t.popCleanup()
+	if !ok {
+		return
+	}
+	stepNormal := false
+	defer func() {
+		if !stepNormal {
+			*cleanupAborted = true
+		}
+		t.drainCleanupsRecursive(cleanupAborted)
+	}()
+	stepNormal = t.runOneStep(fn)
+}
+
+type trialResult struct {
+	outcome          trialOutcome
+	isPrefix         bool
+	verdict          verdictKey
+	displaySite      string
+	errors           []recordedDiag
+	logs             string
+	onFailure        []func() string
+	capturedDraws    []capturedDraw
+	tape             shrink.Tape
+	drawCalls        int
+	discardReason    string
+	filterCapDiscard bool
+	contractErr      string
+	replayDivergeMsg string
+	shrinkRejected   bool
+	labels           []string
+	targets          map[string]float64
+	driverPhases     []trialDriverPhase
+	driverExecuted   map[string]int
+	driverInelig     map[string]int
+	driverEarly      int
+}
+
+type trialSpec struct {
+	mode         execMode
+	rng          *rand.Rand
+	walk         *choicetree.WalkCursor
+	hintCursor   *shrink.ReplayCursor
+	adaptive     *shrink.ReplayCursor
+	strict       *strictReplayCursor
+	fuzz         *fuzzDecoder
+	recordMeta   bool
+	swarmEnabled bool
+	captureDraws bool
+}
+
+func (env *runnerEnv) runOneTrial(spec trialSpec, prop func(*T)) trialResult {
+	at := &T{
+		env:          env,
+		outerTB:      env.outerTB,
+		mode:         spec.mode,
+		rng:          spec.rng,
+		walk:         spec.walk,
+		hintCursor:   spec.hintCursor,
+		hintEnabled:  spec.hintCursor != nil,
+		adaptive:     spec.adaptive,
+		strict:       spec.strict,
+		fuzz:         spec.fuzz,
+		recordMeta:   spec.recordMeta,
+		swarmEnabled: spec.swarmEnabled,
+		captureDraws: spec.captureDraws,
+	}
+	at.active.Store(true)
+	defer at.active.Store(false)
+
+	var bodyNormal bool
+	var cleanupAborted bool
+	done := make(chan struct{})
+	go at.runTrialGoroutine(prop, done, &bodyNormal, &cleanupAborted)
+	<-done
+
+	return at.finalizeTrial(bodyNormal && !cleanupAborted)
+}
+
+func (t *T) runTrialGoroutine(prop func(*T), done chan<- struct{}, bodyNormal, cleanupAborted *bool) {
+	defer close(done)
+	defer func() {
+		t.cancelContextForCleanup()
+		t.drainCleanupsRecursive(cleanupAborted)
+	}()
+	*bodyNormal = t.runOneStep(func() {
+		prop(t)
+	})
+}
+
+func (t *T) finalizeTrial(completedNormally bool) trialResult {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	var outcome trialOutcome
+	switch {
+	case t.failed:
+		outcome = outcomeFail
+	case t.unexpectedGoexit:
+		outcome = outcomeUnexpectedGoexit
+	case t.discarded:
+		outcome = outcomeDiscard
+	default:
+		outcome = outcomePass
+	}
+
+	verdict := t.autoVerdict
+	if t.hasExplicitVerdict {
+		verdict = verdictKey{kind: verdictExplicit, explicit: t.explicitVerdict}
+	}
+
+	var labels []string
+	if len(t.trialLabels) > 0 {
+		labels = make([]string, 0, len(t.trialLabels))
+		for k := range t.trialLabels {
+			labels = append(labels, k)
+		}
+		slices.Sort(labels)
+	}
+
+	phases := slices.Clone(t.driverPhases)
+	var driverExecuted map[string]int
+	var driverInelig map[string]int
+	driverEarly := 0
+	for _, ev := range t.driverEvents {
+		switch ev.kind {
+		case driverEvExecuted:
+			if ev.phaseIdx >= 0 && ev.phaseIdx < len(phases) {
+				phases[ev.phaseIdx].executed++
+			}
+			if driverExecuted == nil {
+				driverExecuted = make(map[string]int, 4)
+			}
+			driverExecuted[ev.opName]++
+		case driverEvIneligible:
+			if driverInelig == nil {
+				driverInelig = make(map[string]int, 4)
+			}
+			driverInelig[ev.opName]++
+		case driverEvEarlyStop:
+			driverEarly++
+		}
+	}
+
+	return trialResult{
+		outcome:          outcome,
+		isPrefix:         !completedNormally || len(t.spanKindStack) > 0,
+		verdict:          verdict,
+		displaySite:      t.autoDisplaySite,
+		errors:           slices.Clone(t.errors),
+		logs:             t.logBuf.String(),
+		onFailure:        slices.Clone(t.onFailure),
+		capturedDraws:    slices.Clone(t.capturedDraws),
+		tape:             t.tape,
+		drawCalls:        t.drawCalls,
+		discardReason:    t.discardReason,
+		filterCapDiscard: t.filterCapDiscard,
+		contractErr:      t.contractErr,
+		replayDivergeMsg: t.replayDivergeMsg,
+		shrinkRejected:   t.shrinkRejected,
+		labels:           labels,
+		targets:          maps.Clone(t.trialTargets),
+		driverPhases:     phases,
+		driverExecuted:   driverExecuted,
+		driverInelig:     driverInelig,
+		driverEarly:      driverEarly,
+	}
+}
+
+// runWithExecutorTB executes fn under a draw-free, discard-free *T around tb
+// for Driver executor and invariant callbacks across all four execution modes.
+func runWithExecutorTB(tb TB, fn func(*T)) {
+	if tb == nil {
+		panic("assay: Driver callback requires non-nil TB")
+	}
+	if fn == nil {
+		panic("assay: Driver callback requires non-nil function")
+	}
+	if existing, ok := tb.(*T); ok {
+		if existing == nil || !existing.active.Load() {
+			panic("assay: Driver callback invoked with nil or inactive *assay.T")
+		}
+		existing.execGuardDepth++
+		defer func() { existing.execGuardDepth-- }()
+		fn(existing)
+		return
+	}
+	tb.Helper()
+	st := &T{
+		outerTB:        tb,
+		mode:           modeStandaloneBridge,
+		standalone:     true,
+		outerWasFailed: tb.Failed(),
+		execGuardDepth: 1,
+	}
+	st.active.Store(true)
+	completedNormally := false
+	defer func() {
+		tb.Helper()
+		st.active.Store(false)
+		if !completedNormally {
+			skipped := false
+			if sk, ok := tb.(interface{ Skipped() bool }); ok && sk.Skipped() {
+				skipped = true
+			}
+			if !skipped {
+				st.markStandaloneFailed()
+			}
+		}
+		st.flushStandaloneOnFailure()
+	}()
+	fn(st)
+	completedNormally = true
+}
