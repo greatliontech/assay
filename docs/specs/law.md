@@ -7,7 +7,7 @@ Package `assay/law` is a pure public consumer of root `assay` providing zero-dep
 **REQ-law-diffs** (behavior): Package `assay/law` MUST define value comparison `Diff[V any] func(got, want V) string` and error comparison `ErrDiff func(got, want error) string` (returning `""` for equality and a non-empty diagnostic message on mismatch) with zero-dependency built-in constructors:
 
 - **value-diffs**: `Equal[V comparable]()`, `Equaler[V interface{ Equal(V) bool }]()`, `BytesEqual()`, and `SlicesEqual[E comparable]()`.
-- **error-diffs**: `ErrPresence()` (nilness agreement), `ErrIs(sentinels...)` (defensively cloning `sentinels` at construction, matching `errors.Is` agreement across every supplied sentinel plus nilness agreement, and behaving identically to `ErrPresence()` when zero sentinels are supplied), and `ErrClass[K comparable](classify func(error) K)` (panicking on nil `classify`).
+- **error-diffs**: `ErrPresence()` (nilness agreement), `ErrIs(sentinels...)` (defensively cloning `sentinels` at construction, matching `errors.Is` agreement across every supplied sentinel plus nilness agreement, and behaving identically to `ErrPresence()` when zero sentinels are supplied), and `ErrClass[K comparable](classify func(error) K)` (panicking on nil `classify`, enforcing nilness agreement first so `got == nil && want == nil` returns `""` and `(got == nil) != (want == nil)` returns a non-empty mismatch without invoking `classify(nil)`, and comparing `classify(got) == classify(want)` strictly when both errors are non-nil).
 
 ## Codec and Prefix-Codec Laws
 
