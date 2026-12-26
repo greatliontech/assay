@@ -4,8 +4,8 @@ Derived from [docs/specs/README.md](../specs/README.md) (`47` requirements acros
 
 ## Chunk 0: Module Scaffold, License, and Tooling Policy
 
-- [ ] Initialize root `go.mod` (`module github.com/greatliontech/assay`, `go 1.25`, zero `require`), Apache License 2.0 `LICENSE`, `.semrel.yaml`, and `.stipulator/policy.textproto` via `stipulator policy init` (`REQ-arch-packages`)
-- [ ] Verify `stipulator compile` and `stipulator verify --no-test` pass cleanly
+- [x] Initialize root `go.mod` (`module github.com/greatliontech/assay`, `go 1.25`, zero `require`), Apache License 2.0 `LICENSE`, `.semrel.yaml`, and `.stipulator/policy.textproto` via `stipulator policy init` (`REQ-arch-packages`)
+- [x] Verify `stipulator compile` and `stipulator verify --no-test` pass cleanly
 
 ## Chunk 1: `internal/ir` — Choice-IR, Dense Float Rank, Alphabets, Span Tree, and `"assay1:..."` Wire Codec
 
