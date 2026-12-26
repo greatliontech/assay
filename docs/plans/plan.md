@@ -9,11 +9,11 @@ Derived from [docs/specs/README.md](../specs/README.md) (`47` requirements acros
 
 ## Chunk 1: `internal/ir` — Choice-IR, Dense Float Rank, Alphabets, Span Tree, and `"assay1:..."` Wire Codec
 
-- [ ] Implement the 7 Choice-IR primitives, exact `Card() (uint64, bool)`, `SpanKind` (`SpanRoot` plus wire `1..7`), span tree indexing, canonical recursive `reflect.Type` stringification, and SHA-256 identity/choice digests (`REQ-eng-primitives`, `REQ-eng-spans`, `REQ-run-seeding`, `REQ-arch-purity`)
-- [ ] Implement the $O(1)$ global dense legal rank bijection and boundary tables for `float32` and `float64` across all `(bits, flags)` combinations (`REQ-eng-float-rank`)
-- [ ] Implement `ByteAlphabet` and `RuneAlphabet` (`UTF8`, `AdversarialUTF8`, `ASCII`, `Alphabet`, `RuneTable`) with non-scalar stripping, full-domain `Card()` overflow checks, and bijective mixed-radix rank encoding (`REQ-eng-primitives`, `REQ-gen-bytes-string-rune`)
-- [ ] Implement canonical `"assay1:..."` wire encoder/decoder (`EncodeToken`/`DecodeToken` with 25B header, strict unpadded base64url + CR/LF refusal, canonical minimal LEB128/zigzag varints, canonical IEEE-754 float bits, `<= 1 MiB` flate gate & decompression cap, trailing-byte refusal) and depth-0 `SpanDraw` `FlushRepro` text renderer (`REQ-run-replay-wire`, `REQ-run-eager-and-rendering`)
-- [ ] Verify with Four-Pillar Tier-1 tests, stdlib `testing.F` fuzzing of `DecodeToken`, `~100%` `-coverprofile` audit, `GOARCH=386` vet/test, `gomutant ephemeral`, vanilla `bench_test.go` + `pprof`/escape analysis, and `stipulator` witness bindings
+- [x] Implement the 7 Choice-IR primitives, exact `Card() (uint64, bool)`, `SpanKind` (`SpanRoot` plus wire `1..7`), span tree indexing, canonical recursive `reflect.Type` stringification, and SHA-256 identity/choice digests (`REQ-eng-primitives`, `REQ-eng-spans`, `REQ-run-seeding`, `REQ-arch-purity`)
+- [x] Implement the $O(1)$ global dense legal rank bijection and boundary tables for `float32` and `float64` across all `(bits, flags)` combinations (`REQ-eng-float-rank`)
+- [x] Implement `ByteAlphabet` and `RuneAlphabet` (`UTF8`, `AdversarialUTF8`, `ASCII`, `Alphabet`, `RuneTable`) with non-scalar stripping, full-domain `Card()` overflow checks, and bijective mixed-radix rank encoding (`REQ-eng-primitives`, `REQ-gen-bytes-string-rune`)
+- [x] Implement canonical `"assay1:..."` wire encoder/decoder (`EncodeToken`/`DecodeToken` with 25B header, strict unpadded base64url + CR/LF refusal, canonical minimal LEB128/zigzag varints, canonical IEEE-754 float bits, `<= 1 MiB` flate gate & decompression cap, trailing-byte refusal) and depth-0 `SpanDraw` `FlushRepro` text renderer (`REQ-run-replay-wire`, `REQ-run-eager-and-rendering`)
+- [x] Verify with Four-Pillar Tier-1 tests, stdlib `testing.F` fuzzing of `DecodeToken`, `~100%` `-coverprofile` audit, `GOARCH=386` vet/test, `gomutant ephemeral`, vanilla `bench_test.go` + `pprof`/escape analysis, and `stipulator` witness bindings
 
 ## Chunk 2: `internal/choicetree` — Path-Compressed Patricia `ChoiceTree`, Exhaustion, and Boundary Search
 

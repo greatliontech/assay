@@ -1,0 +1,632 @@
+// Package ir defines Assay's typed Choice-Sequence and Span-Tree intermediate
+// representation, global dense IEEE-754 float rank bijection, byte and rune
+// alphabets with mixed-radix rank encoding, canonical recursive type tags,
+// and the "assay1:..." replay wire codec.
+//
+// All production code in internal/ir maintains zero init() functions and zero
+// non-blank package-level variable declarations so freshness analyzers treat
+// every dependent package as purely deterministic.
+package ir
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"math"
+	"math/bits"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
+
+// SpanKind identifies a hierarchical span boundary in a choice tape.
+// SpanRoot is an implicit in-memory root only and is never emitted on the wire.
+// Wire span kinds occupy strictly 1..7.
+type SpanKind uint8
+
+const (
+	SpanRoot       SpanKind = 0
+	SpanDraw       SpanKind = 1
+	SpanBranch     SpanKind = 2
+	SpanCollection SpanKind = 3
+	SpanElement    SpanKind = 4
+	SpanAction     SpanKind = 5
+	SpanSubslice   SpanKind = 6
+	SpanRecursive  SpanKind = 7
+)
+
+// IsWire reports whether k is a valid wire-emitted span kind (1..7).
+func (k SpanKind) IsWire() bool {
+	return k >= SpanDraw && k <= SpanRecursive
+}
+
+// String returns the canonical human-readable name of k.
+func (k SpanKind) String() string {
+	switch k {
+	case SpanRoot:
+		return "SpanRoot"
+	case SpanDraw:
+		return "SpanDraw"
+	case SpanBranch:
+		return "SpanBranch"
+	case SpanCollection:
+		return "SpanCollection"
+	case SpanElement:
+		return "SpanElement"
+	case SpanAction:
+		return "SpanAction"
+	case SpanSubslice:
+		return "SpanSubslice"
+	case SpanRecursive:
+		return "SpanRecursive"
+	default:
+		return "SpanKind(" + strconv.Itoa(int(k)) + ")"
+	}
+}
+
+// EventKind identifies one flat Choice-IR opcode in a recorded trial trace.
+type EventKind uint8
+
+const (
+	EvPushSpan EventKind = iota + 1
+	EvPopSpan
+	EvBool
+	EvInt
+	EvUint
+	EvFloat32
+	EvFloat64
+	EvChoice
+	EvBytes
+	EvRunes
+)
+
+// String returns the canonical human-readable name of k.
+func (k EventKind) String() string {
+	switch k {
+	case EvPushSpan:
+		return "PushSpan"
+	case EvPopSpan:
+		return "PopSpan"
+	case EvBool:
+		return "Bool"
+	case EvInt:
+		return "Int"
+	case EvUint:
+		return "Uint"
+	case EvFloat32:
+		return "Float32"
+	case EvFloat64:
+		return "Float64"
+	case EvChoice:
+		return "Choice"
+	case EvBytes:
+		return "Bytes"
+	case EvRunes:
+		return "Runes"
+	default:
+		return "EventKind(" + strconv.Itoa(int(k)) + ")"
+	}
+}
+
+// Event is one flat Choice-IR event recorded on a choice tape.
+//
+// Payload conventions by Kind:
+//   - EvPushSpan: SpanKind (1..7) and optional valid UTF-8 Tag
+//   - EvPopSpan:  no payload
+//   - EvBool:     BoolVal
+//   - EvInt:      IntVal
+//   - EvUint:     UintVal
+//   - EvFloat32:  canonical IEEE-754 float32 bits in low 32 bits of UintVal
+//   - EvFloat64:  canonical IEEE-754 float64 bits in UintVal
+//   - EvChoice:   arm index in UintVal
+//   - EvBytes:    BytesVal (owned raw byte slice)
+//   - EvRunes:    StrVal (valid UTF-8 string)
+type Event struct {
+	Kind     EventKind
+	SpanKind SpanKind
+	Tag      string
+	BoolVal  bool
+	IntVal   int64
+	UintVal  uint64
+	BytesVal []byte
+	StrVal   string
+}
+
+// PushSpanEvent constructs a wire-valid PushSpan event.
+func PushSpanEvent(kind SpanKind, tag string) Event {
+	if !kind.IsWire() {
+		panic("assay/ir: non-wire span kind")
+	}
+	if !utf8.ValidString(tag) {
+		panic("assay/ir: invalid UTF-8 span tag")
+	}
+	return Event{Kind: EvPushSpan, SpanKind: kind, Tag: tag}
+}
+
+// PopSpanEvent constructs a PopSpan event.
+func PopSpanEvent() Event {
+	return Event{Kind: EvPopSpan}
+}
+
+// BoolEvent constructs a Bool choice event.
+func BoolEvent(v bool) Event {
+	return Event{Kind: EvBool, BoolVal: v}
+}
+
+// IntEvent constructs an Int choice event.
+func IntEvent(v int64) Event {
+	return Event{Kind: EvInt, IntVal: v}
+}
+
+// UintEvent constructs a Uint choice event.
+func UintEvent(v uint64) Event {
+	return Event{Kind: EvUint, UintVal: v}
+}
+
+// Float32Event constructs a canonical Float32 choice event.
+func Float32Event(v float32) Event {
+	return Event{Kind: EvFloat32, UintVal: uint64(CanonicalFloat32Bits(v))}
+}
+
+// Float64Event constructs a canonical Float64 choice event.
+func Float64Event(v float64) Event {
+	return Event{Kind: EvFloat64, UintVal: CanonicalFloat64Bits(v)}
+}
+
+// ChoiceEvent constructs a categorical Choice event.
+func ChoiceEvent(idx uint64) Event {
+	return Event{Kind: EvChoice, UintVal: idx}
+}
+
+// BytesEvent constructs a Bytes choice event with a defensively cloned payload.
+func BytesEvent(b []byte) Event {
+	cp := make([]byte, len(b))
+	copy(cp, b)
+	return Event{Kind: EvBytes, BytesVal: cp}
+}
+
+// RunesEvent constructs a Runes choice event from a valid UTF-8 string.
+func RunesEvent(s string) Event {
+	if !utf8.ValidString(s) {
+		panic("assay/ir: invalid UTF-8 runes payload")
+	}
+	return Event{Kind: EvRunes, StrVal: s}
+}
+
+// CloneEvents returns a deep copy of events so BytesVal slices never alias.
+func CloneEvents(events []Event) []Event {
+	if events == nil {
+		return nil
+	}
+	out := make([]Event, len(events))
+	for i, ev := range events {
+		if ev.Kind == EvBytes {
+			cp := make([]byte, len(ev.BytesVal))
+			copy(cp, ev.BytesVal)
+			ev.BytesVal = cp
+		}
+		out[i] = ev
+	}
+	return out
+}
+
+// EqualEvents reports whether a and b contain identical Choice-IR event streams.
+func EqualEvents(a, b []Event) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Kind != b[i].Kind ||
+			a[i].SpanKind != b[i].SpanKind ||
+			a[i].Tag != b[i].Tag ||
+			a[i].BoolVal != b[i].BoolVal ||
+			a[i].IntVal != b[i].IntVal ||
+			a[i].UintVal != b[i].UintVal ||
+			a[i].StrVal != b[i].StrVal ||
+			!slices.Equal(a[i].BytesVal, b[i].BytesVal) {
+			return false
+		}
+	}
+	return true
+}
+
+// SpanNode partitions a choice tape into hierarchical subtrees rooted at nodes[0]
+// (the implicit SpanRoot). For non-root spans, Start is the index of EvPushSpan
+// and End is the exclusive index immediately following its matching EvPopSpan
+// (or len(events) when Open is true in an aborted prefix trace).
+type SpanNode struct {
+	Kind     SpanKind
+	Tag      string
+	Parent   int
+	Depth    int
+	Start    int
+	End      int
+	Open     bool
+	Children []int
+}
+
+// BuildSpanTree constructs the hierarchical SpanNode table for events.
+// It returns balanced == false when an unbalanced EvPopSpan occurs at depth 0.
+// Unclosed spans (as in aborted prefix traces) are permitted and marked Open.
+func BuildSpanTree(events []Event) (nodes []SpanNode, balanced bool) {
+	nPush := 0
+	for i := range events {
+		if events[i].Kind == EvPushSpan {
+			nPush++
+		}
+	}
+	nodes = make([]SpanNode, 1, 1+nPush)
+	nodes[0] = SpanNode{
+		Kind:   SpanRoot,
+		Parent: -1,
+		Depth:  0,
+		Start:  0,
+		End:    len(events),
+	}
+	if nPush == 0 {
+		for i := range events {
+			if events[i].Kind == EvPopSpan {
+				return nil, false
+			}
+		}
+		return nodes, true
+	}
+
+	counts := make([]int, 1+nPush)
+	stack := make([]int, 1, 16)
+	stack[0] = 0
+
+	for i, ev := range events {
+		switch ev.Kind {
+		case EvPushSpan:
+			parentIdx := stack[len(stack)-1]
+			idx := len(nodes)
+			nodes = append(nodes, SpanNode{
+				Kind:   ev.SpanKind,
+				Tag:    ev.Tag,
+				Parent: parentIdx,
+				Depth:  len(stack),
+				Start:  i,
+				End:    len(events),
+				Open:   true,
+			})
+			counts[parentIdx]++
+			stack = append(stack, idx)
+		case EvPopSpan:
+			if len(stack) == 1 {
+				return nil, false
+			}
+			topIdx := stack[len(stack)-1]
+			nodes[topIdx].End = i + 1
+			nodes[topIdx].Open = false
+			stack = stack[:len(stack)-1]
+		}
+	}
+
+	childPool := make([]int, nPush)
+	off := 0
+	for i := range nodes {
+		c := counts[i]
+		if c > 0 {
+			nodes[i].Children = childPool[off : off : off+c]
+			off += c
+		}
+	}
+	for i := 1; i < len(nodes); i++ {
+		p := nodes[i].Parent
+		nodes[p].Children = append(nodes[p].Children, i)
+	}
+	return nodes, true
+}
+
+// TargetID binds a replay token to its (testName, propFunc, callerFunc) identity.
+type TargetID struct {
+	TestNameHash   uint64
+	PropFuncHash   uint64
+	CallerFuncHash uint64
+}
+
+// HashIdentity returns the little-endian uint64 of the first 8 bytes of SHA-256(s).
+func HashIdentity(s string) uint64 {
+	sum := sha256.Sum256([]byte(s))
+	return binary.LittleEndian.Uint64(sum[:8])
+}
+
+// MakeTargetID constructs a TargetID from identity strings.
+func MakeTargetID(testName, propFunc, callerFunc string) TargetID {
+	return TargetID{
+		TestNameHash:   HashIdentity(testName),
+		PropFuncHash:   HashIdentity(propFunc),
+		CallerFuncHash: HashIdentity(callerFunc),
+	}
+}
+
+// DefaultSeed derives the deterministic seed for (testName, propFunc, callerFunc)
+// as the little-endian uint64 of the first 8 bytes of
+// SHA-256(testName + "\x00" + propFunc + "\x00" + callerFunc).
+func DefaultSeed(testName, propFunc, callerFunc string) uint64 {
+	h := sha256.New()
+	_, _ = h.Write([]byte(testName))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(propFunc))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(callerFunc))
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	return binary.LittleEndian.Uint64(sum[:8])
+}
+
+// TapeDigest returns a deterministic SHA-256 digest of the canonical opcode
+// encoding of events.
+func TapeDigest(events []Event) [sha256.Size]byte {
+	return sha256.Sum256(encodeEvents(events))
+}
+
+// ChoiceDigest returns a domain-separated SHA-256 digest for keying individual
+// large (>256B) Bytes or Runes choices in ChoiceTree.
+func ChoiceDigest(kind EventKind, payload []byte) [sha256.Size]byte {
+	h := sha256.New()
+	var hdr [9]byte
+	hdr[0] = byte(kind)
+	binary.LittleEndian.PutUint64(hdr[1:], uint64(len(payload)))
+	_, _ = h.Write(hdr[:])
+	_, _ = h.Write(payload)
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	return sum
+}
+
+// BoolCard returns the exact cardinality of Bool(p) for p in [0, 1].
+// Endpoints 0 and 1 are deterministic singletons (card 1); interior p has card 2.
+func BoolCard(p float64) (uint64, bool) {
+	if math.IsNaN(p) || p < 0 || p > 1 {
+		return 0, true
+	}
+	if p == 0 || p == 1 {
+		return 1, true
+	}
+	return 2, true
+}
+
+// IntCard returns the exact cardinality of signed inclusive range [min, max].
+// It returns (0, false) strictly when the cardinality (2^64) overflows uint64.
+func IntCard(min, max int64) (uint64, bool) {
+	if min > max {
+		return 0, true
+	}
+	span := uint64(max) - uint64(min)
+	if span == math.MaxUint64 {
+		return 0, false
+	}
+	return span + 1, true
+}
+
+// UintCard returns the exact cardinality of unsigned inclusive range [min, max].
+// It returns (0, false) strictly when the cardinality (2^64) overflows uint64.
+func UintCard(min, max uint64) (uint64, bool) {
+	if min > max {
+		return 0, true
+	}
+	span := max - min
+	if span == math.MaxUint64 {
+		return 0, false
+	}
+	return span + 1, true
+}
+
+// ChoiceCard returns the count of positive-weight arms in weights.
+func ChoiceCard(weights []uint32) (uint64, bool) {
+	var n uint64
+	for _, w := range weights {
+		if w > 0 {
+			n++
+		}
+	}
+	return n, true
+}
+
+// PowCard computes alphaSize^length in exact uint64 arithmetic, returning
+// (0, false) strictly on uint64 overflow. Negative length returns (0, true).
+func PowCard(alphaSize uint64, length int) (uint64, bool) {
+	if length < 0 {
+		return 0, true
+	}
+	if length == 0 {
+		return 1, true
+	}
+	if alphaSize == 0 {
+		return 0, true
+	}
+	if alphaSize == 1 {
+		return 1, true
+	}
+	if length >= 64 {
+		return 0, false
+	}
+	res := uint64(1)
+	base := alphaSize
+	exp := uint64(length)
+	for exp > 0 {
+		if exp&1 != 0 {
+			hi, lo := bits.Mul64(res, base)
+			if hi != 0 {
+				return 0, false
+			}
+			res = lo
+		}
+		exp >>= 1
+		if exp > 0 {
+			hi, lo := bits.Mul64(base, base)
+			if hi != 0 {
+				return 0, false
+			}
+			base = lo
+		}
+	}
+	return res, true
+}
+
+// SeqCard computes the exact full-domain sequence cardinality
+// sum_{l=minLen}^{maxLen} alphaSize^l, returning (0, false) strictly on uint64
+// overflow. Invalid bounds (minLen < 0 || maxLen < minLen) return (0, true).
+func SeqCard(alphaSize uint64, minLen, maxLen int) (uint64, bool) {
+	if minLen < 0 || maxLen < minLen {
+		return 0, true
+	}
+	if alphaSize == 0 {
+		if minLen == 0 {
+			return 1, true
+		}
+		return 0, true
+	}
+	if alphaSize == 1 {
+		return uint64(maxLen-minLen) + 1, true
+	}
+	// For alphaSize >= 2, alphaSize^64 >= 2^64 overflows uint64.
+	if maxLen >= 64 {
+		return 0, false
+	}
+	pow, ok := PowCard(alphaSize, minLen)
+	if !ok {
+		return 0, false
+	}
+	total := pow
+	for l := minLen + 1; l <= maxLen; l++ {
+		hi, next := bits.Mul64(pow, alphaSize)
+		if hi != 0 {
+			return 0, false
+		}
+		sum, carry := bits.Add64(total, next, 0)
+		if carry != 0 {
+			return 0, false
+		}
+		pow = next
+		total = sum
+	}
+	return total, true
+}
+
+// CanonicalTypeTag returns the process-stable, zero-ellipsis canonical string
+// identity of t for SpanRecursive wire tags.
+func CanonicalTypeTag(t reflect.Type) string {
+	if t == nil {
+		return "<nil>"
+	}
+	var b strings.Builder
+	writeCanonicalType(&b, t)
+	return b.String()
+}
+
+func writeCanonicalType(b *strings.Builder, t reflect.Type) {
+	if name := t.Name(); name != "" {
+		if pkg := t.PkgPath(); pkg != "" {
+			b.WriteString(pkg)
+			b.WriteByte('.')
+		}
+		b.WriteString(name)
+		return
+	}
+	switch t.Kind() {
+	case reflect.Pointer:
+		b.WriteByte('*')
+		writeCanonicalType(b, t.Elem())
+	case reflect.Slice:
+		b.WriteString("[]")
+		writeCanonicalType(b, t.Elem())
+	case reflect.Array:
+		b.WriteByte('[')
+		b.WriteString(strconv.Itoa(t.Len()))
+		b.WriteByte(']')
+		writeCanonicalType(b, t.Elem())
+	case reflect.Map:
+		b.WriteString("map[")
+		writeCanonicalType(b, t.Key())
+		b.WriteByte(']')
+		writeCanonicalType(b, t.Elem())
+	case reflect.Chan:
+		switch t.ChanDir() {
+		case reflect.RecvDir:
+			b.WriteString("<-chan ")
+		case reflect.SendDir:
+			b.WriteString("chan<- ")
+		default:
+			b.WriteString("chan ")
+		}
+		writeCanonicalType(b, t.Elem())
+	case reflect.Func:
+		b.WriteString("func")
+		writeFuncSig(b, t)
+	case reflect.Struct:
+		b.WriteString("struct{")
+		n := t.NumField()
+		for i := range n {
+			if i > 0 {
+				b.WriteByte(';')
+			}
+			f := t.Field(i)
+			if f.PkgPath != "" {
+				b.WriteString(f.PkgPath)
+				b.WriteByte('.')
+			}
+			if !f.Anonymous {
+				b.WriteString(f.Name)
+				b.WriteByte(' ')
+			}
+			writeCanonicalType(b, f.Type)
+			if f.Tag != "" {
+				b.WriteByte(' ')
+				b.WriteString(strconv.Quote(string(f.Tag)))
+			}
+		}
+		b.WriteByte('}')
+	case reflect.Interface:
+		b.WriteString("interface{")
+		n := t.NumMethod()
+		for i := range n {
+			if i > 0 {
+				b.WriteByte(';')
+			}
+			m := t.Method(i)
+			if m.PkgPath != "" {
+				b.WriteString(m.PkgPath)
+				b.WriteByte('.')
+			}
+			b.WriteString(m.Name)
+			writeFuncSig(b, m.Type)
+		}
+		b.WriteByte('}')
+	}
+}
+
+func writeFuncSig(b *strings.Builder, t reflect.Type) {
+	b.WriteByte('(')
+	numIn := t.NumIn()
+	variadic := t.IsVariadic()
+	for i := range numIn {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		if variadic && i == numIn-1 {
+			b.WriteString("...")
+			writeCanonicalType(b, t.In(i).Elem())
+		} else {
+			writeCanonicalType(b, t.In(i))
+		}
+	}
+	b.WriteByte(')')
+	numOut := t.NumOut()
+	if numOut == 1 {
+		b.WriteByte(' ')
+		writeCanonicalType(b, t.Out(0))
+	} else if numOut > 1 {
+		b.WriteString(" (")
+		for i := range numOut {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			writeCanonicalType(b, t.Out(i))
+		}
+		b.WriteByte(')')
+	}
+}
