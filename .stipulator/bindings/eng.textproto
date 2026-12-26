@@ -1205,3 +1205,79 @@ bindings {
   role: BINDING_ROLE_TESTS
   shape_hash: "195a32ed85e9fc475dc55166cad617ecbf29fc82b6823eb9a1653c1455885b7f"
 }
+
+bindings {
+  requirement_id: "REQ-eng-choicetree-patricia"
+  content_hash: "dcb2372b4700d5cbf16580724541570ef4da21ccfc67972d205e9948ed1a3aaa"
+  source_hash: "3799e58b7efe772af09cf3f6b6d842bdfa745227a35f9c28eb0f713537b4f520"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/choicetree.TestGenerativeDependentGrammarExhaustionOracle"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "c283fd15be3364f455b90d5a96c500b880c864ea9ac8c6525b7b9b0c699fe6bd"
+  clause_label: "node-bound"
+}
+
+bindings {
+  requirement_id: "REQ-eng-choicetree-patricia"
+  content_hash: "dcb2372b4700d5cbf16580724541570ef4da21ccfc67972d205e9948ed1a3aaa"
+  source_hash: "3799e58b7efe772af09cf3f6b6d842bdfa745227a35f9c28eb0f713537b4f520"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/choicetree.TestGenerativeDependentGrammarExhaustionOracle"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "c283fd15be3364f455b90d5a96c500b880c864ea9ac8c6525b7b9b0c699fe6bd"
+  clause_label: "digest-keying"
+}
+
+bindings {
+  requirement_id: "REQ-eng-choicetree-patricia"
+  content_hash: "dcb2372b4700d5cbf16580724541570ef4da21ccfc67972d205e9948ed1a3aaa"
+  source_hash: "3799e58b7efe772af09cf3f6b6d842bdfa745227a35f9c28eb0f713537b4f520"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/choicetree.TestGenerativeDependentGrammarExhaustionOracle"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "c283fd15be3364f455b90d5a96c500b880c864ea9ac8c6525b7b9b0c699fe6bd"
+  clause_label: "exhaustion-propagation"
+}
+
+bindings {
+  requirement_id: "REQ-eng-choicetree-sampling"
+  content_hash: "a45f4d51a014d27275c588bb9e4fcb1fe0f7e4931b765ff45c8e9af07a6d452a"
+  source_hash: "ccedd832a723a6ed4c346a613f505d954beb6fbe55a7ee908b0b1b8f27fc5b16"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/choicetree.TestGenerativeDependentGrammarExhaustionOracle"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "c283fd15be3364f455b90d5a96c500b880c864ea9ac8c6525b7b9b0c699fe6bd"
+  clause_label: "auto-completion"
+}
+
+bindings {
+  requirement_id: "REQ-eng-filter-modes"
+  content_hash: "01bc778d7d781db3cc0ce6a0252bf240d3ed5c2726bd8a305c9305eab3cf8f19"
+  source_hash: "32d2a76c207d21911cae3a4aeb595b3c4bf626e5f2a49c7c888957c41fd22a09"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/choicetree.TestGenerativeDependentGrammarExhaustionOracle"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "c283fd15be3364f455b90d5a96c500b880c864ea9ac8c6525b7b9b0c699fe6bd"
+  clause_label: "auto-rewind"
+}
+
+bindings {
+  requirement_id: "REQ-eng-swarm"
+  content_hash: "f83140262c847a65e62a2195a04e73b8c90a098ec862645b2eb83cfbed5dad64"
+  source_hash: "b7e811e3786fb0f6597d071891cc57cb12883cade78106e373137c4785f235b5"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/choicetree.TestGenerativeDependentGrammarExhaustionOracle"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "c283fd15be3364f455b90d5a96c500b880c864ea9ac8c6525b7b9b0c699fe6bd"
+  clause_label: "mask-and-fallbacks"
+}
+
+bindings {
+  requirement_id: "REQ-eng-target"
+  content_hash: "10c66886011f45e974c6822765037f6a017b0bc066613662d8772657ea869d75"
+  source_hash: "7816fde1f8c585c0355e44844cefeb5358828d2cc213b9aa3e6d076b1dc91181"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/choicetree.TestGenerativeDependentGrammarExhaustionOracle"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "c283fd15be3364f455b90d5a96c500b880c864ea9ac8c6525b7b9b0c699fe6bd"
+}

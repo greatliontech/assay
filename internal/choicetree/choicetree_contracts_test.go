@@ -159,8 +159,8 @@ func TestPrefixExtensionShortToLongAndLongToShort(t *testing.T) {
 		_, _ = wz.ChooseChoice([]uint32{0, 0, 1, 1}, nil, 0) // appends 2 zeros per trial to t.zeroSlab
 		wz.Commit()
 	}
-	// Trial 8 picks a brand-new prefix u=15 (Wait: pick an unexhausted first key, commit 1 leaf
-	// whose branchStep.zeroOff == len(t.zeroSlab) >= 16 > cap(zeroScratch) == 2!).
+	// Trial 8 draws an unexhausted first key and commits one leaf whose
+	// branchStep.zeroOff == len(t.zeroSlab) >= 16 > cap(zeroScratch) == 2.
 	wzLeaf := treeZero.StartTrial(rng, 8, 0, true)
 	uLeaf, _ := wzLeaf.ChooseUint(0, 15, 0, DistUniform)
 	cLeaf, _ := wzLeaf.ChooseChoice([]uint32{0, 0, 1, 1}, nil, 0)

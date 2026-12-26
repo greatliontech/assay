@@ -3,6 +3,7 @@ package choicetree
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -12,7 +13,7 @@ import (
 	"github.com/greatliontech/assay/internal/ir"
 )
 
-// Pillar 2: Independent brute-force recursive enumerator ground-truth oracles,
+// Independent brute-force recursive enumerator ground-truth oracles,
 // synchronized diagonal boundary phase, Swarm fallback, Filter rewind/abort,
 // and >256B SHA-256 digest keying across leaf splits.
 
@@ -708,5 +709,2604 @@ func TestSynchronizedDiagonalAndOffDiagonalBoundaryPhase(t *testing.T) {
 		if a != want || b != want {
 			t.Fatalf("ChooseRune(ASCII) trial %d = (%U,%U), want (%U,%U)", trial, a, b, want, want)
 		}
+	}
+}
+
+func TestSwarmMaskingAndExhaustionFallback(t *testing.T) {
+	// Declared weights: [0, 1, 1, 1] -> legal arms {1, 2, 3}.
+	// Swarm enables ONLY arm 2 (NOT the first positive arm 1!) on every trial (`[false, false, true, false]`).
+	// Trial 0 must pick Swarm-enabled arm 2 in both random (boundCap=0) and boundary (boundCap=10) modes.
+	// Once arm 2 is exhausted, Trials 1 and 2 MUST fall back to Swarm-disabled arms {1, 3},
+	// never prematurely marking the tree exhausted after arm 2 alone!
+	baseWeights := []uint32{0, 1, 1, 1}
+	swarmOnlyArm2 := []bool{false, false, true, false}
+
+	for _, boundCap := range []int{0, 10} {
+		tree := NewTree()
+		rng := rand.New(rand.NewPCG(77, 88))
+		var order []uint64
+		for trial := range 3 {
+			w := tree.StartTrial(rng, trial, boundCap, false)
+			arm, err := w.ChooseChoice(baseWeights, swarmOnlyArm2, 0)
+			if err != nil {
+				t.Fatalf("boundCap=%d trial %d: ChooseChoice failed: %v", boundCap, trial, err)
+			}
+			w.Commit()
+			order = append(order, arm)
+			if trial < 2 && tree.Exhausted() {
+				t.Fatalf("boundCap=%d trial %d: Swarm prematurely exhausted tree after arms %v", boundCap, trial, order)
+			}
+		}
+		if order[0] != 2 {
+			t.Fatalf("boundCap=%d: first trial picked %d, want Swarm-enabled arm 2", boundCap, order[0])
+		}
+		if !tree.Exhausted() {
+			t.Fatalf("boundCap=%d: tree not exhausted after all 3 legal arms %v", boundCap, order)
+		}
+		slices.Sort(order)
+		if !slices.Equal(order, []uint64{1, 2, 3}) {
+			t.Fatalf("boundCap=%d: arms = %v, want [1 2 3]", boundCap, order)
+		}
+	}
+
+	// Verify ChooseChoice weighted proportions in both directions ([100, 1] favors arm 0,
+	// [0, 1, 100] with Swarm [false, true, true] favors arm 2 — catching broken accumulation/break/skip).
+	wRng := rand.New(rand.NewPCG(79, 89))
+	var arm0Wins, arm2Wins int
+	for range 100 {
+		if a, err := NewTree().StartTrial(wRng, 0, 0, false).ChooseChoice([]uint32{100, 1}, nil, 0); err != nil {
+			t.Fatalf("ChooseChoice([100,1]): %v", err)
+		} else if a == 0 {
+			arm0Wins++
+		}
+		if a, err := NewTree().StartTrial(wRng, 0, 0, false).ChooseChoice([]uint32{0, 1, 100}, []bool{false, true, true}, 0); err != nil {
+			t.Fatalf("ChooseChoice([0,1,100]): %v", err)
+		} else if a == 2 {
+			arm2Wins++
+		}
+	}
+	if arm0Wins < 85 || arm2Wins < 85 {
+		t.Fatalf("ChooseChoice weighted skew failed: arm0=%d/100 arm2=%d/100", arm0Wins, arm2Wins)
+	}
+
+	// Verify deterministic Swarm boundary-phase fallback selects the exact unmasked boundary arm
+	// (trial 1 -> index 1%3=1 -> arm 2) even when arm 3 has 1,000,000x higher random weight.
+	swarmOnlyArm1 := []bool{false, true, false, false}
+	heavyWeights := []uint32{0, 1, 1, 1_000_000}
+	tDet := NewTree()
+	rngDet := rand.New(rand.NewPCG(93, 94))
+	wd0 := tDet.StartTrial(rngDet, 0, 10, false)
+	if arm, err := wd0.ChooseChoice(heavyWeights, swarmOnlyArm1, 0); err != nil || arm != 1 {
+		t.Fatalf("det swarm trial 0 = (%d,%v), want 1", arm, err)
+	}
+	wd0.Commit()
+	wd1 := tDet.StartTrial(rngDet, 1, 10, false)
+	if arm, err := wd1.ChooseChoice(heavyWeights, swarmOnlyArm1, 0); err != nil || arm != 2 {
+		t.Fatalf("det swarm boundary fallback trial 1 = (%d,%v), want exact boundary arm 2", arm, err)
+	}
+	wd1.Commit()
+
+	// Verify MustExhaust ignores non-nil swarmEnabled (does not restrict selection to Swarm-enabled arm).
+	tMust := NewTree()
+	rngMust := rand.New(rand.NewPCG(95, 96))
+	// Give arm 3 overwhelming weight (1_000_000 vs 1) while Swarm enables ONLY arm 1.
+	// Under MustExhaust, Swarm is inactive so weighted sampling picks arm 3 with ~99.9999% probability.
+	wm := tMust.StartTrial(rngMust, 0, 0, true)
+	if arm, err := wm.ChooseChoice(heavyWeights, swarmOnlyArm1, 0); err != nil || arm != 3 {
+		t.Fatalf("MustExhaust honored Swarm mask: got (%d,%v), want arm 3", arm, err)
+	}
+
+	// Verify Swarm boundary fallback when Swarm enables zero positive-weight arms
+	// and weighted selection when Swarm enables 2 arms (1 exhausted, 1 remaining).
+	tFallback := NewTree()
+	rng := rand.New(rand.NewPCG(91, 92))
+	wEmpty := tFallback.StartTrial(rng, 0, 5, false)
+	if arm, err := wEmpty.ChooseChoice(baseWeights, []bool{true, false, false, false}, 0); err != nil || arm == 0 {
+		t.Fatalf("all-disabled-positive-arms Swarm fallback failed: (%d,%v)", arm, err)
+	}
+	wEmpty.Commit()
+
+	tTwo := NewTree()
+	swarmTwo := []bool{false, true, true, false}
+	for trial := range 3 {
+		w := tTwo.StartTrial(rng, trial, 0, false)
+		arm, err := w.ChooseChoice(baseWeights, swarmTwo, 0)
+		if err != nil {
+			t.Fatalf("two-arm swarm trial %d: %v", trial, err)
+		}
+		if trial < 2 && arm != 1 && arm != 2 {
+			t.Fatalf("trial %d picked %d outside Swarm {1,2} while enabled arms unexhausted", trial, arm)
+		}
+		if trial == 2 && arm != 3 {
+			t.Fatalf("trial 2 did not fall back to arm 3, got %d", arm)
+		}
+		w.Commit()
+	}
+	if !tTwo.Exhausted() {
+		t.Fatalf("two-arm Swarm tree did not exhaust after all 3 arms")
+	}
+
+	// Compressed multi-step leaf (prefixLen == 2): Trial 0 commits (arm=0, false).
+	// On Trial 1, arm=0 still has unexplored child (arm=0, true), so nodeState MUST NOT report
+	// arm=0 exhausted (w.prefIdx+1 != nd.prefixLen); Swarm enabling only arm=0 MUST stay on arm=0!
+	tMulti := NewTree()
+	swarmArm0 := []bool{true, false}
+	wm0 := tMulti.StartTrial(rng, 0, 0, false)
+	a0, err := wm0.ChooseChoice([]uint32{1, 1}, swarmArm0, 0)
+	if err != nil || a0 != 0 {
+		t.Fatalf("multi-step Swarm trial 0 arm = (%d,%v), want 0", a0, err)
+	}
+	b0, err := wm0.ChooseBool(0.5)
+	if err != nil {
+		t.Fatalf("multi-step Swarm trial 0 bool: %v", err)
+	}
+	wm0.Commit()
+
+	wm1 := tMulti.StartTrial(rng, 1, 0, false)
+	a1, err := wm1.ChooseChoice([]uint32{1, 1}, swarmArm0, 0)
+	if err != nil || a1 != 0 {
+		t.Fatalf("multi-step Swarm trial 1 prematurely abandoned unexhausted arm 0 for arm %d", a1)
+	}
+	b1, err := wm1.ChooseBool(0.5)
+	if err != nil || b1 == b0 {
+		t.Fatalf("multi-step Swarm trial 1 bool = (%v,%v), want opposite of %v", b1, err, b0)
+	}
+	wm1.Commit()
+
+	// Compressed internal branch node with prefixLen == 1 and branchExh == false:
+	// arm in {0, 1} followed by 3-way child b in {0, 1, 2} under Swarm [true, false].
+	// Committing (0, b0) and (0, b1) splits root into an internal node with prefix=[0],
+	// prefixLen=1, isLeaf=false, branchExh=false (b2 still unexhausted).
+	// Trial 2 at prefIdx==0 has prefIdx+1 == prefixLen (1 == 1) with branchExh == false,
+	// so nodeState MUST report arm 0 unexhausted and keep Swarm on arm 0 until b2 commits.
+	tInt := NewTree()
+	var seenB [3]bool
+	for trial := range 3 {
+		wi := tInt.StartTrial(rng, trial, 0, false)
+		arm, err := wi.ChooseChoice([]uint32{1, 1}, swarmArm0, 0)
+		if err != nil || arm != 0 {
+			t.Fatalf("internal-prefix Swarm trial %d arm = (%d,%v), want 0", trial, arm, err)
+		}
+		bv, err := wi.ChooseUint(0, 2, 0, DistUniform)
+		if err != nil || seenB[bv] {
+			t.Fatalf("internal-prefix Swarm trial %d child = (%d,%v), seen=%v", trial, bv, err, seenB)
+		}
+		seenB[bv] = true
+		wi.Commit()
+		if trial == 1 {
+			root := &tInt.nodes[tInt.root]
+			if root.isLeaf || root.prefixLen != 1 || root.branchExh {
+				t.Fatalf("expected internal root with prefixLen=1 branchExh=false, got isLeaf=%v prefixLen=%d branchExh=%v",
+					root.isLeaf, root.prefixLen, root.branchExh)
+			}
+		}
+	}
+	// Now all 3 children under arm 0 are exhausted -> trial 3 falls back to arm 1.
+	wi3 := tInt.StartTrial(rng, 3, 0, false)
+	if arm, err := wi3.ChooseChoice([]uint32{1, 1}, swarmArm0, 0); err != nil || arm != 1 {
+		t.Fatalf("internal-prefix Swarm trial 3 after exhausting arm 0 = (%d,%v), want 1", arm, err)
+	}
+	wi3.Abort()
+}
+
+func TestFilterMarkRewindRejectAndAbortSoundness(t *testing.T) {
+	// Case 1: Local subtree exhaustion exits immediately and marks parent edge exhausted.
+	// Outer x in {0, 1}; inside Filter, y in {0, 1}; predicate accepts iff x == 1 && y == 1.
+	tree := NewTree()
+	rng := rand.New(rand.NewPCG(101, 202))
+	var accepted [][2]int64
+	discards := 0
+	for trial := 0; !tree.Exhausted(); trial++ {
+		if trial > 20 {
+			t.Fatalf("Filter rewind test failed to exhaust")
+		}
+		w := tree.StartTrial(rng, trial, 0, false)
+		x, err := w.ChooseInt(0, 1, 0, DistUniform)
+		if err != nil {
+			t.Fatalf("trial %d x: %v", trial, err)
+		}
+		m := w.Mark()
+		found := false
+		for retry := 0; retry < 10; retry++ {
+			y, err := w.ChooseInt(0, 1, 0, DistUniform)
+			if err != nil {
+				t.Fatalf("trial %d retry %d y: %v", trial, retry, err)
+			}
+			if x == 1 && y == 1 {
+				accepted = append(accepted, [2]int64{x, y})
+				found = true
+				break
+			}
+			if w.RewindReject(m) {
+				// Local subtree under x completely exhausted -> stop retrying immediately!
+				if x == 0 && retry != 1 {
+					t.Fatalf("x=0 expected local exhaustion on retry 1 (after 2 values), got retry %d", retry)
+				}
+				break
+			}
+		}
+		if found {
+			w.Commit()
+		} else {
+			// Local exhaustion already marked x's leaves; do NOT re-commit aborted cursor.
+			w.Abort()
+			discards++
+		}
+	}
+	if len(accepted) != 1 || accepted[0] != [2]int64{1, 1} {
+		t.Fatalf("accepted = %v, want [[1 1]]", accepted)
+	}
+	if discards == 0 {
+		t.Fatalf("expected at least 1 discard for x=0")
+	}
+
+	// Case 2: Retry cap firing BEFORE local subtree exhaustion leaves parent prefix UNMARKED
+	// so future trials still explore remaining legal branches under that parent!
+	tree2 := NewTree()
+	rng2 := rand.New(rand.NewPCG(303, 404))
+	// Outer x in {0, 1}; inner y in [0, 20]; cap = 2 retries; accept iff x == 0 && y == 17.
+	foundTarget := false
+	for trial := range 200 {
+		if tree2.Exhausted() {
+			t.Fatalf("trial %d: tree2 prematurely exhausted before finding (0,17)", trial)
+		}
+		w := tree2.StartTrial(rng2, trial, 0, false)
+		x, err := w.ChooseInt(0, 1, 0, DistUniform)
+		if err != nil {
+			t.Fatalf("trial %d x: %v", trial, err)
+		}
+		m := w.Mark()
+		ok := false
+		for range 2 {
+			y, err := w.ChooseInt(0, 20, 0, DistUniform)
+			if err != nil {
+				t.Fatalf("trial %d y: %v", trial, err)
+			}
+			if x == 0 && y == 17 {
+				foundTarget = true
+				ok = true
+				break
+			}
+			if w.RewindReject(m) {
+				break
+			}
+		}
+		if ok {
+			w.Commit()
+			break
+		}
+		w.Abort()
+	}
+	if !foundTarget {
+		t.Fatalf("parent prefix was prematurely pruned after retry cap; never reached (0,17)")
+	}
+
+	// Case 3: Singleton rejection inside Filter (0 choices since Mark) commits prefix
+	// and reports localExhausted == true immediately on attempt 1.
+	tree3 := NewTree()
+	w3 := tree3.StartTrial(rng2, 0, 0, false)
+	m3 := w3.Mark()
+	if !w3.RewindReject(m3) {
+		t.Fatalf("RewindReject on 0-choice singleton did not return localExhausted=true")
+	}
+	if !tree3.Exhausted() {
+		t.Fatalf("0-choice singleton RewindReject did not exhaust root")
+	}
+
+	// Case 4: Abort() followed by Commit() MUST be a no-op: neither committing the aborted
+	// path (which would exhaust a 2-value [0,1] domain) nor committing an empty root path.
+	tree4 := NewTree()
+	wa0 := tree4.StartTrial(rng2, 0, 0, false)
+	v0, _ := wa0.ChooseInt(0, 1, 0, DistUniform)
+	wa0.Commit()
+	wa1 := tree4.StartTrial(rng2, 1, 0, false)
+	v1, _ := wa1.ChooseInt(0, 1, 0, DistUniform)
+	if v1 == v0 {
+		t.Fatalf("expected distinct second value over [0,1]")
+	}
+	wa1.Abort()
+	if len(wa1.path) != 0 || len(wa1.zeroScratch) != 0 || !wa1.diverged || !wa1.aborted {
+		t.Fatalf("Abort() did not clear cursor state: path=%d zero=%d diverged=%v aborted=%v",
+			len(wa1.path), len(wa1.zeroScratch), wa1.diverged, wa1.aborted)
+	}
+	wa1.Commit() // MUST be a no-op!
+	if tree4.Exhausted() {
+		t.Fatalf("Abort() followed by Commit() falsely exhausted 2-value tree")
+	}
+	// Trial 2 must still be able to draw v1 (proving v1 was not committed by Abort+Commit).
+	wa2 := tree4.StartTrial(rng2, 2, 0, false)
+	v2, err := wa2.ChooseInt(0, 1, 0, DistUniform)
+	if err != nil || v2 != v1 {
+		t.Fatalf("after Abort+Commit, expected v1=%d to remain unexhausted, got (%d,%v)", v1, v2, err)
+	}
+	wa2.Commit()
+	if !tree4.Exhausted() {
+		t.Fatalf("tree4 should exhaust after committing v0 and v1")
+	}
+
+	// Case 5: RewindReject properly rewinds both zeroScratch (zero-weight Choice inside Filter)
+	// and nodeDepth (during boundary phase boundCap > 0), including nested Filter marks.
+	tree5 := NewTree()
+	w5 := tree5.StartTrial(rng2, 3, 10, false) // trialIdx=3 >= nb=3 -> off-diagonal uses nodeDepth!
+	mOuter := w5.Mark()
+	// Draw a zero-weight Choice inside Filter and reject -> zeroScratch and nodeDepth must rewind!
+	if _, err := w5.ChooseChoice([]uint32{0, 1, 1}, nil, 0); err != nil {
+		t.Fatalf("tree5 ChooseChoice: %v", err)
+	}
+	if len(w5.zeroScratch) != 1 || w5.nodeDepth != 1 {
+		t.Fatalf("expected zeroScratch=1 nodeDepth=1 before rewind, got %d %d", len(w5.zeroScratch), w5.nodeDepth)
+	}
+	if w5.RewindReject(mOuter) {
+		t.Fatalf("tree5 prematurely reported local exhaustion after 1 of 2 arms")
+	}
+	if len(w5.zeroScratch) != 0 || w5.nodeDepth != 0 {
+		t.Fatalf("RewindReject failed to restore zeroScratch=%d nodeDepth=%d", len(w5.zeroScratch), w5.nodeDepth)
+	}
+	// Nested Mark: second arm succeeds outer filter, inner Mark rejects and rewinds inner only.
+	if _, err := w5.ChooseChoice([]uint32{0, 1, 1}, nil, 0); err != nil {
+		t.Fatalf("tree5 outer retry: %v", err)
+	}
+	mInner := w5.Mark()
+	if _, err := w5.ChooseChoice([]uint32{0, 0, 1, 1}, nil, 0); err != nil {
+		t.Fatalf("tree5 inner draw: %v", err)
+	}
+	if len(w5.zeroScratch) != 3 || w5.nodeDepth != 2 {
+		t.Fatalf("expected zeroScratch=3 nodeDepth=2 inside nested mark, got %d %d", len(w5.zeroScratch), w5.nodeDepth)
+	}
+	if w5.RewindReject(mInner) {
+		t.Fatalf("nested RewindReject prematurely exhausted 2-arm inner choice")
+	}
+	if len(w5.zeroScratch) != 1 || w5.nodeDepth != 1 {
+		t.Fatalf("nested RewindReject failed to restore outer mark state: zeroScratch=%d nodeDepth=%d", len(w5.zeroScratch), w5.nodeDepth)
+	}
+	w5.Abort()
+
+	// Case 6: Multi-level resyncFromRoot traversal across a non-empty root prefix (prefIdx>0),
+	// internal branch transition (resetting prefIdx=0), and child prefix.
+	tree6 := NewTree()
+	w6a := tree6.StartTrial(rng2, 0, 0, false)
+	w6a.advance(prefixStep{key: 9, domLo: 0, domHi: 10, finite: true})
+	w6a.advance(prefixStep{key: 1, domLo: 0, domHi: 10, finite: true})
+	w6a.advance(prefixStep{key: 0, domLo: 0, domHi: 10, finite: true})
+	w6a.advance(prefixStep{key: 0, domLo: 0, domHi: 1, finite: true})
+	w6a.Commit()
+	w6b := tree6.StartTrial(rng2, 1, 0, false)
+	w6b.advance(prefixStep{key: 9, domLo: 0, domHi: 10, finite: true})
+	w6b.advance(prefixStep{key: 0, domLo: 0, domHi: 10, finite: true})
+	w6b.advance(prefixStep{key: 1, domLo: 0, domHi: 10, finite: true})
+	w6b.advance(prefixStep{key: 0, domLo: 0, domHi: 1, finite: true})
+	w6b.Commit()
+	// Now root has prefix=[9] (prefixLen=1 -> prefIdx reaches 1 before descending via getChild(0)
+	// which MUST reset prefIdx=0 for child's prefix!).
+	w6c := tree6.StartTrial(rng2, 2, 0, false)
+	w6c.advance(prefixStep{key: 9, domLo: 0, domHi: 10, finite: true})
+	w6c.advance(prefixStep{key: 0, domLo: 0, domHi: 10, finite: true})
+	w6c.advance(prefixStep{key: 0, domLo: 0, domHi: 10, finite: true})
+	m6 := w6c.Mark()
+	c0, err := w6c.ChooseU64(0, 1, func(*rand.Rand) uint64 { return 0 }, nil)
+	if err != nil || c0 != 0 {
+		t.Fatalf("tree6 retry 0 c = (%d,%v), want 0", c0, err)
+	}
+	if w6c.RewindReject(m6) {
+		t.Fatalf("tree6 prematurely exhausted after rejecting c=0 alone")
+	}
+	c1, err := w6c.ChooseU64(0, 1, func(*rand.Rand) uint64 { return 0 }, nil)
+	if err != nil || c1 != 1 {
+		t.Fatalf("tree6 retry 1 after multi-level resyncFromRoot = (%d,%v), want 1", c1, err)
+	}
+	if !w6c.RewindReject(m6) {
+		t.Fatalf("tree6 failed to detect local exhaustion after rejecting both c=0 and c=1")
+	}
+	w6c.Abort()
+
+	// Case 7: resyncFromRoot with a compressed 2-step root prefix (prefIdx increments twice before Mark).
+	tree7 := NewTree()
+	w7 := tree7.StartTrial(rng2, 0, 0, false)
+	w7.advance(prefixStep{key: 5, domLo: 0, domHi: 10, finite: true})
+	w7.advance(prefixStep{key: 6, domLo: 0, domHi: 10, finite: true})
+	m7 := w7.Mark()
+	if c, err := w7.ChooseU64(0, 1, func(*rand.Rand) uint64 { return 0 }, nil); err != nil || c != 0 {
+		t.Fatalf("tree7 retry 0 = (%d,%v), want 0", c, err)
+	}
+	if w7.RewindReject(m7) {
+		t.Fatalf("tree7 prematurely exhausted after c=0")
+	}
+	if c, err := w7.ChooseU64(0, 1, func(*rand.Rand) uint64 { return 0 }, nil); err != nil || c != 1 {
+		t.Fatalf("tree7 retry 1 after prefix resyncFromRoot = (%d,%v), want 1", c, err)
+	}
+	if !w7.RewindReject(m7) {
+		t.Fatalf("tree7 failed to exhaust after c=1")
+	}
+	w7.Abort()
+}
+
+func TestLargeChoiceSHA256DigestKeyingAndValueSetDedup(t *testing.T) {
+	// Non-enumerable Bytes(300, 300) (>256B -> SHA-256 digest keying) + Bool(0.5) child.
+	// Also test <=256B non-enumerable Bytes(10, 10) over full 256-byte alphabet (256^10 overflows uint64).
+	tree := NewTree()
+	rng := rand.New(rand.NewPCG(505, 606))
+	fullAlpha := ir.FullByteAlphabet()
+
+	// Run 10 trials with 300-byte payloads (forcing leaf splits into internal value-set nodes)
+	// and verify DigestKeys tracks distinct >256B choices without false merges or duplicate pairs.
+	seenBytes := make(map[string]bool)
+	seenPairs := make(map[string]bool)
+	for trial := range 10 {
+		w := tree.StartTrial(rng, trial, 4, false)
+		b, err := w.ChooseBytes(300, 300, LenSmall, fullAlpha)
+		if err != nil || len(b) != 300 {
+			t.Fatalf("trial %d ChooseBytes(300): len=%d err=%v", trial, len(b), err)
+		}
+		flag, err := w.ChooseBool(0.5)
+		if err != nil {
+			t.Fatalf("trial %d ChooseBool: %v", trial, err)
+		}
+		w.Commit()
+		seenBytes[string(b)] = true
+		pairKey := fmt.Sprintf("%x:%v", b, flag)
+		if seenPairs[pairKey] {
+			t.Fatalf("trial %d produced duplicate (300B, Bool) pair", trial)
+		}
+		seenPairs[pairKey] = true
+	}
+	if tree.DigestKeys() != len(seenBytes) {
+		t.Fatalf("DigestKeys()=%d, want %d distinct 300B values", tree.DigestKeys(), len(seenBytes))
+	}
+	if tree.Exhausted() {
+		t.Fatalf("non-enumerable 300B Bytes tree unexpectedly marked Exhausted")
+	}
+	// Verify root internal value-set node never allocates exhaustedInts on isValue nodes.
+	if len(tree.nodes[tree.root].exhaustedInts.Spans()) != 0 {
+		t.Fatalf("isValue branch node polluted exhaustedInts: %+v", tree.nodes[tree.root].exhaustedInts.Spans())
+	}
+
+	// Exact 256B vs 257B digest-keying threshold boundary (<=256B exact, >256B SHA-256).
+	threshTree := NewTree()
+	w256 := threshTree.StartTrial(rng, 0, 0, false)
+	if _, err := w256.ChooseBytes(256, 256, LenSmall, fullAlpha); err != nil {
+		t.Fatalf("ChooseBytes(256): %v", err)
+	}
+	w256.Commit()
+	if threshTree.DigestKeys() != 0 {
+		t.Fatalf("256B payload used hashIntern: DigestKeys=%d", threshTree.DigestKeys())
+	}
+	w257 := threshTree.StartTrial(rng, 1, 0, false)
+	if _, err := w257.ChooseBytes(257, 257, LenSmall, fullAlpha); err != nil {
+		t.Fatalf("ChooseBytes(257): %v", err)
+	}
+	w257.Commit()
+	if threshTree.DigestKeys() != 1 {
+		t.Fatalf("257B payload did not use hashIntern: DigestKeys=%d", threshTree.DigestKeys())
+	}
+
+	// Verify <=256B overflowing Bytes(10, 10) uses exact smallIntern (0 DigestKeys) and deduplicates!
+	smallTree := NewTree()
+	seenSmallB := make(map[string]bool)
+	for trial := range 6 {
+		w := smallTree.StartTrial(rng, trial, 4, false)
+		b, err := w.ChooseBytes(10, 10, LenSmall, fullAlpha)
+		if err != nil || len(b) != 10 {
+			t.Fatalf("trial %d ChooseBytes(10): len=%d err=%v", trial, len(b), err)
+		}
+		w.Commit()
+		if seenSmallB[string(b)] {
+			t.Fatalf("trial %d ChooseBytes(10) produced duplicate <=256B value %x", trial, b)
+		}
+		seenSmallB[string(b)] = true
+	}
+	if smallTree.DigestKeys() != 0 {
+		t.Fatalf("10B Bytes unexpectedly used hashIntern: DigestKeys=%d", smallTree.DigestKeys())
+	}
+	// Cloned-PCG collision retry on <=256B smallIntern ChooseBytes(10, 10).
+	smallDedupB := NewTree()
+	wsb0 := smallDedupB.StartTrial(rand.New(rand.NewPCG(808, 909)), 0, 0, false)
+	sb0, err := wsb0.ChooseBytes(10, 10, LenSmall, fullAlpha)
+	if err != nil {
+		t.Fatalf("smallDedupB trial 0: %v", err)
+	}
+	wsb0.Commit()
+	wsb1 := smallDedupB.StartTrial(rand.New(rand.NewPCG(808, 909)), 1, 0, false)
+	sb1, err := wsb1.ChooseBytes(10, 10, LenSmall, fullAlpha)
+	if err != nil {
+		t.Fatalf("smallDedupB trial 1: %v", err)
+	}
+	if bytes.Equal(sb1, sb0) {
+		t.Fatalf("<=256B smallIntern ChooseBytes(10) failed to deduplicate colliding random draw")
+	}
+
+	// Verify <=256B overflowing Runes(5, 5) over UTF8 (1112064^5 overflows uint64, <=256B exact keying)
+	// uses smallIntern (0 DigestKeys) and deduplicates both boundary and cloned-PCG random collisions.
+	smallRTree := NewTree()
+	seenSmallR := make(map[string]bool)
+	for trial := range 6 {
+		w := smallRTree.StartTrial(rng, trial, 4, false)
+		s, err := w.ChooseRunes(5, 5, LenSmall, ir.UTF8Alphabet())
+		if err != nil || len([]rune(s)) != 5 {
+			t.Fatalf("trial %d ChooseRunes(5): runes=%d err=%v", trial, len([]rune(s)), err)
+		}
+		w.Commit()
+		if seenSmallR[s] {
+			t.Fatalf("trial %d ChooseRunes(5) produced duplicate <=256B value %q", trial, s)
+		}
+		seenSmallR[s] = true
+	}
+	if smallRTree.DigestKeys() != 0 {
+		t.Fatalf("5-rune UTF8 unexpectedly used hashIntern: DigestKeys=%d", smallRTree.DigestKeys())
+	}
+	smallDedupR := NewTree()
+	wsr0 := smallDedupR.StartTrial(rand.New(rand.NewPCG(818, 919)), 0, 0, false)
+	sr0, err := wsr0.ChooseRunes(5, 5, LenSmall, ir.UTF8Alphabet())
+	if err != nil {
+		t.Fatalf("smallDedupR trial 0: %v", err)
+	}
+	wsr0.Commit()
+	wsr1 := smallDedupR.StartTrial(rand.New(rand.NewPCG(818, 919)), 1, 0, false)
+	sr1, err := wsr1.ChooseRunes(5, 5, LenSmall, ir.UTF8Alphabet())
+	if err != nil {
+		t.Fatalf("smallDedupR trial 1: %v", err)
+	}
+	if sr1 == sr0 {
+		t.Fatalf("<=256B smallIntern ChooseRunes(5) failed to deduplicate colliding random draw")
+	}
+
+	// Verify non-enumerable Runes(300, 300) over UTF8 (>256B -> SHA-256 digest keying) and
+	// Runes(5, 5) over UTF8 (1112064^5 overflows uint64, <=256B exact keying).
+	rTree := NewTree()
+	for trial := range 6 {
+		w := rTree.StartTrial(rng, trial, 4, false)
+		s, err := w.ChooseRunes(300, 300, LenSmall, ir.UTF8Alphabet())
+		if err != nil || len([]rune(s)) != 300 {
+			t.Fatalf("trial %d ChooseRunes(300): runes=%d err=%v", trial, len([]rune(s)), err)
+		}
+		w.Commit()
+	}
+	if rTree.DigestKeys() == 0 {
+		t.Fatalf("300-rune UTF8 did not use SHA-256 digest keying")
+	}
+
+	// Deterministic valueDedupRetries verification: clone identical PCG state across trial 0 and
+	// trial 1 (boundCap=0) so trial 1's first random draw collides byte-for-byte with trial 0's
+	// committed overflow value; both ChooseBytes and ChooseRunes MUST retry and return a distinct value.
+	dedupBTree := NewTree()
+	wb0 := dedupBTree.StartTrial(rand.New(rand.NewPCG(909, 1010)), 0, 0, false)
+	b0, err := wb0.ChooseBytes(300, 300, LenSmall, fullAlpha)
+	if err != nil {
+		t.Fatalf("dedup Bytes trial 0: %v", err)
+	}
+	wb0.Commit()
+	wb1 := dedupBTree.StartTrial(rand.New(rand.NewPCG(909, 1010)), 1, 0, false)
+	b1, err := wb1.ChooseBytes(300, 300, LenSmall, fullAlpha)
+	if err != nil {
+		t.Fatalf("dedup Bytes trial 1: %v", err)
+	}
+	if bytes.Equal(b1, b0) {
+		t.Fatalf("overflow ChooseBytes failed to retry past colliding first random draw")
+	}
+
+	dedupRTree := NewTree()
+	wr0 := dedupRTree.StartTrial(rand.New(rand.NewPCG(919, 1020)), 0, 0, false)
+	s0, err := wr0.ChooseRunes(300, 300, LenSmall, ir.UTF8Alphabet())
+	if err != nil {
+		t.Fatalf("dedup Runes trial 0: %v", err)
+	}
+	wr0.Commit()
+	wr1 := dedupRTree.StartTrial(rand.New(rand.NewPCG(919, 1020)), 1, 0, false)
+	s1, err := wr1.ChooseRunes(300, 300, LenSmall, ir.UTF8Alphabet())
+	if err != nil {
+		t.Fatalf("dedup Runes trial 1: %v", err)
+	}
+	if s1 == s0 {
+		t.Fatalf("overflow ChooseRunes failed to retry past colliding first random draw")
+	}
+	// Verify AdversarialUTF8 + ASCII + UTF8 mixed-radix (l=2) sampling profiles execute cleanly.
+	for _, alpha := range []ir.RuneAlphabet{ir.UTF8Alphabet(), ir.AdversarialUTF8Alphabet(), ir.ASCIIAlphabet()} {
+		pTree := NewTree()
+		for trial := range 12 {
+			w := pTree.StartTrial(rng, trial, 2, false)
+			s, err := w.ChooseRunes(1, 2, LenSmall, alpha)
+			if err != nil {
+				t.Fatalf("ChooseRunes mode=%d: %v", alpha.Mode, err)
+			}
+			for _, r := range s {
+				if !alpha.Contains(r) {
+					t.Fatalf("ChooseRunes emitted illegal rune %U for mode %d", r, alpha.Mode)
+				}
+			}
+			r1, err := w.ChooseRune(alpha)
+			if err != nil || !alpha.Contains(r1) {
+				t.Fatalf("ChooseRune mode=%d: (%U, %v)", alpha.Mode, r1, err)
+			}
+			w.Commit()
+		}
+	}
+}
+
+func TestSamplingDistributionsCoverage(t *testing.T) {
+	rng := rand.New(rand.NewPCG(707, 808))
+
+	// LenSmall biases toward small lengths while still reaching maxLen.
+	var smallSum, unifSum, boundHits int
+	const samples = 400
+	for range samples {
+		lSmall := SampleLen(rng, 0, 100, LenSmall)
+		lUnif := SampleLen(rng, 0, 100, LenUniform)
+		lBound := SampleLen(rng, 0, 100, LenBoundary)
+		if lSmall < 0 || lSmall > 100 || lUnif < 0 || lUnif > 100 || lBound < 0 || lBound > 100 {
+			t.Fatalf("SampleLen out of bounds: %d %d %d", lSmall, lUnif, lBound)
+		}
+		smallSum += lSmall
+		unifSum += lUnif
+		if lBound == 0 || lBound == 1 || lBound == 50 || lBound == 99 || lBound == 100 {
+			boundHits++
+		}
+	}
+	if smallSum >= unifSum {
+		t.Fatalf("LenSmall mean (%d) not smaller than LenUniform mean (%d)", smallSum, unifSum)
+	}
+	if boundHits < samples/2 {
+		t.Fatalf("LenBoundary hit boundary points only %d/%d times", boundHits, samples)
+	}
+
+	// AdversarialUTF8 hits adversarial pool frequently; UTF8 produces printable ASCII & BMP & adversarial.
+	advSet := make(map[rune]bool)
+	for _, r := range ir.AdversarialRunes() {
+		advSet[r] = true
+	}
+	advHits := 0
+	for range 200 {
+		r := SampleRune(rng, ir.AdversarialUTF8Alphabet())
+		if advSet[r] {
+			advHits++
+		}
+	}
+	if advHits < 100 {
+		t.Fatalf("AdversarialUTF8 hit adversarial pool only %d/200 times", advHits)
+	}
+
+	// Verify UTF8, ASCII, Custom, Table SampleRune stay strictly in domain.
+	tbl := ir.FromRuneTables(&unicode.RangeTable{R16: []unicode.Range16{{Lo: '0', Hi: '9', Stride: 1}}})
+	for _, a := range []ir.RuneAlphabet{ir.UTF8Alphabet(), ir.ASCIIAlphabet(), ir.CustomRuneAlphabet("xyz"), tbl} {
+		for range 50 {
+			r := SampleRune(rng, a)
+			if !a.Contains(r) {
+				t.Fatalf("SampleRune mode=%d produced illegal rune %U", a.Mode, r)
+			}
+		}
+	}
+
+	// Verify SampleBiasedU64 and all biased WalkCursor Choose* samplers (boundCap=0)
+	// concentrate strongly near shrink targets / small lengths / adversarial pools vs uniform.
+	nearBiased := 0
+	for range 400 {
+		v := SampleBiasedU64(rng, 0, 1_000_000_000, 500_000_000)
+		var d uint64
+		if v >= 500_000_000 {
+			d = v - 500_000_000
+		} else {
+			d = 500_000_000 - v
+		}
+		if d <= 1000 {
+			nearBiased++
+		}
+	}
+	if nearBiased < 40 {
+		t.Fatalf("SampleBiasedU64 landed within 1000 of target only %d/400 times", nearBiased)
+	}
+
+	const walkTrials = 200
+	intTree := NewTree()
+	intNear := 0
+	for trial := range walkTrials {
+		w := intTree.StartTrial(rng, trial, 0, false)
+		v, err := w.ChooseInt(-1_000_000_000, 1_000_000_000, 0, DistBiased)
+		if err != nil {
+			t.Fatalf("biased ChooseInt trial %d: %v", trial, err)
+		}
+		w.Commit()
+		if v >= -1000 && v <= 1000 {
+			intNear++
+		}
+	}
+	if intNear < 20 {
+		t.Fatalf("ChooseInt(DistBiased) landed in [-1000,1000] only %d/%d times", intNear, walkTrials)
+	}
+
+	uintTree := NewTree()
+	uintNear := 0
+	for trial := range walkTrials {
+		w := uintTree.StartTrial(rng, trial, 0, false)
+		v, err := w.ChooseUint(0, 1_000_000_000, 0, DistBiased)
+		if err != nil {
+			t.Fatalf("biased ChooseUint trial %d: %v", trial, err)
+		}
+		w.Commit()
+		if v <= 1000 {
+			uintNear++
+		}
+	}
+	if uintNear < 20 {
+		t.Fatalf("ChooseUint(DistBiased) landed in [0,1000] only %d/%d times", uintNear, walkTrials)
+	}
+
+	loF, hiF, _ := ir.Float64RangeBounds(-1e6, 1e6, 0)
+	tgtF, _ := ir.FloatShrinkTargetRank(64, 0, loF, hiF)
+	fTree := NewTree()
+	fNear := 0
+	for trial := range walkTrials {
+		w := fTree.StartTrial(rng, trial, 0, false)
+		rk, err := w.ChooseFloatRank(64, 0, loF, hiF, DistBiased)
+		if err != nil {
+			t.Fatalf("biased ChooseFloatRank trial %d: %v", trial, err)
+		}
+		w.Commit()
+		var d uint64
+		if rk >= tgtF {
+			d = rk - tgtF
+		} else {
+			d = tgtF - rk
+		}
+		if d <= 1<<40 {
+			fNear++
+		}
+	}
+	if fNear < 20 {
+		t.Fatalf("ChooseFloatRank(DistBiased) landed near target rank only %d/%d times", fNear, walkTrials)
+	}
+
+	lenTree := NewTree()
+	lenSum := 0
+	for trial := range walkTrials {
+		w := lenTree.StartTrial(rng, trial, 0, false)
+		l, err := w.ChooseLen(0, 1000, LenSmall)
+		if err != nil {
+			t.Fatalf("ChooseLen(LenSmall) trial %d: %v", trial, err)
+		}
+		w.Commit()
+		lenSum += l
+	}
+	if lenSum/walkTrials >= 250 {
+		t.Fatalf("ChooseLen(LenSmall) mean = %d, want strongly below uniform 500", lenSum/walkTrials)
+	}
+
+	advAlpha := ir.AdversarialUTF8Alphabet()
+	mrRuneTree := NewTree()
+	mrAdvHits := 0
+	for trial := range walkTrials {
+		w := mrRuneTree.StartTrial(rng, trial, 0, false)
+		s, err := w.ChooseRunes(1, 1, LenSmall, advAlpha)
+		if err != nil {
+			t.Fatalf("ChooseRunes(AdversarialUTF8) trial %d: %v", trial, err)
+		}
+		w.Commit()
+		for _, r := range s {
+			if advSet[r] {
+				mrAdvHits++
+			}
+		}
+	}
+	// Because ChoiceTree deduplicates each rune across trials, the maximum possible
+	// distinct adversarial hits on length-1 strings is len(advSet) (~41); under
+	// uniform sampling across 1,112,064 scalars the expected count in 200 trials is <0.01.
+	if mrAdvHits < len(advSet)/2 {
+		t.Fatalf("ChooseRunes(AdversarialUTF8) hit adversarial pool only %d/%d times (pool=%d)", mrAdvHits, walkTrials, len(advSet))
+	}
+
+	singleRuneTree := NewTree()
+	srAdvHits := 0
+	for trial := range walkTrials {
+		w := singleRuneTree.StartTrial(rng, trial, 0, false)
+		r, err := w.ChooseRune(advAlpha)
+		if err != nil {
+			t.Fatalf("ChooseRune(AdversarialUTF8) trial %d: %v", trial, err)
+		}
+		w.Commit()
+		if advSet[r] {
+			srAdvHits++
+		}
+	}
+	if srAdvHits < len(advSet)/2 {
+		t.Fatalf("ChooseRune(AdversarialUTF8) hit adversarial pool only %d/%d times (pool=%d)", srAdvHits, walkTrials, len(advSet))
+	}
+
+	// Paired distribution fidelity & uniform-vs-biased controls:
+	// 1. ChooseBool(p) honors interior probability p (0.9 vs 0.1).
+	var hiTrues, loTrues int
+	for range 200 {
+		if b, err := NewTree().StartTrial(rng, 0, 0, false).ChooseBool(0.9); err != nil {
+			t.Fatalf("ChooseBool(0.9): %v", err)
+		} else if b {
+			hiTrues++
+		}
+		if b, err := NewTree().StartTrial(rng, 0, 0, false).ChooseBool(0.1); err != nil {
+			t.Fatalf("ChooseBool(0.1): %v", err)
+		} else if b {
+			loTrues++
+		}
+	}
+	if hiTrues < 150 || loTrues > 50 {
+		t.Fatalf("ChooseBool(0.9)=%d/200 ChooseBool(0.1)=%d/200, expected strong probability separation", hiTrues, loTrues)
+	}
+
+	// 2. Paired DistUniform / LenUniform controls stay spread (do NOT exhibit biased target concentration).
+	uIntTree := NewTree()
+	uIntNear := 0
+	for trial := range walkTrials {
+		w := uIntTree.StartTrial(rng, trial, 0, false)
+		v, err := w.ChooseInt(-1_000_000_000, 1_000_000_000, 0, DistUniform)
+		if err != nil {
+			t.Fatalf("uniform ChooseInt trial %d: %v", trial, err)
+		}
+		w.Commit()
+		if v >= -1000 && v <= 1000 {
+			uIntNear++
+		}
+	}
+	if uIntNear > 5 {
+		t.Fatalf("ChooseInt(DistUniform) over-concentrated in [-1000,1000]: %d/%d", uIntNear, walkTrials)
+	}
+
+	uUintTree := NewTree()
+	uUintNear := 0
+	for trial := range walkTrials {
+		w := uUintTree.StartTrial(rng, trial, 0, false)
+		v, err := w.ChooseUint(0, 1_000_000_000, 0, DistUniform)
+		if err != nil {
+			t.Fatalf("uniform ChooseUint trial %d: %v", trial, err)
+		}
+		w.Commit()
+		if v <= 1000 {
+			uUintNear++
+		}
+	}
+	if uUintNear > 5 {
+		t.Fatalf("ChooseUint(DistUniform) over-concentrated in [0,1000]: %d/%d", uUintNear, walkTrials)
+	}
+
+	uFTree := NewTree()
+	uFNear := 0
+	for trial := range walkTrials {
+		w := uFTree.StartTrial(rng, trial, 0, false)
+		rk, err := w.ChooseFloatRank(64, 0, loF, hiF, DistUniform)
+		if err != nil {
+			t.Fatalf("uniform ChooseFloatRank trial %d: %v", trial, err)
+		}
+		w.Commit()
+		var d uint64
+		if rk >= tgtF {
+			d = rk - tgtF
+		} else {
+			d = tgtF - rk
+		}
+		if d <= 1<<40 {
+			uFNear++
+		}
+	}
+	if uFNear > 5 {
+		t.Fatalf("ChooseFloatRank(DistUniform) over-concentrated near target rank: %d/%d", uFNear, walkTrials)
+	}
+
+	uLenTree := NewTree()
+	uLenSum := 0
+	for trial := range walkTrials {
+		w := uLenTree.StartTrial(rng, trial, 0, false)
+		l, err := w.ChooseLen(0, 1000, LenUniform)
+		if err != nil {
+			t.Fatalf("ChooseLen(LenUniform) trial %d: %v", trial, err)
+		}
+		w.Commit()
+		uLenSum += l
+	}
+	if uLenSum/walkTrials < 350 || uLenSum/walkTrials > 650 {
+		t.Fatalf("ChooseLen(LenUniform) mean = %d, want near uniform 500", uLenSum/walkTrials)
+	}
+
+	// 3. Small-arity Step 4 exact uniformity over remaining unexhausted values:
+	//    exhaust [0..199] in [0..255], then probe 200 times via Abort() (leaving [200..255] remaining).
+	//    Exact uniform yields ~3.6 hits on edge 200; Step 5 NearestUnexhausted fallback would pile ~156 hits on 200!
+	tSmallStep4 := NewTree()
+	for v := range uint64(200) {
+		w := tSmallStep4.StartTrial(rng, int(v), 0, false)
+		w.advance(prefixStep{key: ChoiceKey(v), domLo: 0, domHi: 255, finite: true})
+		w.Commit()
+	}
+	edge200Hits := 0
+	for range 200 {
+		w := tSmallStep4.StartTrial(rng, 200, 0, false)
+		v, err := w.ChooseU64(0, 255, nil, nil)
+		w.Abort()
+		if err != nil || v < 200 || v > 255 {
+			t.Fatalf("small-arity Step 4 probe = (%d,%v), want [200,255]", v, err)
+		}
+		if v == 200 {
+			edge200Hits++
+		}
+	}
+	if edge200Hits > 25 {
+		t.Fatalf("small-arity Step 4 piled %d/200 draws on boundary edge 200 (non-uniform fallback)", edge200Hits)
+	}
+
+	// 4. SampleRune profile concentration for UTF8 (printable ASCII + BMP + adversarial + full-space tail)
+	//    and ASCII (printable-ASCII bias + non-printable tail).
+	var u8Print, u8BMP, u8Adv, u8High int
+	u8Alpha := ir.UTF8Alphabet()
+	for range 500 {
+		r := SampleRune(rng, u8Alpha)
+		switch {
+		case r >= 0x20 && r <= 0x7E:
+			u8Print++
+		case r >= 0x0080 && r <= 0x07FF:
+			u8BMP++
+		case advSet[r]:
+			u8Adv++
+		case r >= 0x0800:
+			u8High++
+		}
+	}
+	if u8Print < 140 || u8BMP < 40 || u8Adv < 25 || u8High < 40 {
+		t.Fatalf("SampleRune(UTF8) profile skew: print=%d bmp=%d adv=%d high=%d (of 500)", u8Print, u8BMP, u8Adv, u8High)
+	}
+
+	var asciiPrint, asciiCtrl int
+	ascAlpha := ir.ASCIIAlphabet()
+	for range 400 {
+		r := SampleRune(rng, ascAlpha)
+		if r >= 0x20 && r <= 0x7E {
+			asciiPrint++
+		} else {
+			asciiCtrl++
+		}
+	}
+	if asciiPrint < 345 || asciiCtrl < 5 {
+		t.Fatalf("SampleRune(ASCII) profile skew: printable=%d ctrl=%d (of 400)", asciiPrint, asciiCtrl)
+	}
+
+	// 5. Full-domain positive-probability tails: LenBoundary interior, LenSmall upper half,
+	//    and SampleBiasedU64 uniform tail & extremes.
+	boundInterior := 0
+	for range 400 {
+		l := SampleLen(rng, 0, 1000, LenBoundary)
+		if l != 0 && l != 1 && l != 500 && l != 999 && l != 1000 {
+			boundInterior++
+		}
+	}
+	if boundInterior < 40 {
+		t.Fatalf("SampleLen(LenBoundary) hit interior lengths only %d/400 times", boundInterior)
+	}
+
+	smallUpper := 0
+	for range 1000 {
+		l := SampleLen(rng, 0, 1_000_000, LenSmall)
+		if l > 500_000 && l < 1_000_000 {
+			smallUpper++
+		}
+	}
+	if smallUpper < 60 {
+		t.Fatalf("SampleLen(LenSmall) uniform upper-half tail hit only %d/1000 times", smallUpper)
+	}
+
+	const bigHi uint64 = 1 << 40
+	var biasedFarTail, biasedExtremes int
+	for range 1000 {
+		v := SampleBiasedU64(rng, 0, bigHi, 0)
+		if v > bigHi/2 && v < bigHi {
+			biasedFarTail++
+		}
+		if v == 0 || v == bigHi || v == bigHi/2 {
+			biasedExtremes++
+		}
+	}
+	if biasedFarTail < 60 || biasedExtremes < 50 {
+		t.Fatalf("SampleBiasedU64 tail=%d extremes=%d (of 1000)", biasedFarTail, biasedExtremes)
+	}
+}
+
+func TestRecursiveDepthLinearBiasAndSwarmFirstPos(t *testing.T) {
+	rng := rand.New(rand.NewPCG(0x7777, 0x8888))
+
+	// 1. Inside SpanRecursive (recDepth >= 1), firstPos (2 for [0, 0, 1, 1]) MUST always remain
+	//    Swarm-enabled, while at recDepth == 0 Swarm strictly masks arm 2 out.
+	weightsWithLeadingZeros := []uint32{0, 0, 1, 1}
+	swarmOnlyArm3 := []bool{false, false, false, true}
+
+	for trial := range 20 {
+		w := NewTree().StartTrial(rng, trial, 5, false)
+		arm, err := w.ChooseChoice(weightsWithLeadingZeros, swarmOnlyArm3, 0)
+		if err != nil || arm != 3 {
+			t.Fatalf("recDepth=0 Swarm trial %d picked (%d,%v), want arm 3", trial, arm, err)
+		}
+	}
+
+	wb1 := NewTree().StartTrial(rng, 0, 10, false)
+	if arm, err := wb1.ChooseChoice(weightsWithLeadingZeros, swarmOnlyArm3, 1); err != nil || arm != 2 {
+		t.Fatalf("recDepth=1 boundary trial 0 with Swarm [F,F,F,T] picked (%d,%v), want firstPos=2", arm, err)
+	}
+	var saw2, saw3 bool
+	for range 64 {
+		w := NewTree().StartTrial(rng, 0, 0, false)
+		arm, err := w.ChooseChoice(weightsWithLeadingZeros, swarmOnlyArm3, 1)
+		if err != nil || (arm != 2 && arm != 3) {
+			t.Fatalf("recDepth=1 weighted Swarm picked (%d,%v)", arm, err)
+		}
+		if arm == 2 {
+			saw2 = true
+		} else {
+			saw3 = true
+		}
+	}
+	if !saw2 || !saw3 {
+		t.Fatalf("recDepth=1 weighted Swarm failed to sample both firstPos=2 and arm 3: saw2=%v saw3=%v", saw2, saw3)
+	}
+
+	// 1b. Joint (1 <= recDepth <= 15) x Swarm with a Swarm-disabled non-firstPos positive arm:
+	//     baseWeights = [0, 1, 100, 12], swarmEnabled = [false, false, false, true]:
+	//     firstPos = 1 (forced enabled by recDepth >= 1), arm 2 (weight 100) MUST remain Swarm-masked
+	//     while {1, 3} are unexhausted, and at recDepth = 15 linear bias favors firstPos = 1 over arm 3!
+	jointWts := []uint32{0, 1, 100, 12}
+	jointSwarm := []bool{false, false, false, true}
+	for trial := range 40 {
+		w := NewTree().StartTrial(rng, trial, 5, false)
+		arm, err := w.ChooseChoice(jointWts, jointSwarm, 1)
+		if err != nil || (arm != 1 && arm != 3) {
+			t.Fatalf("recDepth=1 joint Swarm leaked masked arm 2: got (%d,%v)", arm, err)
+		}
+	}
+	// Once {1, 3} are exhausted in a single Tree at recDepth = 1, trial 2 MUST fall back to masked arm 2.
+	jointTree := NewTree()
+	for trial := range 2 {
+		wj := jointTree.StartTrial(rng, trial, 10, false)
+		arm, err := wj.ChooseChoice(jointWts, jointSwarm, 1)
+		if err != nil || (arm != 1 && arm != 3) {
+			t.Fatalf("jointTree trial %d = (%d,%v)", trial, arm, err)
+		}
+		wj.Commit()
+	}
+	wjFallback := jointTree.StartTrial(rng, 2, 10, false)
+	if arm, err := wjFallback.ChooseChoice(jointWts, jointSwarm, 1); err != nil || arm != 2 {
+		t.Fatalf("jointTree fallback after exhausting {1,3} = (%d,%v), want 2", arm, err)
+	}
+	wjFallback.Commit()
+
+	// At recDepth = 15 under jointSwarm, arm 2 MUST remain masked (0 hits) while linear bias
+	// favors firstPos = 1 (effFirst = 13*1 + 12*12 = 157) over arm 3 (eff3 = 1*12 = 12 -> ~92.9% arm 1!).
+	var joint15Hits1, joint15Hits3 int
+	for range 200 {
+		arm, err := NewTree().StartTrial(rng, 0, 0, false).ChooseChoice(jointWts, jointSwarm, 15)
+		if err != nil || (arm != 1 && arm != 3) {
+			t.Fatalf("recDepth=15 joint Swarm picked (%d,%v), expected only {1,3}", arm, err)
+		}
+		if arm == 1 {
+			joint15Hits1++
+		} else {
+			joint15Hits3++
+		}
+	}
+	if joint15Hits1 < 165 || joint15Hits3 == 0 {
+		t.Fatalf("recDepth=15 joint Swarm failed linear bias: arm1=%d arm3=%d", joint15Hits1, joint15Hits3)
+	}
+
+	// Mismatched-length swarmEnabled slices (shorter or longer than baseWeights) MUST be ignored cleanly without panic.
+	if arm, err := NewTree().StartTrial(rng, 1, 10, false).ChooseChoice([]uint32{1, 1}, []bool{false}, 0); err != nil || arm != 1 {
+		t.Fatalf("short swarmEnabled ChooseChoice = (%d,%v), want boundary arm 1", arm, err)
+	}
+	// Over-long []bool{false, true, false} on trialIdx=0, boundCap=10: if honored via >=, picks arm 1;
+	// ignoring mismatched-length Swarm picks boundary arm 0!
+	if arm, err := NewTree().StartTrial(rng, 0, 10, false).ChooseChoice([]uint32{1, 1}, []bool{false, true, false}, 0); err != nil || arm != 0 {
+		t.Fatalf("long swarmEnabled ChooseChoice = (%d,%v), want boundary arm 0", arm, err)
+	}
+
+	// 2. Boundary phase cutoff at recDepth == 4:
+	for range 20 {
+		w3 := NewTree().StartTrial(rng, 1, 10, false)
+		if arm, err := w3.ChooseChoice([]uint32{1, 1}, nil, 3); err != nil || arm != 1 {
+			t.Fatalf("recDepth=3 boundary trial 1 picked (%d,%v), want deterministic arm 1", arm, err)
+		}
+	}
+	arm0AtDepth4BoundaryTrial := 0
+	for range 100 {
+		w4 := NewTree().StartTrial(rng, 1, 10, false)
+		arm, err := w4.ChooseChoice([]uint32{1, 1}, nil, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if arm == 0 {
+			arm0AtDepth4BoundaryTrial++
+		}
+	}
+	if arm0AtDepth4BoundaryTrial < 30 || arm0AtDepth4BoundaryTrial > 80 {
+		t.Fatalf("recDepth=4 during trialIdx<boundCap did not switch to linear bias: arm0=%d/100", arm0AtDepth4BoundaryTrial)
+	}
+
+	// 3. Maximum recursion depth recDepth >= 16 (REQ-eng-spans: recursive-depth & combinator-framing):
+	//    Forces firstPos deterministically across AUTO (lifting Swarm mask and ignoring HintChoice) and
+	//    MustExhaust, emitting zero ChoiceTree steps and consuming zero HintSource calls.
+	for _, depth := range []int{16, 17, 32} {
+		for _, mustExh := range []bool{false, true} {
+			tr := NewTree()
+			h := &stubHintSource{choices: []uint64{3}}
+			wd := tr.StartTrial(rng, 1, 10, mustExh)
+			wd.SetHint(h)
+			arm, err := wd.ChooseChoice([]uint32{0, 0, 1, 1_000_000}, swarmOnlyArm3, depth)
+			if err != nil || arm != 2 {
+				t.Fatalf("depth=%d mustExh=%v ChooseChoice = (%d,%v), want forced firstPos=2", depth, mustExh, arm, err)
+			}
+			if h.calls != 0 || len(wd.path) != 0 || wd.nodeDepth != 0 {
+				t.Fatalf("depth=%d mustExh=%v emitted hintCalls=%d pathLen=%d nodeDepth=%d, want 0/0/0",
+					depth, mustExh, h.calls, len(wd.path), wd.nodeDepth)
+			}
+			wd.Commit()
+			if !tr.Exhausted() {
+				t.Fatalf("depth=%d forced ChooseChoice did not behave as 0-choice singleton", depth)
+			}
+		}
+	}
+
+	// 4. Exact skewed 3-positive-arm linear interpolation across recDepth = 0, 3, 4, 9, 15:
+	//    Using skewed weights [0, 1, 6, 6] (firstPos = 1 with firstWt = 1, arms 2 & 3 with otherTotal = 12,
+	//    total base W = 13 -> denominator 13*13 = 169):
+	//    - d = 0 and d = 3: P(1) = 13/169 (~1300/16900), P(2) = 78/169 (~7800), P(3) = 78/169 (~7800)
+	//    - d = 4:           P(1) = (13*1 + 1*12)/169 = 25/169 (~2500),  P(2) = 72/169 (~7200), P(3) = 72/169 (~7200)
+	//    - d = 9:           P(1) = (13*1 + 6*12)/169 = 85/169 (~8500),  P(2) = 42/169 (~4200), P(3) = 42/169 (~4200)
+	//    - d = 15:          P(1) = (13*1 + 12*12)/169 = 157/169 (~15700), P(2) = 6/169 (~600),  P(3) = 6/169 (~600)
+	//    This simultaneously pins otherTotal += wt across >=3 positive arms, firstWt != otherTotal asymmetry,
+	//    and exact constants 13, (d - 3), and (16 - d).
+	skewWeights := []uint32{0, 1, 6, 6}
+	const skewSamples = 16900
+	sampleSkew := func(depth int) [4]int {
+		var counts [4]int
+		localRng := rand.New(rand.NewPCG(0x4321, uint64(200+depth)))
+		for range skewSamples {
+			arm, err := NewTree().StartTrial(localRng, 0, 0, false).ChooseChoice(skewWeights, nil, depth)
+			if err != nil {
+				t.Fatalf("skew depth %d: %v", depth, err)
+			}
+			counts[arm]++
+		}
+		if counts[0] != 0 {
+			t.Fatalf("skew depth %d picked zero-weight arm 0", depth)
+		}
+		return counts
+	}
+	checkArm := func(depth, arm, got, want, tol int) {
+		t.Helper()
+		if got < want-tol || got > want+tol {
+			t.Fatalf("depth %d arm %d: hits = %d/%d, want %d ± %d", depth, arm, got, skewSamples, want, tol)
+		}
+	}
+
+	for _, d := range []int{0, 1, 2, 3} {
+		cd := sampleSkew(d)
+		checkArm(d, 1, cd[1], 1300, 160)
+		checkArm(d, 2, cd[2], 7800, 260)
+		checkArm(d, 3, cd[3], 7800, 260)
+	}
+
+	c4 := sampleSkew(4)
+	c9 := sampleSkew(9)
+	c15 := sampleSkew(15)
+
+	checkArm(4, 1, c4[1], 2500, 200)
+	checkArm(4, 2, c4[2], 7200, 260)
+	checkArm(4, 3, c4[3], 7200, 260)
+
+	checkArm(9, 1, c9[1], 8500, 260)
+	checkArm(9, 2, c9[2], 4200, 240)
+	checkArm(9, 3, c9[3], 4200, 240)
+
+	checkArm(15, 1, c15[1], 15700, 150)
+	checkArm(15, 2, c15[2], 600, 110)
+	checkArm(15, 3, c15[3], 600, 110)
+
+	// Equal-weight [1, 1] at d = 4 over 26,000 draws: exact P(0) = 14/26 (14,000 ± 220),
+	// whereas 12*firstWt yields 13/25 = 0.5200 (13,520) and 14*firstWt yields 15/27 = 0.5556 (14,444).
+	eqRng := rand.New(rand.NewPCG(0x9999, 0xaaaa))
+	eq0Hits := 0
+	const eqSamples = 26000
+	for range eqSamples {
+		arm, err := NewTree().StartTrial(eqRng, 0, 0, false).ChooseChoice([]uint32{1, 1}, nil, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if arm == 0 {
+			eq0Hits++
+		}
+	}
+	if eq0Hits < 14000-220 || eq0Hits > 14000+220 {
+		t.Fatalf("equal [1,1] depth 4: arm 0 hits = %d/%d, want 14000 ± 220", eq0Hits, eqSamples)
+	}
+
+	// Verify uint32 MaxUint32 weights never overflow 64-bit arithmetic at recDepth = 15.
+	maxWts := []uint32{0, math.MaxUint32, math.MaxUint32, math.MaxUint32}
+	var maxHits1 int
+	for range 200 {
+		arm, err := NewTree().StartTrial(rng, 0, 0, false).ChooseChoice(maxWts, nil, 15)
+		if err != nil || arm == 0 {
+			t.Fatalf("MaxUint32 depth 15 = (%d,%v)", arm, err)
+		}
+		if arm == 1 {
+			maxHits1++
+		}
+	}
+	if maxHits1 < 170 {
+		t.Fatalf("MaxUint32 depth 15 overflowed weight bias: hits=%d/200", maxHits1)
+	}
+
+	// 5. When firstPos is already exhausted at a ChoiceTree node, recDepth >= 4 MUST preserve
+	//    remaining unexhausted arms' relative weights (firstWt == 0 guard).
+	exhFirstTree := NewTree()
+	wf0 := exhFirstTree.StartTrial(rng, 0, 0, false)
+	wf0.SetHint(&stubHintSource{choices: []uint64{0}})
+	if a, err := wf0.ChooseChoice([]uint32{1, 1, 100}, nil, 15); err != nil || a != 0 {
+		t.Fatalf("exhaust firstPos setup = (%d,%v)", a, err)
+	}
+	wf0.Commit()
+
+	arm2Hits := 0
+	for range 100 {
+		wf := exhFirstTree.StartTrial(rng, 1, 0, false)
+		a, err := wf.ChooseChoice([]uint32{1, 1, 100}, nil, 15)
+		if err != nil || a == 0 {
+			t.Fatalf("exhausted firstPos draw = (%d,%v)", a, err)
+		}
+		if a == 2 {
+			arm2Hits++
+		}
+		wf.Abort()
+	}
+	if arm2Hits < 85 {
+		t.Fatalf("exhausted firstPos lost relative weights [1, 100] at recDepth=15: arm2Hits=%d/100", arm2Hits)
+	}
+
+	// 6. MustExhaust MUST NOT apply recDepth = 15 linear bias (arm 1 with weight 1,000,000 wins on trial 0).
+	wm := NewTree().StartTrial(rng, 0, 0, true)
+	if arm, err := wm.ChooseChoice([]uint32{1, 1_000_000}, nil, 15); err != nil || arm != 1 {
+		t.Fatalf("MustExhaust applied recDepth=15 bias: got (%d,%v), want arm 1", arm, err)
+	}
+}
+
+type floatHintCall struct {
+	bits             uint8
+	flags            ir.FloatFlags
+	minRank, maxRank uint64
+}
+
+type bytesHintCall struct {
+	minBytes, maxBytes int
+	alphaLen           uint64
+	alphaTarget        byte
+}
+
+type runesHintCall struct {
+	minRunes, maxRunes int
+	alphaMode          ir.RuneAlphabetMode
+	alphaLen           uint64
+}
+
+type stubHintSource struct {
+	bools   []bool
+	choices []uint64
+	ints    []int64
+	uints   []uint64
+	floats  []uint64
+	bytesV  [][]byte
+	runesV  []string
+
+	calls      int
+	choiceArgs [][]uint32
+	intArgs    [][2]int64
+	uintArgs   [][2]uint64
+	floatArgs  []floatHintCall
+	bytesArgs  []bytesHintCall
+	runesArgs  []runesHintCall
+}
+
+func (s *stubHintSource) HintBool() (bool, bool) {
+	s.calls++
+	if len(s.bools) == 0 {
+		return false, false
+	}
+	v := s.bools[0]
+	s.bools = s.bools[1:]
+	return v, true
+}
+
+func (s *stubHintSource) HintChoice(weights []uint32) (uint64, bool) {
+	s.calls++
+	s.choiceArgs = append(s.choiceArgs, slices.Clone(weights))
+	if len(s.choices) == 0 {
+		return 0, false
+	}
+	v := s.choices[0]
+	s.choices = s.choices[1:]
+	return v, true
+}
+
+func (s *stubHintSource) HintInt(minV, maxV int64) (int64, bool) {
+	s.calls++
+	s.intArgs = append(s.intArgs, [2]int64{minV, maxV})
+	if len(s.ints) == 0 {
+		return 0, false
+	}
+	v := s.ints[0]
+	s.ints = s.ints[1:]
+	return v, true
+}
+
+func (s *stubHintSource) HintUint(minV, maxV uint64) (uint64, bool) {
+	s.calls++
+	s.uintArgs = append(s.uintArgs, [2]uint64{minV, maxV})
+	if len(s.uints) == 0 {
+		return 0, false
+	}
+	v := s.uints[0]
+	s.uints = s.uints[1:]
+	return v, true
+}
+
+func (s *stubHintSource) HintFloatRank(bits uint8, flags ir.FloatFlags, minRank, maxRank uint64) (uint64, bool) {
+	s.calls++
+	s.floatArgs = append(s.floatArgs, floatHintCall{bits: bits, flags: flags, minRank: minRank, maxRank: maxRank})
+	if len(s.floats) == 0 {
+		return 0, false
+	}
+	v := s.floats[0]
+	s.floats = s.floats[1:]
+	return v, true
+}
+
+func (s *stubHintSource) HintBytes(minBytes, maxBytes int, alpha ir.ByteAlphabet) ([]byte, bool) {
+	s.calls++
+	s.bytesArgs = append(s.bytesArgs, bytesHintCall{minBytes: minBytes, maxBytes: maxBytes, alphaLen: alpha.Len(), alphaTarget: alpha.Target()})
+	if len(s.bytesV) == 0 {
+		return nil, false
+	}
+	v := s.bytesV[0]
+	s.bytesV = s.bytesV[1:]
+	return v, true
+}
+
+func (s *stubHintSource) HintRunes(minRunes, maxRunes int, alpha ir.RuneAlphabet) (string, bool) {
+	s.calls++
+	s.runesArgs = append(s.runesArgs, runesHintCall{minRunes: minRunes, maxRunes: maxRunes, alphaMode: alpha.Mode, alphaLen: alpha.Len()})
+	if len(s.runesV) == 0 {
+		return "", false
+	}
+	v := s.runesV[0]
+	s.runesV = s.runesV[1:]
+	return v, true
+}
+
+func TestHintSourceSteeringAndDeduplication(t *testing.T) {
+	rng := rand.New(rand.NewPCG(0x5151, 0x6262))
+
+	// 1. Exact steering and domain-argument forwarding across all 7 primitives during boundary phase
+	//    (hints override boundary phase!), verifying ChooseBytes and ChooseRunes do NOT steal HintInt
+	//    from subsequent ChooseLen/ChooseInt, and singletons consume ZERO hints.
+	t.Run("all_primitives_forwarding_and_singleton_alignment", func(t *testing.T) {
+		tree := NewTree()
+		flFlags := ir.FloatSubnormal
+		loF, hiF, _ := ir.Float32RangeBounds(-50.0, 100.0, flFlags)
+		wantFloatRank, _ := ir.Float32ToRank(12.5, flFlags)
+		bAlpha := ir.ByteRangeAlphabet('a', 'f')
+		rAlpha := ir.ASCIIAlphabet()
+
+		hint := &stubHintSource{
+			bools:   []bool{true},
+			choices: []uint64{2},
+			ints:    []int64{-42, 4}, // -42 for ChooseInt, 4 for external ChooseLen!
+			uints:   []uint64{777},
+			floats:  []uint64{wantFloatRank},
+			bytesV:  [][]byte{[]byte("cafe")},
+			runesV:  []string{"hi!", "Z"}, // "hi!" for ChooseRunes, "Z" for ChooseRune!
+		}
+
+		// trialIdx=0 < boundCap=10: without hints, boundary phase would pick false, arm 0, target 0, etc.
+		w := tree.StartTrial(rng, 0, 10, false)
+		w.SetHint(hint)
+
+		// Singletons across every primitive (including recDepth >= 16 on ChooseChoice) must consume ZERO hints.
+		if b, err := w.ChooseBool(0); err != nil || b {
+			t.Fatalf("Bool(0) = (%v,%v)", b, err)
+		}
+		if b, err := w.ChooseBool(1); err != nil || !b {
+			t.Fatalf("Bool(1) = (%v,%v)", b, err)
+		}
+		if c, err := w.ChooseChoice([]uint32{0, 5, 0}, nil, 0); err != nil || c != 1 {
+			t.Fatalf("singleton Choice = (%d,%v)", c, err)
+		}
+		if c, err := w.ChooseChoice([]uint32{0, 2, 7}, []bool{false, false, true}, 16); err != nil || c != 1 {
+			t.Fatalf("depth-16 forced Choice = (%d,%v), want firstPos=1", c, err)
+		}
+		if iv, err := w.ChooseInt(9, 9, 9, DistBiased); err != nil || iv != 9 {
+			t.Fatalf("singleton Int = (%d,%v)", iv, err)
+		}
+		if uv, err := w.ChooseUint(9, 9, 9, DistBiased); err != nil || uv != 9 {
+			t.Fatalf("singleton Uint = (%d,%v)", uv, err)
+		}
+		if fr, err := w.ChooseFloatRank(32, flFlags, loF, loF, DistBiased); err != nil || fr != loF {
+			t.Fatalf("singleton FloatRank = (%d,%v)", fr, err)
+		}
+		if ln, err := w.ChooseLen(3, 3, LenSmall); err != nil || ln != 3 {
+			t.Fatalf("singleton Len = (%d,%v)", ln, err)
+		}
+		if bs, err := w.ChooseBytes(0, 0, LenSmall, bAlpha); err != nil || len(bs) != 0 {
+			t.Fatalf("singleton Bytes(0,0) = (%q,%v)", bs, err)
+		}
+		if bs, err := w.ChooseBytes(2, 2, LenSmall, ir.ByteRangeAlphabet('x', 'x')); err != nil || string(bs) != "xx" {
+			t.Fatalf("singleton Bytes(2,2,1B) = (%q,%v)", bs, err)
+		}
+		if rs, err := w.ChooseRunes(0, 0, LenSmall, rAlpha); err != nil || rs != "" {
+			t.Fatalf("singleton Runes(0,0) = (%q,%v)", rs, err)
+		}
+		if rs, err := w.ChooseRunes(2, 2, LenSmall, ir.CustomRuneAlphabet("x")); err != nil || rs != "xx" {
+			t.Fatalf("singleton Runes(2,2,1R) = (%q,%v)", rs, err)
+		}
+		if rn, err := w.ChooseRune(ir.CustomRuneAlphabet("x")); err != nil || rn != 'x' {
+			t.Fatalf("singleton Rune(1R) = (%q,%v)", rn, err)
+		}
+		if hint.calls != 0 || len(w.path) != 0 {
+			t.Fatalf("singleton/forced draws consumed %d hints or %d steps, want 0/0", hint.calls, len(w.path))
+		}
+
+		// Non-singleton draws consume their exact matching typed hints in lockstep and forward exact domains.
+		// Also test HintBool=(false, true) on trialIdx=1, boundCap=10 with p=0.99 (where boundary phase
+		// and p=0.99 both pick true) to verify false hints actively steer ChooseBool!
+		wBoolFalse := NewTree().StartTrial(rng, 1, 10, false)
+		wBoolFalse.SetHint(&stubHintSource{bools: []bool{false}})
+		if bf, err := wBoolFalse.ChooseBool(0.99); err != nil || bf {
+			t.Fatalf("hinted false ChooseBool(0.99) on boundary trial 1 = (%v,%v), want false", bf, err)
+		}
+
+		choiceWts := []uint32{1, 2, 3}
+		if b, err := w.ChooseBool(0.5); err != nil || !b {
+			t.Fatalf("hinted ChooseBool = (%v,%v), want true", b, err)
+		}
+		if c, err := w.ChooseChoice(choiceWts, []bool{true, false, false}, 0); err != nil || c != 2 {
+			t.Fatalf("hinted ChooseChoice = (%d,%v), want 2", c, err)
+		}
+		if bs, err := w.ChooseBytes(1, 6, LenSmall, bAlpha); err != nil || string(bs) != "cafe" {
+			t.Fatalf("hinted ChooseBytes = (%q,%v), want \"cafe\"", bs, err)
+		}
+		if rs, err := w.ChooseRunes(2, 7, LenSmall, rAlpha); err != nil || rs != "hi!" {
+			t.Fatalf("hinted ChooseRunes = (%q,%v), want \"hi!\"", rs, err)
+		}
+		if iv, err := w.ChooseInt(-120, 80, 0, DistBiased); err != nil || iv != -42 {
+			t.Fatalf("hinted ChooseInt = (%d,%v), want -42", iv, err)
+		}
+		if ln, err := w.ChooseLen(1, 9, LenSmall); err != nil || ln != 4 {
+			t.Fatalf("hinted ChooseLen = (%d,%v), want 4", ln, err)
+		}
+		if uv, err := w.ChooseUint(15, 1000, 15, DistBiased); err != nil || uv != 777 {
+			t.Fatalf("hinted ChooseUint = (%d,%v), want 777", uv, err)
+		}
+		if fr, err := w.ChooseFloatRank(32, flFlags, loF, hiF, DistBiased); err != nil || fr != wantFloatRank {
+			t.Fatalf("hinted ChooseFloatRank = (%d,%v), want %d", fr, err, wantFloatRank)
+		}
+		if rn, err := w.ChooseRune(rAlpha); err != nil || rn != 'Z' {
+			t.Fatalf("hinted ChooseRune = (%q,%v), want 'Z'", rn, err)
+		}
+		w.Commit()
+
+		// Verify exact forwarded domain coordinates across every HintSource method.
+		if len(hint.choiceArgs) != 1 || !slices.Equal(hint.choiceArgs[0], choiceWts) {
+			t.Fatalf("HintChoice args = %v, want [%v]", hint.choiceArgs, choiceWts)
+		}
+		wantIntArgs := [][2]int64{{-120, 80}, {1, 9}}
+		if !slices.Equal(hint.intArgs, wantIntArgs) {
+			t.Fatalf("HintInt args = %v, want %v", hint.intArgs, wantIntArgs)
+		}
+		if !slices.Equal(hint.uintArgs, [][2]uint64{{15, 1000}}) {
+			t.Fatalf("HintUint args = %v, want [[15 1000]]", hint.uintArgs)
+		}
+		wantFloatArgs := []floatHintCall{{bits: 32, flags: flFlags, minRank: loF, maxRank: hiF}}
+		if !slices.Equal(hint.floatArgs, wantFloatArgs) {
+			t.Fatalf("HintFloatRank args = %+v, want %+v", hint.floatArgs, wantFloatArgs)
+		}
+		wantBytesArgs := []bytesHintCall{{minBytes: 1, maxBytes: 6, alphaLen: bAlpha.Len(), alphaTarget: bAlpha.Target()}}
+		if !slices.Equal(hint.bytesArgs, wantBytesArgs) {
+			t.Fatalf("HintBytes args = %+v, want %+v", hint.bytesArgs, wantBytesArgs)
+		}
+		wantRunesArgs := []runesHintCall{
+			{minRunes: 2, maxRunes: 7, alphaMode: rAlpha.Mode, alphaLen: rAlpha.Len()},
+			{minRunes: 1, maxRunes: 1, alphaMode: rAlpha.Mode, alphaLen: rAlpha.Len()},
+		}
+		if !slices.Equal(hint.runesArgs, wantRunesArgs) {
+			t.Fatalf("HintRunes args = %+v, want %+v", hint.runesArgs, wantRunesArgs)
+		}
+
+		// Starting a fresh trial MUST automatically clear any prior HintSource.
+		staleCheck := &stubHintSource{bools: []bool{true}}
+		w.SetHint(staleCheck)
+		wNext := tree.StartTrial(rng, 1, 0, false)
+		wNext.SetHintEnabled(true) // must remain false because StartTrial cleared w.hint = nil
+		_, _ = wNext.ChooseBool(0.5)
+		if staleCheck.calls != 0 {
+			t.Fatalf("StartTrial leaked prior HintSource: calls=%d", staleCheck.calls)
+		}
+		wNext.Abort()
+	})
+
+	// 2. Unified 9-method lifecycle matrix:
+	//    (a) Active empty HintSource returning (_, false) on boundary trial 1 (boundCap=10) falls through
+	//        to non-zero/non-target boundary values (never pinning zero/target!), incrementing calls by 1 per draw;
+	//    (b) SetHintEnabled(false) suppresses HintSource across ALL 9 methods (calls == 0);
+	//    (c) SetHint(nil) followed directly by draws across ALL 9 methods (before SetHintEnabled(true))
+	//        suppresses HintSource without nil dereference, and SetHintEnabled(true) after SetHint(nil) stays off;
+	//    (d) MustExhaust suppresses HintSource across all enumerable methods (calls == 0).
+	t.Run("nine_method_empty_hint_disable_clear_and_must_exhaust_matrix", func(t *testing.T) {
+		loFM, hiFM, _ := ir.Float64RangeBounds(1.0, 100.0, 0)
+		bAlphaM := ir.ByteRangeAlphabet('a', 'f')
+		rAlphaM := ir.CustomRuneAlphabet("abcdef")
+
+		// (a) Active empty HintSource returning (_, false) on trialIdx=1, boundCap=10:
+		//     At trialIdx=1, synchronized diagonal index 1 picks B[1] (true, arm 1, max/upper boundary),
+		//     distinct from zero/target (false, arm 0, min/target) across every one of the 9 methods!
+		emptyH := &stubHintSource{}
+		we := NewTree().StartTrial(rng, 1, 10, false)
+		we.SetHint(emptyH)
+
+		if b, err := we.ChooseBool(0.01); err != nil || !b {
+			t.Fatalf("empty-hint ChooseBool fell back to (%v,%v), want boundary true", b, err)
+		}
+		if c, err := we.ChooseChoice([]uint32{1, 1, 1}, nil, 0); err != nil || c != 1 {
+			t.Fatalf("empty-hint ChooseChoice fell back to (%d,%v), want boundary arm 1", c, err)
+		}
+		if iv, err := we.ChooseInt(10, 50, 10, DistBiased); err != nil || iv != 50 {
+			t.Fatalf("empty-hint ChooseInt fell back to (%d,%v), want boundary 50", iv, err)
+		}
+		if uv, err := we.ChooseUint(10, 50, 10, DistBiased); err != nil || uv != 50 {
+			t.Fatalf("empty-hint ChooseUint fell back to (%d,%v), want boundary 50", uv, err)
+		}
+		if fr, err := we.ChooseFloatRank(64, 0, loFM, hiFM, DistBiased); err != nil || fr == loFM {
+			t.Fatalf("empty-hint ChooseFloatRank fell back to loFM (%d,%v)", fr, err)
+		}
+		if ln, err := we.ChooseLen(2, 8, LenBoundary); err != nil || ln != 8 {
+			t.Fatalf("empty-hint ChooseLen fell back to (%d,%v), want boundary 8", ln, err)
+		}
+		if bs, err := we.ChooseBytes(2, 4, LenBoundary, bAlphaM); err != nil || string(bs) == "aa" {
+			t.Fatalf("empty-hint ChooseBytes pinned target \"aa\": got (%q,%v)", bs, err)
+		}
+		if rs, err := we.ChooseRunes(2, 4, LenBoundary, rAlphaM); err != nil || rs == "aa" {
+			t.Fatalf("empty-hint ChooseRunes pinned target \"aa\": got (%q,%v)", rs, err)
+		}
+		if rn, err := we.ChooseRune(rAlphaM); err != nil || rn == 'a' {
+			t.Fatalf("empty-hint ChooseRune pinned target 'a': got (%q,%v)", rn, err)
+		}
+		if emptyH.calls != 9 {
+			t.Fatalf("empty-hint calls = %d, want 9 (1 per Choose* entrypoint)", emptyH.calls)
+		}
+		we.Abort()
+
+		runAllNine := func(w *WalkCursor, includeNonSingFloat bool) {
+			if _, err := w.ChooseBool(0.5); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.ChooseChoice([]uint32{1, 1}, nil, 0); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.ChooseInt(0, 10, 0, DistBiased); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.ChooseUint(0, 10, 0, DistBiased); err != nil {
+				t.Fatal(err)
+			}
+			if includeNonSingFloat {
+				if _, err := w.ChooseFloatRank(64, 0, loFM, hiFM, DistBiased); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := w.ChooseLen(1, 3, LenSmall); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.ChooseBytes(1, 2, LenSmall, bAlphaM); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.ChooseRunes(1, 2, LenSmall, rAlphaM); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.ChooseRune(rAlphaM); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		fullHint := func() *stubHintSource {
+			return &stubHintSource{
+				bools:   []bool{true, true},
+				choices: []uint64{1, 1},
+				ints:    []int64{7, 2, 7, 2},
+				uints:   []uint64{7, 7},
+				floats:  []uint64{hiFM, hiFM},
+				bytesV:  [][]byte{[]byte("ff"), []byte("ff")},
+				runesV:  []string{"ff", "f", "ff", "f"},
+			}
+		}
+
+		// (b) SetHintEnabled(false) across ALL 9 methods -> 0 calls; re-enabling -> works!
+		hd := fullHint()
+		wd := NewTree().StartTrial(rng, 0, 0, false)
+		wd.SetHint(hd)
+		wd.SetHintEnabled(false)
+		runAllNine(wd, true)
+		if hd.calls != 0 {
+			t.Fatalf("SetHintEnabled(false) allowed %d HintSource calls across 9 methods", hd.calls)
+		}
+		wd.SetHintEnabled(true)
+		if v, err := wd.ChooseInt(0, 10, 0, DistBiased); err != nil || v != 7 || hd.calls != 1 {
+			t.Fatalf("SetHintEnabled(true) resume = (%d,%v) calls=%d", v, err, hd.calls)
+		}
+
+		// (c) SetHint(nil) followed DIRECTLY by all 9 draws (before SetHintEnabled(true)) -> 0 calls, no panic!
+		wd.SetHint(nil)
+		runAllNine(wd, true)
+		wd.SetHintEnabled(true)
+		runAllNine(wd, true)
+		if hd.calls != 1 {
+			t.Fatalf("SetHint(nil) allowed extra calls: calls=%d", hd.calls)
+		}
+		wd.Abort()
+
+		// (d) MustExhaust across all 8 enumerable methods -> 0 HintSource calls.
+		hm := fullHint()
+		wm := NewTree().StartTrial(rng, 0, 0, true)
+		wm.SetHint(hm)
+		runAllNine(wm, false)
+		if hm.calls != 0 {
+			t.Fatalf("MustExhaust invoked HintSource %d times", hm.calls)
+		}
+	})
+
+	// 3. Collision stepping (including single-leaf hasBlockedSingle), adaptive-replay Choice clamping,
+	//    numeric clamping, and Bool stream synchronization when one arm is already exhausted.
+	t.Run("collision_stepping_choice_clamping_and_stream_sync", func(t *testing.T) {
+		bTree := NewTree()
+		w0 := bTree.StartTrial(rng, 0, 0, false)
+		m := w0.Mark()
+		w0.SetHint(&stubHintSource{bools: []bool{false}})
+		if b, _ := w0.ChooseBool(0.5); b {
+			t.Fatal("expected false")
+		}
+		w0.RewindReject(m) // marks false (0) completely exhausted at root!
+
+		hSync := &stubHintSource{bools: []bool{false, false}, ints: []int64{42}}
+		w0.SetHint(hSync)
+		bGot, err := w0.ChooseBool(0.5)
+		if err != nil || !bGot {
+			t.Fatalf("exhausted-false ChooseBool = (%v,%v), want true", bGot, err)
+		}
+		iGot, err := w0.ChooseInt(0, 100, 0, DistUniform)
+		if err != nil || iGot != 42 || len(hSync.bools) != 1 {
+			t.Fatalf("post-Bool stream desynced: iGot=%d err=%v remBools=%d", iGot, err, len(hSync.bools))
+		}
+		w0.Commit()
+
+		bTree2 := NewTree()
+		wt := bTree2.StartTrial(rng, 0, 0, false)
+		mt := wt.Mark()
+		wt.SetHint(&stubHintSource{bools: []bool{true}})
+		_, _ = wt.ChooseBool(0.5)
+		wt.RewindReject(mt)
+		hTrue := &stubHintSource{bools: []bool{true}}
+		wt.SetHint(hTrue)
+		if b2, err := wt.ChooseBool(0.5); err != nil || b2 || len(hTrue.bools) != 0 {
+			t.Fatalf("exhausted-true ChooseBool = (%v,%v), rem=%d", b2, err, len(hTrue.bools))
+		}
+		wt.Abort()
+
+		// Single-leaf (existingBranch == nil, hasBlockedSingle == true) scalar hint collision stepping:
+		// Commit 50 on [0, 100] (1-step leaf -> blockedSingle=50, blockedSuffixExh=true), then hint 50
+		// on Trial 1 and verify stepAroundSingle steps to 51 (and at upper bound 100 steps to 99).
+		for _, tc := range []struct{ blocked, want int64 }{{50, 51}, {100, 99}} {
+			sTree := NewTree()
+			ws0 := sTree.StartTrial(rng, 0, 0, false)
+			ws0.SetHint(&stubHintSource{ints: []int64{tc.blocked}})
+			if v, err := ws0.ChooseInt(0, 100, 0, DistBiased); err != nil || v != tc.blocked {
+				t.Fatalf("single-leaf setup(%d) = (%d,%v)", tc.blocked, v, err)
+			}
+			ws0.Commit()
+
+			ws1 := sTree.StartTrial(rng, 1, 0, false)
+			ws1.SetHint(&stubHintSource{ints: []int64{tc.blocked}})
+			if v, err := ws1.ChooseInt(0, 100, 0, DistBiased); err != nil || v != tc.want {
+				t.Fatalf("single-leaf hint collision(%d) = (%d,%v), want %d", tc.blocked, v, err, tc.want)
+			}
+			ws1.Commit()
+		}
+
+		// Int/Uint/Len/FloatRank clamping & ChooseLen(0, 5) hintLen==0 and hintLen==1 boundary controls:
+		loFC, hiFC, _ := ir.Float64RangeBounds(-1.0, 1.0, 0)
+		cTree := NewTree()
+		wc0 := cTree.StartTrial(rng, 1, 10, false)
+		wc0.SetHint(&stubHintSource{
+			ints:   []int64{-999, 999, -50, 50, 0, 1},
+			uints:  []uint64{5, 999},
+			floats: []uint64{0, hiFC + 100},
+		})
+		if v, _ := wc0.ChooseInt(-10, 10, 0, DistBiased); v != -10 {
+			t.Fatalf("ChooseInt clamp low = %d, want -10", v)
+		}
+		if v, _ := wc0.ChooseInt(-10, 10, 0, DistBiased); v != 10 {
+			t.Fatalf("ChooseInt clamp high = %d, want 10", v)
+		}
+		if l, _ := wc0.ChooseLen(2, 6, LenSmall); l != 2 {
+			t.Fatalf("ChooseLen negative hint clamp = %d, want 2", l)
+		}
+		if l, _ := wc0.ChooseLen(2, 6, LenSmall); l != 6 {
+			t.Fatalf("ChooseLen high hint clamp = %d, want 6", l)
+		}
+		if l0, _ := wc0.ChooseLen(0, 5, LenSmall); l0 != 0 {
+			t.Fatalf("ChooseLen(0,5) hint=0 = %d, want 0", l0)
+		}
+		if l1, _ := wc0.ChooseLen(0, 5, LenSmall); l1 != 1 {
+			t.Fatalf("ChooseLen(0,5) hint=1 = %d, want 1", l1)
+		}
+		if u, _ := wc0.ChooseUint(10, 20, 10, DistBiased); u != 10 {
+			t.Fatalf("ChooseUint clamp low = %d, want 10", u)
+		}
+		if u, _ := wc0.ChooseUint(10, 20, 10, DistBiased); u != 20 {
+			t.Fatalf("ChooseUint clamp high = %d, want 20", u)
+		}
+		if fr, _ := wc0.ChooseFloatRank(64, 0, loFC, hiFC, DistBiased); fr != loFC {
+			t.Fatalf("ChooseFloatRank clamp low = %d, want %d", fr, loFC)
+		}
+		if fr, _ := wc0.ChooseFloatRank(64, 0, loFC, hiFC, DistBiased); fr != hiFC {
+			t.Fatalf("ChooseFloatRank clamp high = %d, want %d", fr, hiFC)
+		}
+		wc0.Abort()
+
+		// Choice adaptive-replay clamping (REQ-eng-spans: adaptive-replay):
+		// Highest index j <= idx with weights[j] > 0, else firstPos — verified against contrary
+		// boundary phase (trialIdx=0, boundCap=10) AND contrary Swarm masks!
+		// Weights: [0, 1, 0, 1, 0] (domHi=4, firstPos=1, positive arms={1, 3}):
+		// - hint 0 -> no j <= 0 positive -> clamps to firstPos = 1 (even under Swarm [F,F,F,T,F])!
+		// - hint 2 -> highest j <= 2 positive -> clamps to 1 (even under Swarm [F,F,F,T,F])!
+		// - hint 4 -> highest j <= 4 positive -> clamps to 3 (even on boundary trial 0 under Swarm [F,T,F,F,F])!
+		// - hint 99 -> min(99, 4)=4 -> clamps to 3 (even on boundary trial 0 under Swarm [F,T,F,F,F])!
+		sparseWts := []uint32{0, 1, 0, 1, 0}
+		clampCases := []struct {
+			hint  uint64
+			swarm []bool
+			want  uint64
+		}{
+			{0, []bool{false, false, false, true, false}, 1},
+			{2, []bool{false, false, false, true, false}, 1},
+			{4, []bool{false, true, false, false, false}, 3},
+			{99, []bool{false, true, false, false, false}, 3},
+		}
+		for _, cc := range clampCases {
+			wcl := NewTree().StartTrial(rng, 0, 10, false)
+			wcl.SetHint(&stubHintSource{choices: []uint64{cc.hint}})
+			got, err := wcl.ChooseChoice(sparseWts, cc.swarm, 0)
+			if err != nil || got != cc.want {
+				t.Fatalf("Choice clamp(hint=%d) = (%d,%v), want %d", cc.hint, got, err, cc.want)
+			}
+		}
+		// Multi-zero gap above firstPos ([1, 1, 0, 0, 1], firstPos=0): hint=3 MUST step back
+		// across BOTH zeros to arm 1 (not fall back to firstPos=0!).
+		wMultiZero := NewTree().StartTrial(rng, 0, 10, false)
+		wMultiZero.SetHint(&stubHintSource{choices: []uint64{3}})
+		if got, err := wMultiZero.ChooseChoice([]uint32{1, 1, 0, 0, 1}, []bool{true, false, false, false, false}, 0); err != nil || got != 1 {
+			t.Fatalf("multi-zero gap Choice clamp(hint=3) = (%d,%v), want 1", got, err)
+		}
+		// When the clamped arm (1) is already exhausted in ChoiceTree, ChooseChoice falls back to arm 3.
+		exhClampTree := NewTree()
+		wec0 := exhClampTree.StartTrial(rng, 0, 0, false)
+		wec0.SetHint(&stubHintSource{choices: []uint64{1}})
+		_, _ = wec0.ChooseChoice(sparseWts, nil, 0)
+		wec0.Commit() // arm 1 exhausted!
+		wec1 := exhClampTree.StartTrial(rng, 1, 0, false)
+		wec1.SetHint(&stubHintSource{choices: []uint64{0}}) // clamps to 1 (exhausted) -> falls back to 3!
+		if got, err := wec1.ChooseChoice(sparseWts, nil, 0); err != nil || got != 3 {
+			t.Fatalf("exhausted clamped Choice fallback = (%d,%v), want 3", got, err)
+		}
+	})
+
+	// 4. Sequence normalization, 1-char variable-length alphabets, length-collision padding & truncation,
+	//    and cross-path non-enumerable (<=256B smallIntern and >256B SHA-256 hashIntern) value-set dedup.
+	t.Run("sequence_normalization_resize_and_cross_path_overflow_dedup", func(t *testing.T) {
+		oneB := ir.ByteRangeAlphabet('x', 'x')
+		oneR := ir.CustomRuneAlphabet("y")
+		w1 := NewTree().StartTrial(rng, 0, 0, false)
+		h1 := &stubHintSource{
+			bytesV: [][]byte{[]byte("abc")},
+			runesV: []string{"abcd"},
+		}
+		w1.SetHint(h1)
+		if bs, err := w1.ChooseBytes(0, 5, LenSmall, oneB); err != nil || string(bs) != "xxx" {
+			t.Fatalf("1-byte var-len ChooseBytes = (%q,%v), want \"xxx\"", bs, err)
+		}
+		if rs, err := w1.ChooseRunes(0, 5, LenSmall, oneR); err != nil || rs != "yyyy" {
+			t.Fatalf("1-rune var-len ChooseRunes = (%q,%v), want \"yyyy\"", rs, err)
+		}
+
+		// Multi-element (>= 3 elements) padding over non-zero targets ('b'..'f' / "bcdef", target='b')
+		// plus invalid UTF-8 vs valid U+FFFD and over-max truncation.
+		bfAlpha := ir.ByteRangeAlphabet('b', 'f')
+		bfRunes := ir.CustomRuneAlphabet("bcdef")
+		asciiAlpha := ir.ASCIIAlphabet()
+		utf8Alpha := ir.UTF8Alphabet()
+		wn := NewTree().StartTrial(rng, 0, 0, false)
+		callerBuf := []byte{'f'}
+		wn.SetHint(&stubHintSource{
+			bytesV: [][]byte{
+				callerBuf,             // len 1 padded by 3 elements with target 'b' -> "fbbb"
+				[]byte{'f', 'z', '!'}, // out-of-alphabet 'z','!' -> 'b', padded by 2 -> "fbbbb"
+				[]byte("fedcb9876"),   // truncated to max=3 -> "fed"
+			},
+			runesV: []string{
+				"f",           // len 1 padded by 3 elements with target 'b' -> "fbbb"
+				"Zλ\xff",      // 'λ' and invalid 0xff -> target 'a', padded by 2 -> "Zaaaa"
+				"BCDEFG",      // truncated to max=2 -> "BC"
+				"x\uFFFD\xff", // valid U+FFFD preserved on UTF8Alphabet, invalid 0xff -> 'a' -> "x\uFFFDa"
+				"\xff",        // ChooseRune invalid UTF-8 -> target 'a'
+			},
+		})
+		bGot0, err := wn.ChooseBytes(4, 6, LenSmall, bfAlpha)
+		if err != nil || string(bGot0) != "fbbb" {
+			t.Fatalf("fitBytesHint 3-byte pad = (%q,%v), want \"fbbb\"", bGot0, err)
+		}
+		callerBuf[0] = 'c'
+		if string(bGot0) != "fbbb" {
+			t.Fatalf("ChooseBytes aliased caller hint buffer")
+		}
+		if bGot1, err := wn.ChooseBytes(5, 6, LenSmall, bfAlpha); err != nil || string(bGot1) != "fbbbb" {
+			t.Fatalf("fitBytesHint filter + 2-byte pad = (%q,%v), want \"fbbbb\"", bGot1, err)
+		}
+		if bGot2, err := wn.ChooseBytes(1, 3, LenSmall, bfAlpha); err != nil || string(bGot2) != "fed" {
+			t.Fatalf("fitBytesHint truncate = (%q,%v), want \"fed\"", bGot2, err)
+		}
+		if rGot0, err := wn.ChooseRunes(4, 6, LenSmall, bfRunes); err != nil || rGot0 != "fbbb" {
+			t.Fatalf("padOrTrimRunes 3-rune pad = (%q,%v), want \"fbbb\"", rGot0, err)
+		}
+		if rGot1, err := wn.ChooseRunes(5, 6, LenSmall, asciiAlpha); err != nil || rGot1 != "Zaaaa" {
+			t.Fatalf("padOrTrimRunes filter + 2-rune pad = (%q,%v), want \"Zaaaa\"", rGot1, err)
+		}
+		if rGot2, err := wn.ChooseRunes(1, 2, LenSmall, asciiAlpha); err != nil || rGot2 != "BC" {
+			t.Fatalf("normalizeRunesHint truncate = (%q,%v), want \"BC\"", rGot2, err)
+		}
+		if rGot3, err := wn.ChooseRunes(3, 3, LenSmall, utf8Alpha); err != nil || rGot3 != "x\uFFFDa" {
+			t.Fatalf("normalizeRunesHint U+FFFD vs invalid 0xff = (%q,%v), want \"x\\uFFFDa\"", rGot3, err)
+		}
+		if rnGot, err := wn.ChooseRune(asciiAlpha); err != nil || rnGot != 'a' {
+			t.Fatalf("ChooseRune invalid UTF-8 normalize = (%q,%v), want 'a'", rnGot, err)
+		}
+
+		// ChooseRune with empty string ("", true), multi-rune ("Zbc", true), and valid-UTF-8
+		// out-of-alphabet ("λ", true) on trialIdx=1, boundCap=10 (where unhinted boundary picks 0x00, not 'a'!).
+		wRuneEdge := NewTree().StartTrial(rng, 1, 10, false)
+		wRuneEdge.SetHint(&stubHintSource{runesV: []string{"", "Zbc", "λ"}})
+		if r0, err := wRuneEdge.ChooseRune(asciiAlpha); err != nil || r0 != 'a' {
+			t.Fatalf("ChooseRune empty hint = (%q,%v), want 'a'", r0, err)
+		}
+		if r1, err := wRuneEdge.ChooseRune(asciiAlpha); err != nil || r1 != 'Z' {
+			t.Fatalf("ChooseRune multi-rune hint = (%q,%v), want 'Z'", r1, err)
+		}
+		if r2, err := wRuneEdge.ChooseRune(asciiAlpha); err != nil || r2 != 'a' {
+			t.Fatalf("ChooseRune out-of-alphabet UTF-8 hint = (%q,%v), want 'a'", r2, err)
+		}
+		wRuneEdge.Abort()
+
+		// Length-collision stepping: exhaust lengths 1 and 3 on {'a','b'}, leaving only length 2.
+		abBytes := ir.ByteRangeAlphabet('a', 'b')
+		abRunes := ir.CustomRuneAlphabet("ab")
+		bResizeTree := NewTree()
+		rResizeTree := NewTree()
+		for _, s := range []string{"a", "b", "aaa", "aab", "aba", "abb", "baa", "bab", "bba", "bbb"} {
+			wb := bResizeTree.StartTrial(rng, 0, 0, false)
+			wb.SetHint(&stubHintSource{bytesV: [][]byte{[]byte(s)}})
+			_, _ = wb.ChooseBytes(1, 3, LenSmall, abBytes)
+			wb.Commit()
+
+			wr := rResizeTree.StartTrial(rng, 0, 0, false)
+			wr.SetHint(&stubHintSource{runesV: []string{s}})
+			_, _ = wr.ChooseRunes(1, 3, LenSmall, abRunes)
+			wr.Commit()
+		}
+		wbPad := bResizeTree.StartTrial(rng, 0, 0, false)
+		wbPad.SetHint(&stubHintSource{bytesV: [][]byte{[]byte("b")}})
+		if got, err := wbPad.ChooseBytes(1, 3, LenSmall, abBytes); err != nil || string(got) != "ba" {
+			t.Fatalf("resizeBytesToLen pad: got (%q,%v), want \"ba\"", got, err)
+		}
+		wbPad.Commit()
+		wbTrunc := bResizeTree.StartTrial(rng, 0, 0, false)
+		wbTrunc.SetHint(&stubHintSource{bytesV: [][]byte{[]byte("bbb")}})
+		if got, err := wbTrunc.ChooseBytes(1, 3, LenSmall, abBytes); err != nil || string(got) != "bb" {
+			t.Fatalf("resizeBytesToLen trunc: got (%q,%v), want \"bb\"", got, err)
+		}
+		wbTrunc.Commit()
+
+		wrPad := rResizeTree.StartTrial(rng, 0, 0, false)
+		wrPad.SetHint(&stubHintSource{runesV: []string{"b"}})
+		if got, err := wrPad.ChooseRunes(1, 3, LenSmall, abRunes); err != nil || got != "ba" {
+			t.Fatalf("resizeRunesToLen pad: got (%q,%v), want \"ba\"", got, err)
+		}
+		wrPad.Commit()
+		wrTrunc := rResizeTree.StartTrial(rng, 0, 0, false)
+		wrTrunc.SetHint(&stubHintSource{runesV: []string{"bbb"}})
+		if got, err := wrTrunc.ChooseRunes(1, 3, LenSmall, abRunes); err != nil || got != "bb" {
+			t.Fatalf("resizeRunesToLen trunc: got (%q,%v), want \"bb\"", got, err)
+		}
+		wrTrunc.Commit()
+
+		// Cross-path overflow value-set deduplication for BOTH <=256B (smallIntern) and >256B (SHA-256 hashIntern):
+		// Trial 0 is UNHINTED (interned via normal ChooseBytes/ChooseRunes); Trial 1 hints Trial 0's exact value
+		// and MUST recognize the exhausted key (verifying EvBytes vs EvRunes domain separation across both paths!),
+		// while Trial 2 hints a fresh value and gets it verbatim.
+		for _, sz := range []int{16, 300} {
+			bTreeOv := NewTree()
+			unhintedB, err := bTreeOv.StartTrial(rng, 0, 0, false).ChooseBytes(sz, sz, LenSmall, ir.FullByteAlphabet())
+			if err != nil || len(unhintedB) != sz {
+				t.Fatalf("sz=%d unhinted ChooseBytes: err=%v len=%d", sz, err, len(unhintedB))
+			}
+			bTreeOv.cursor.Commit()
+
+			wbColl := bTreeOv.StartTrial(rng, 1, 0, false)
+			wbColl.SetHint(&stubHintSource{bytesV: [][]byte{slices.Clone(unhintedB)}})
+			dedupB, err := wbColl.ChooseBytes(sz, sz, LenSmall, ir.FullByteAlphabet())
+			if err != nil || bytes.Equal(dedupB, unhintedB) {
+				t.Fatalf("sz=%d hinted ChooseBytes failed to deduplicate against unhinted commit", sz)
+			}
+			wbColl.Commit()
+
+			freshB := bytes.Repeat([]byte{0x5a}, sz)
+			// Use trialIdx=0, boundCap=10 (inBoundaryPhase()==true!) to verify unexhausted overflow
+			// hints take precedence over boundary fills!
+			wbFresh := bTreeOv.StartTrial(rng, 0, 10, false)
+			wbFresh.SetHint(&stubHintSource{bytesV: [][]byte{freshB}})
+			if gotB, err := wbFresh.ChooseBytes(sz, sz, LenSmall, ir.FullByteAlphabet()); err != nil || !bytes.Equal(gotB, freshB) {
+				t.Fatalf("sz=%d fresh hinted ChooseBytes in boundary phase mismatch", sz)
+			}
+			wbFresh.Commit()
+
+			rTreeOv := NewTree()
+			unhintedR, err := rTreeOv.StartTrial(rng, 0, 0, false).ChooseRunes(sz, sz, LenSmall, utf8Alpha)
+			if err != nil {
+				t.Fatalf("sz=%d unhinted ChooseRunes: %v", sz, err)
+			}
+			rTreeOv.cursor.Commit()
+
+			wrColl := rTreeOv.StartTrial(rng, 1, 0, false)
+			wrColl.SetHint(&stubHintSource{runesV: []string{unhintedR}})
+			dedupR, err := wrColl.ChooseRunes(sz, sz, LenSmall, utf8Alpha)
+			if err != nil || dedupR == unhintedR {
+				t.Fatalf("sz=%d hinted ChooseRunes failed to deduplicate against unhinted commit", sz)
+			}
+			wrColl.Commit()
+
+			freshR := string(slices.Repeat([]rune{'λ'}, sz))
+			wrFresh := rTreeOv.StartTrial(rng, 0, 10, false)
+			wrFresh.SetHint(&stubHintSource{runesV: []string{freshR}})
+			if gotR, err := wrFresh.ChooseRunes(sz, sz, LenSmall, utf8Alpha); err != nil || gotR != freshR {
+				t.Fatalf("sz=%d fresh hinted ChooseRunes in boundary phase mismatch", sz)
+			}
+			wrFresh.Commit()
+		}
+	})
+}
+
+type genGrammarKind uint8
+
+const (
+	ggBool genGrammarKind = iota
+	ggInt
+	ggUint
+	ggFloatSing
+	ggBytes
+	ggRunes
+	ggRune
+	ggChoice
+	ggFilter
+	ggDepSeq
+)
+
+type genGrammarNode struct {
+	kind genGrammarKind
+
+	boolP               float64
+	intLo, intHi, intTg int64
+	uintLo, uintHi      uint64
+	floatBits           uint8
+	floatFlags          ir.FloatFlags
+	floatRank           uint64
+	minSeq, maxSeq      int
+	byteAlpha           ir.ByteAlphabet
+	runeAlpha           ir.RuneAlphabet
+	numDist             NumDist
+	lenDist             LenDist
+
+	weights  []uint32
+	recDepth int
+	arms     []*genGrammarNode
+
+	child      *genGrammarNode
+	rejectMod  int
+	rejectRem  int
+	depA, depB *genGrammarNode
+}
+
+func synthDependentGrammar(rng *rand.Rand, depth int, maxBudget int) (*genGrammarNode, int) {
+	bAlpha := ir.CustomByteAlphabet([]byte{'a', 'b'})
+	rAlpha := ir.CustomRuneAlphabet("αβ")
+	if depth <= 0 || maxBudget <= 3 {
+		switch rng.IntN(7) {
+		case 0:
+			ps := []float64{0, 0.5, 1}
+			p := ps[rng.IntN(len(ps))]
+			card := 2
+			if p == 0 || p == 1 {
+				card = 1
+			}
+			return &genGrammarNode{kind: ggBool, boolP: p}, card
+		case 1:
+			lo := int64(rng.IntN(5)) - 2
+			span := int64(rng.IntN(min(3, maxBudget)))
+			hi := lo + span
+			tgt := min(max(0, lo), hi)
+			dist := DistBiased
+			if rng.IntN(2) == 0 {
+				dist = DistUniform
+			}
+			return &genGrammarNode{kind: ggInt, intLo: lo, intHi: hi, intTg: tgt, numDist: dist}, int(span + 1)
+		case 2:
+			lo := uint64(rng.IntN(4))
+			span := uint64(rng.IntN(min(3, maxBudget)))
+			return &genGrammarNode{kind: ggUint, uintLo: lo, uintHi: lo + span, numDist: DistBiased}, int(span + 1)
+		case 3:
+			rk, _ := ir.Float32ToRank(1.5, 0)
+			return &genGrammarNode{kind: ggFloatSing, floatBits: 32, floatFlags: 0, floatRank: rk}, 1
+		case 4:
+			maxL := 1
+			if maxBudget >= 7 && rng.IntN(2) == 0 {
+				maxL = 2
+			}
+			minL := rng.IntN(maxL + 1)
+			c, _ := bAlpha.Card(minL, maxL)
+			return &genGrammarNode{kind: ggBytes, minSeq: minL, maxSeq: maxL, byteAlpha: bAlpha, lenDist: LenSmall}, int(c)
+		case 5:
+			maxL := 1
+			if maxBudget >= 7 && rng.IntN(2) == 0 {
+				maxL = 2
+			}
+			minL := rng.IntN(maxL + 1)
+			c, _ := rAlpha.Card(minL, maxL)
+			return &genGrammarNode{kind: ggRunes, minSeq: minL, maxSeq: maxL, runeAlpha: rAlpha, lenDist: LenBoundary}, int(c)
+		default:
+			return &genGrammarNode{kind: ggRune, runeAlpha: rAlpha}, int(rAlpha.Len())
+		}
+	}
+
+	switch rng.IntN(3) {
+	case 0: // Choice with interleaved zero-weight arms and 1..3 positive-weight arms
+		nArms := 2 + rng.IntN(3)
+		weights := make([]uint32, nArms)
+		arms := make([]*genGrammarNode, nArms)
+		posCount := 0
+		for i := range nArms {
+			if rng.IntN(3) == 0 && i+1 < nArms {
+				weights[i] = 0
+				continue
+			}
+			weights[i] = uint32(1 + rng.IntN(4))
+			posCount++
+		}
+		if posCount == 0 {
+			weights[nArms-1] = 2
+			posCount = 1
+		}
+		perArm := max(2, maxBudget/posCount)
+		totalCard := 0
+		for i, w := range weights {
+			if w == 0 {
+				// Unreachable zero-weight arm still gets a valid node to catch illegal zero-weight picks.
+				arms[i] = &genGrammarNode{kind: ggBool, boolP: 0.5}
+				continue
+			}
+			var c int
+			arms[i], c = synthDependentGrammar(rng, depth-1, perArm)
+			totalCard += c
+		}
+		recD := 0
+		if rng.IntN(4) == 0 {
+			recD = 1 + rng.IntN(6)
+		}
+		return &genGrammarNode{kind: ggChoice, weights: weights, recDepth: recD, arms: arms}, max(1, totalCard)
+
+	case 1: // Filter over child subtree (either partial rejection or occasional total rejection)
+		ch, c := synthDependentGrammar(rng, depth-1, min(maxBudget, 12))
+		mod := 2 + rng.IntN(3)
+		rem := rng.IntN(mod)
+		return &genGrammarNode{kind: ggFilter, child: ch, rejectMod: mod, rejectRem: rem}, c
+
+	default: // Dependent sequence: first draw selects between two distinct continuation sub-grammars
+		leftB := max(2, min(4, maxBudget/3))
+		left, lc := synthDependentGrammar(rng, depth-1, leftB)
+		rightB := max(2, maxBudget/max(1, lc))
+		depA, ca := synthDependentGrammar(rng, depth-1, rightB)
+		depB, cb := synthDependentGrammar(rng, depth-1, rightB)
+		return &genGrammarNode{kind: ggDepSeq, child: left, depA: depA, depB: depB}, lc * max(ca, cb)
+	}
+}
+
+func traceHashParity(s string) uint64 {
+	var h uint64 = 14695981039346656037
+	for i := 0; i < len(s); i++ {
+		h ^= uint64(s[i])
+		h *= 1099511628211
+	}
+	return h
+}
+
+type oracleLeaf struct {
+	trace    string
+	accepted bool
+}
+
+func enumFiniteGrammar(g *genGrammarNode) []oracleLeaf {
+	switch g.kind {
+	case ggBool:
+		if g.boolP <= 0 {
+			return []oracleLeaf{{trace: "B(false)", accepted: true}}
+		}
+		if g.boolP >= 1 {
+			return []oracleLeaf{{trace: "B(true)", accepted: true}}
+		}
+		return []oracleLeaf{{trace: "B(false)", accepted: true}, {trace: "B(true)", accepted: true}}
+	case ggInt:
+		var out []oracleLeaf
+		for v := g.intLo; v <= g.intHi; v++ {
+			out = append(out, oracleLeaf{trace: fmt.Sprintf("I(%d)", v), accepted: true})
+		}
+		return out
+	case ggUint:
+		var out []oracleLeaf
+		for v := g.uintLo; v <= g.uintHi; v++ {
+			out = append(out, oracleLeaf{trace: fmt.Sprintf("U(%d)", v), accepted: true})
+		}
+		return out
+	case ggFloatSing:
+		return []oracleLeaf{{trace: fmt.Sprintf("F(%d)", g.floatRank), accepted: true}}
+	case ggBytes:
+		var out []oracleLeaf
+		base := g.byteAlpha.Len()
+		for l := g.minSeq; l <= g.maxSeq; l++ {
+			cnt := uint64(1)
+			for range l {
+				cnt *= base
+			}
+			for r := range cnt {
+				b := make([]byte, l)
+				rem := r
+				for pos := l - 1; pos >= 0; pos-- {
+					b[pos] = g.byteAlpha.At(rem % base)
+					rem /= base
+				}
+				out = append(out, oracleLeaf{trace: fmt.Sprintf("By(%x)", b), accepted: true})
+			}
+		}
+		return out
+	case ggRunes:
+		var out []oracleLeaf
+		base := g.runeAlpha.Len()
+		for l := g.minSeq; l <= g.maxSeq; l++ {
+			cnt := uint64(1)
+			for range l {
+				cnt *= base
+			}
+			for r := range cnt {
+				rs := make([]rune, l)
+				rem := r
+				for pos := l - 1; pos >= 0; pos-- {
+					rs[pos] = g.runeAlpha.At(rem % base)
+					rem /= base
+				}
+				out = append(out, oracleLeaf{trace: fmt.Sprintf("Rs(%q)", string(rs)), accepted: true})
+			}
+		}
+		return out
+	case ggRune:
+		var out []oracleLeaf
+		for i := range g.runeAlpha.Len() {
+			out = append(out, oracleLeaf{trace: fmt.Sprintf("Rn(%U)", g.runeAlpha.At(i)), accepted: true})
+		}
+		return out
+	case ggChoice:
+		var out []oracleLeaf
+		for i, w := range g.weights {
+			if w == 0 {
+				continue
+			}
+			for _, cl := range enumFiniteGrammar(g.arms[i]) {
+				out = append(out, oracleLeaf{
+					trace:    fmt.Sprintf("C(%d)->{%s}", i, cl.trace),
+					accepted: cl.accepted,
+				})
+			}
+		}
+		return out
+	case ggFilter:
+		var out []oracleLeaf
+		for _, cl := range enumFiniteGrammar(g.child) {
+			if !cl.accepted {
+				out = append(out, oracleLeaf{trace: fmt.Sprintf("Fl(%s)", cl.trace), accepted: false})
+				continue
+			}
+			keep := int(traceHashParity(cl.trace)%uint64(g.rejectMod)) != g.rejectRem
+			if !keep {
+				out = append(out, oracleLeaf{trace: fmt.Sprintf("Fl(%s)/REJ", cl.trace), accepted: false})
+			} else {
+				out = append(out, oracleLeaf{trace: fmt.Sprintf("Fl(%s)/OK", cl.trace), accepted: true})
+			}
+		}
+		return out
+	case ggDepSeq:
+		var out []oracleLeaf
+		for _, ll := range enumFiniteGrammar(g.child) {
+			if !ll.accepted {
+				out = append(out, oracleLeaf{trace: fmt.Sprintf("S(%s)", ll.trace), accepted: false})
+				continue
+			}
+			next := g.depA
+			tag := "A"
+			if (traceHashParity(ll.trace) & 1) == 1 {
+				next = g.depB
+				tag = "B"
+			}
+			for _, rl := range enumFiniteGrammar(next) {
+				out = append(out, oracleLeaf{
+					trace:    fmt.Sprintf("S(%s;%s:%s)", ll.trace, tag, rl.trace),
+					accepted: rl.accepted,
+				})
+			}
+		}
+		return out
+	default:
+		panic("unknown genGrammarKind")
+	}
+}
+
+func evalGrammarOnCursor(
+	t *testing.T,
+	g *genGrammarNode,
+	w *WalkCursor,
+	mustExh bool,
+	retryCap int,
+	useSwarm bool,
+	swarmRNG *rand.Rand,
+) (trace string, accepted bool, abortedByCap bool) {
+	t.Helper()
+	switch g.kind {
+	case ggBool:
+		v, err := w.ChooseBool(g.boolP)
+		if err != nil {
+			t.Fatalf("ChooseBool(%v): %v", g.boolP, err)
+		}
+		return fmt.Sprintf("B(%v)", v), true, false
+	case ggInt:
+		v, err := w.ChooseInt(g.intLo, g.intHi, g.intTg, g.numDist)
+		if err != nil {
+			t.Fatalf("ChooseInt([%d,%d]): %v", g.intLo, g.intHi, err)
+		}
+		return fmt.Sprintf("I(%d)", v), true, false
+	case ggUint:
+		v, err := w.ChooseUint(g.uintLo, g.uintHi, g.uintLo, g.numDist)
+		if err != nil {
+			t.Fatalf("ChooseUint([%d,%d]): %v", g.uintLo, g.uintHi, err)
+		}
+		return fmt.Sprintf("U(%d)", v), true, false
+	case ggFloatSing:
+		v, err := w.ChooseFloatRank(g.floatBits, g.floatFlags, g.floatRank, g.floatRank, DistBiased)
+		if err != nil {
+			t.Fatalf("ChooseFloatRank singleton: %v", err)
+		}
+		return fmt.Sprintf("F(%d)", v), true, false
+	case ggBytes:
+		v, err := w.ChooseBytes(g.minSeq, g.maxSeq, g.lenDist, g.byteAlpha)
+		if err != nil {
+			t.Fatalf("ChooseBytes: %v", err)
+		}
+		return fmt.Sprintf("By(%x)", v), true, false
+	case ggRunes:
+		v, err := w.ChooseRunes(g.minSeq, g.maxSeq, g.lenDist, g.runeAlpha)
+		if err != nil {
+			t.Fatalf("ChooseRunes: %v", err)
+		}
+		return fmt.Sprintf("Rs(%q)", v), true, false
+	case ggRune:
+		v, err := w.ChooseRune(g.runeAlpha)
+		if err != nil {
+			t.Fatalf("ChooseRune: %v", err)
+		}
+		return fmt.Sprintf("Rn(%U)", v), true, false
+	case ggChoice:
+		var mask []bool
+		if useSwarm && !mustExh {
+			mask = make([]bool, len(g.weights))
+			var pos []int
+			en := 0
+			for i, wt := range g.weights {
+				if wt > 0 {
+					pos = append(pos, i)
+					if (swarmRNG.Uint64() & 1) == 1 {
+						mask[i] = true
+						en++
+					}
+				}
+			}
+			// Occasionally test all-disabled fallback as well as >=1-enabled masks.
+			if en == 0 && len(pos) > 0 && (swarmRNG.Uint64()&3) != 0 {
+				mask[pos[swarmRNG.IntN(len(pos))]] = true
+			}
+		}
+		arm, err := w.ChooseChoice(g.weights, mask, g.recDepth)
+		if err != nil {
+			t.Fatalf("ChooseChoice(%v): %v", g.weights, err)
+		}
+		if arm >= uint64(len(g.weights)) || g.weights[arm] == 0 {
+			t.Fatalf("ChooseChoice picked illegal arm %d for weights %v", arm, g.weights)
+		}
+		ct, ok, capAb := evalGrammarOnCursor(t, g.arms[arm], w, mustExh, retryCap, useSwarm, swarmRNG)
+		return fmt.Sprintf("C(%d)->{%s}", arm, ct), ok, capAb
+
+	case ggFilter:
+		if mustExh {
+			ct, ok, _ := evalGrammarOnCursor(t, g.child, w, true, 1, false, swarmRNG)
+			if !ok {
+				return fmt.Sprintf("Fl(%s)", ct), false, false
+			}
+			keep := int(traceHashParity(ct)%uint64(g.rejectMod)) != g.rejectRem
+			if !keep {
+				return fmt.Sprintf("Fl(%s)/REJ", ct), false, false
+			}
+			return fmt.Sprintf("Fl(%s)/OK", ct), true, false
+		}
+		// AUTO mode: disable active HintSource on retry >= 1 (matching root runner Filter),
+		// use Mark + RewindReject, and abort without marking parent prefix when retryCap fires!
+		wasHint := w.hasActiveHint()
+		for attempt := range retryCap {
+			if attempt == 1 && wasHint {
+				w.SetHintEnabled(false)
+			}
+			mark := w.Mark()
+			ct, ok, capAb := evalGrammarOnCursor(t, g.child, w, false, retryCap, useSwarm, swarmRNG)
+			if capAb {
+				// Inner Filter hit retryCap and aborted cursor without local exhaustion.
+				return fmt.Sprintf("Fl(%s)", ct), false, true
+			}
+			if ok && int(traceHashParity(ct)%uint64(g.rejectMod)) != g.rejectRem {
+				if wasHint {
+					w.SetHintEnabled(true)
+				}
+				return fmt.Sprintf("Fl(%s)/OK", ct), true, false
+			}
+			// Rejected (either child locally exhausted with !ok, or predicate failed):
+			// RewindReject commits the rejected leaf if child didn't already abort, and checks local exhaustion.
+			if w.RewindReject(mark) {
+				if wasHint {
+					w.SetHintEnabled(true)
+				}
+				if !ok {
+					return fmt.Sprintf("Fl(%s)", ct), false, false
+				}
+				return fmt.Sprintf("Fl(%s)/REJ", ct), false, false
+			}
+			if attempt+1 == retryCap {
+				w.Abort()
+				return fmt.Sprintf("Fl(%s)/CAP", ct), false, true
+			}
+		}
+		panic("unreachable")
+
+	case ggDepSeq:
+		lt, lok, lcap := evalGrammarOnCursor(t, g.child, w, mustExh, retryCap, useSwarm, swarmRNG)
+		if !lok {
+			return fmt.Sprintf("S(%s)", lt), false, lcap
+		}
+		next := g.depA
+		tag := "A"
+		if (traceHashParity(lt) & 1) == 1 {
+			next = g.depB
+			tag = "B"
+		}
+		rt, rok, rcap := evalGrammarOnCursor(t, next, w, mustExh, retryCap, useSwarm, swarmRNG)
+		return fmt.Sprintf("S(%s;%s:%s)", lt, tag, rt), rok, rcap
+	default:
+		panic("unknown genGrammarKind")
+	}
+}
+
+func randomAdversarialHint(rng *rand.Rand) *stubHintSource {
+	return &stubHintSource{
+		bools:   []bool{(rng.Uint64() & 1) == 1, (rng.Uint64() & 1) == 1},
+		choices: []uint64{uint64(rng.IntN(6)), uint64(rng.IntN(6))},
+		ints:    []int64{int64(rng.IntN(11)) - 5, int64(rng.IntN(5))},
+		uints:   []uint64{uint64(rng.IntN(8)), uint64(rng.IntN(8))},
+		bytesV:  [][]byte{[]byte("ab!"), []byte("")},
+		runesV:  []string{"β!", "α", ""},
+	}
+}
+
+// TestGenerativeDependentGrammarExhaustionOracle synthesizes randomized finite
+// dependent Choice-IR grammars across all 7 primitives, zero-weight Choice arms,
+// Filter Mark/RewindReject/Abort retries, Swarm masks, HintSource steering, and
+// >256B SHA-256 digest-keyed nodes, verifying exact leaf-set equivalence, zero
+// duplicates, tight trial bounds, and <= N-1 internal Patricia nodes against an
+// independent recursive brute-force enumerator.
+func TestGenerativeDependentGrammarExhaustionOracle(t *testing.T) {
+	synthRNG := rand.New(rand.NewPCG(0x20261226, 0xa55a1))
+
+	type execCfg struct {
+		name     string
+		mustExh  bool
+		retryCap int
+		swarm    bool
+		hints    bool
+	}
+	cfgs := []execCfg{
+		{name: "MustExhaust", mustExh: true, retryCap: 1},
+		{name: "AUTO_full_retries", mustExh: false, retryCap: 64},
+		{name: "AUTO_retry_cap_2", mustExh: false, retryCap: 2},
+		{name: "AUTO_swarm_and_hints", mustExh: false, retryCap: 8, swarm: true, hints: true},
+	}
+
+	for gIdx := range 28 {
+		g, _ := synthDependentGrammar(synthRNG, 3, 48)
+		allLeaves := enumFiniteGrammar(g)
+		wantAccepted := make(map[string]bool)
+		wantRejected := make(map[string]bool)
+		for _, lf := range allLeaves {
+			if lf.accepted {
+				wantAccepted[lf.trace] = true
+			} else {
+				wantRejected[lf.trace] = true
+			}
+		}
+		totalLeaves := len(wantAccepted) + len(wantRejected)
+		if totalLeaves == 0 {
+			t.Fatalf("grammar #%d enumerated 0 leaves", gIdx)
+		}
+
+		for _, cfg := range cfgs {
+			tree := NewTree()
+			walkRNG := rand.New(rand.NewPCG(uint64(1000+gIdx), uint64(777)))
+			swarmRNG := rand.New(rand.NewPCG(uint64(2000+gIdx), uint64(888)))
+			hintRNG := rand.New(rand.NewPCG(uint64(3000+gIdx), uint64(999)))
+
+			gotAccepted := make(map[string]bool)
+			gotRejected := make(map[string]bool)
+			boundCap := max(1, totalLeaves/4)
+			if cfg.mustExh {
+				boundCap = 0
+			}
+
+			trials := 0
+			// Every trial (accepted, locally-exhausted, or retry-cap-aborted after RewindReject)
+			// strictly marks >= 1 fresh leaf in tree, so trials NEVER exceed totalLeaves!
+			for !tree.Exhausted() {
+				if trials >= totalLeaves {
+					t.Fatalf("grammar #%d (%s): exceeded tight leaf bound %d without exhausting (accepted=%d/%d)",
+						gIdx, cfg.name, totalLeaves, len(gotAccepted), len(wantAccepted))
+				}
+				w := tree.StartTrial(walkRNG, trials, boundCap, cfg.mustExh)
+				if cfg.hints && (trials%2 == 0) {
+					w.SetHint(randomAdversarialHint(hintRNG))
+				}
+				tr, ok, capAb := evalGrammarOnCursor(t, g, w, cfg.mustExh, cfg.retryCap, cfg.swarm, swarmRNG)
+				if ok {
+					w.Commit()
+					if gotAccepted[tr] {
+						t.Fatalf("grammar #%d (%s) trial %d: duplicate accepted leaf %q", gIdx, cfg.name, trials, tr)
+					}
+					if !wantAccepted[tr] {
+						t.Fatalf("grammar #%d (%s) trial %d: accepted leaf %q absent from brute-force ground truth",
+							gIdx, cfg.name, trials, tr)
+					}
+					gotAccepted[tr] = true
+				} else if cfg.mustExh {
+					w.Commit()
+					if gotRejected[tr] {
+						t.Fatalf("grammar #%d (MustExhaust) trial %d: duplicate rejected leaf %q", gIdx, trials, tr)
+					}
+					if !wantRejected[tr] {
+						t.Fatalf("grammar #%d (MustExhaust) trial %d: rejected leaf %q absent from ground truth",
+							gIdx, trials, tr)
+					}
+					gotRejected[tr] = true
+				} else if !capAb {
+					// Local subtree exhaustion already committed all rejected child leaves via RewindReject.
+					w.Abort()
+				}
+				trials++
+			}
+
+			if trials > totalLeaves {
+				t.Fatalf("grammar #%d (%s): trials=%d exceeded totalLeaves=%d", gIdx, cfg.name, trials, totalLeaves)
+			}
+			if len(gotAccepted) != len(wantAccepted) {
+				t.Fatalf("grammar #%d (%s): accepted %d leaves, want exact %d",
+					gIdx, cfg.name, len(gotAccepted), len(wantAccepted))
+			}
+			if cfg.mustExh && (len(gotRejected) != len(wantRejected) || trials != totalLeaves) {
+				t.Fatalf("grammar #%d (MustExhaust): trials=%d rejected=%d, want total=%d rejected=%d",
+					gIdx, trials, len(gotRejected), totalLeaves, len(wantRejected))
+			}
+			maxInternal := max(0, totalLeaves-1)
+			if tree.InternalNodes() > maxInternal {
+				t.Fatalf("grammar #%d (%s): InternalNodes()=%d exceeded Patricia bound %d (totalLeaves=%d)",
+					gIdx, cfg.name, tree.InternalNodes(), maxInternal, totalLeaves)
+			}
+		}
+	}
+
+	// Generative >256B digest-keyed dependent AUTO grammar: interleaved >256B Bytes and >256B Runes
+	// followed by dependent finite Choice/Bool suffixes, deterministically forcing BOTH Bytes and Runes
+	// leaf splits (both Bool children under the same >256B digest) and post-exhaustion digest collision stepping.
+	digestTree := NewTree()
+	dRNG := rand.New(rand.NewPCG(0x9001, 0x9002))
+	fullB := ir.FullByteAlphabet()
+	utf8R := ir.UTF8Alphabet()
+	distinctBig := make(map[string]bool)
+	distinctFull := make(map[string]bool)
+	var seenBigBytes [][]byte
+	var seenBigRunes []string
+	bytesSplitCount, runesSplitCount := 0, 0
+	for trial := range 24 {
+		w := digestTree.StartTrial(dRNG, trial, 4, false)
+		switch {
+		case len(seenBigBytes) > 0 && bytesSplitCount < 2:
+			// First hit splits seenBigBytes[0]'s Bool child; second hit collides on the now-exhausted >256B Bytes digest!
+			w.SetHint(&stubHintSource{choices: []uint64{1}, bytesV: [][]byte{slices.Clone(seenBigBytes[0])}})
+			bytesSplitCount++
+		case len(seenBigRunes) > 0 && runesSplitCount < 2:
+			// First hit splits seenBigRunes[0]'s Bool child; second hit collides on the now-exhausted >256B Runes digest!
+			w.SetHint(&stubHintSource{choices: []uint64{2}, runesV: []string{seenBigRunes[0]}})
+			runesSplitCount++
+		}
+		arm, err := w.ChooseChoice([]uint32{0, 2, 2}, nil, 0)
+		if err != nil {
+			t.Fatalf("digest grammar trial %d ChooseChoice: %v", trial, err)
+		}
+		var headKey string
+		if arm == 1 {
+			bs, err := w.ChooseBytes(260, 264, LenSmall, fullB)
+			if err != nil || len(bs) < 260 {
+				t.Fatalf("digest grammar trial %d ChooseBytes: len=%d err=%v", trial, len(bs), err)
+			}
+			headKey = "B:" + string(bs)
+			if !distinctBig[headKey] {
+				seenBigBytes = append(seenBigBytes, slices.Clone(bs))
+			}
+		} else {
+			rs, err := w.ChooseRunes(260, 264, LenSmall, utf8R)
+			if err != nil || len(rs) < 260 {
+				t.Fatalf("digest grammar trial %d ChooseRunes: len=%d err=%v", trial, len(rs), err)
+			}
+			headKey = "R:" + rs
+			if !distinctBig[headKey] {
+				seenBigRunes = append(seenBigRunes, rs)
+			}
+		}
+		tailB, err := w.ChooseBool(0.5)
+		if err != nil {
+			t.Fatalf("digest grammar trial %d ChooseBool: %v", trial, err)
+		}
+		w.Commit()
+		distinctBig[headKey] = true
+		fullKey := fmt.Sprintf("%d|%s|%v", arm, headKey, tailB)
+		if distinctFull[fullKey] {
+			t.Fatalf("digest grammar trial %d produced duplicate leaf", trial)
+		}
+		distinctFull[fullKey] = true
+	}
+	if digestTree.Exhausted() {
+		t.Fatalf("non-enumerable >256B digest grammar falsely marked Exhausted")
+	}
+	if bytesSplitCount != 2 || runesSplitCount != 2 || len(distinctFull) < len(distinctBig)+2 {
+		t.Fatalf("digest grammar did not split both Bytes and Runes >256B leaves: bSplit=%d rSplit=%d full=%d big=%d",
+			bytesSplitCount, runesSplitCount, len(distinctFull), len(distinctBig))
+	}
+	if digestTree.DigestKeys() != len(distinctBig) {
+		t.Fatalf("digest grammar DigestKeys()=%d, want exact %d distinct >256B payloads",
+			digestTree.DigestKeys(), len(distinctBig))
+	}
+	if digestTree.InternalNodes() > 23 {
+		t.Fatalf("digest grammar InternalNodes()=%d > 23", digestTree.InternalNodes())
 	}
 }

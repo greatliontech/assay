@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// Pillar 1: Universal structural & algebraic laws for IntervalSet and Patricia ChoiceTree.
+// Universal structural and algebraic laws for IntervalSet and Patricia ChoiceTree.
 
 func TestIntervalSetAlgebraicLaws(t *testing.T) {
 	rng := rand.New(rand.NewPCG(0x11112222, 0x33334444))

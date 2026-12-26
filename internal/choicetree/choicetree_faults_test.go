@@ -9,7 +9,7 @@ import (
 	"github.com/greatliontech/assay/internal/ir"
 )
 
-// Pillar 3: Closed 1-to-1 per-emitter refusal fault matrix with paired positive
+// Closed 1-to-1 per-emitter refusal fault matrix with paired positive
 // and negative controls using errors.Is and negative !errors.Is assertions.
 
 func TestMustExhaustRefusalFaultMatrix(t *testing.T) {
