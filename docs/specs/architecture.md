@@ -8,11 +8,10 @@
 
 ## Module Boundaries and Dependency Graph
 
-**REQ-arch-packages** (structural): The module `github.com/greatliontech/assay` MUST require Go 1.25 or newer under Apache License 2.0 with zero non-standard-library dependencies and expose exactly three public packages forming a strict directed acyclic graph with zero unexported return types on any exported function or method:
+**REQ-arch-packages** (structural): The module `github.com/greatliontech/assay` MUST require Go 1.25 or newer under Apache License 2.0 with zero non-standard-library dependencies and expose exactly two public packages forming a strict directed acyclic graph with zero unexported return types on any exported function or method:
 
-- **root**: Root package `assay` owns the runner (`Check`, `MakeFuzz`, `AssertShrinks`), trial context (`TB`, `T`), `Stats`, generators, options, and `Fraction`, exporting zero stateful-driver or law types.
+- **root**: Root package `assay` owns the runner (`Check`, `MakeFuzz`, `AssertShrinks`), trial context (`TB`, `T`), `Stats`, generators, options, `Fraction`, and the typed model-based state-machine driver (`Driver`, `NewDriver`, `Op*`, `WithInvariant`, `Plan`, `Step`, `Call`, `DriverStats`), exporting zero law types.
 - **law**: Package `assay/law` imports only root `assay` and the Go standard library (zero `internal/` imports), acting as a pure public consumer of root `assay`.
-- **state**: Package `assay/state` imports root `assay`, shared `internal/` Choice-IR seams, and the Go standard library, introducing no cycle back to root `assay` or `assay/law`.
 
 ## Static and Runtime Purity
 
@@ -23,7 +22,7 @@
 
 ## Concurrency and Bubble Isolation
 
-**REQ-arch-concurrency** (invariant): Every constructed `*Gen[V]`, `*state.Driver[M, S]`, `*state.UnitOp[M, S]`, `*state.InputOp[M, S, In]`, `assay/law` comparison function (`Diff`, `ErrDiff`), and `assay/law` property function MUST remain immutable after construction (defensively cloning caller-owned slices at construction time and lazily memoizing `Deferred` via a per-instance `sync.Once` field) and execute safely without data races under `-race` when shared concurrently across parallel tests and concurrent `Check` calls.
+**REQ-arch-concurrency** (invariant): Every constructed `*Gen[V]`, `*Driver[M, S]`, `*UnitOp[M, S]`, `*InputOp[M, S, In]`, `assay/law` comparison function (`Diff`, `ErrDiff`), and `assay/law` property function MUST remain immutable after construction (defensively cloning caller-owned slices at construction time and lazily memoizing `Deferred` via a per-instance `sync.Once` field) and execute safely without data races under `-race` when shared concurrently across parallel tests and concurrent `Check` calls.
 
 **REQ-arch-synctest** (invariant): Every `Check` invocation MUST execute safely inside a `testing/synctest.Test` bubble without deadlocking fake-clock advancement or leaking goroutines past bubble teardown:
 

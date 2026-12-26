@@ -15,7 +15,7 @@ Root `assay` provides immutable, explicitly bounded, type-safe generators (`*Gen
 | `FloatRangeOption` | — | — | `FloatRange` |
 | `BytesOption` | — | `ByteAlphabet([]byte)`, `ByteRange(lo, hi byte)` | `Bytes` |
 | `StringOption` | — | — | `String` |
-| `LenOption` | `BytesOption`, `StringOption` | `SmallLen()`, `BoundaryLen()`, `UniformLen()` | `Bytes`, `String`, `Slice`, `DepSlice`, `UniqueSlice`, `UniqueSliceBy`, `MapOf`, `Subslice` |
+| `LenOption` | `BytesOption`, `StringOption`, `DriverOption` | `SmallLen()`, `BoundaryLen()`, `UniformLen()` | `Bytes`, `String`, `Slice`, `DepSlice`, `UniqueSlice`, `UniqueSliceBy`, `MapOf`, `Subslice`, `NewDriver` |
 | `RuneOption` | `StringOption` | `UTF8()`, `ASCII()`, `AdversarialUTF8()`, `Alphabet(string)`, `RuneTable(...*unicode.RangeTable)` | `Rune`, `String` |
 | `UniformOption` | `IntOption`, `FloatRangeOption` | `Uniform()` | `Int`, `Range`, `FloatRange` |
 | `SubnormalOption` | `FloatOption`, `FloatRangeOption` | `WithSubnormal()` | `Float`, `FloatRange` |
