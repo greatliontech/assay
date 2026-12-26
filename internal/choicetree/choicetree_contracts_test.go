@@ -1,6 +1,7 @@
 package choicetree
 
 import (
+	"bytes"
 	"math"
 	"math/rand/v2"
 	"slices"
@@ -155,14 +156,14 @@ func TestPrefixExtensionShortToLongAndLongToShort(t *testing.T) {
 	for trial := range 8 {
 		wz := treeZero.StartTrial(rng, trial, 0, true)
 		_, _ = wz.ChooseUint(0, 15, 0, DistUniform)
-		_, _ = wz.ChooseChoice([]uint32{0, 0, 1, 1}, nil) // appends 2 zeros per trial to t.zeroSlab
+		_, _ = wz.ChooseChoice([]uint32{0, 0, 1, 1}, nil, 0) // appends 2 zeros per trial to t.zeroSlab
 		wz.Commit()
 	}
 	// Trial 8 picks a brand-new prefix u=15 (Wait: pick an unexhausted first key, commit 1 leaf
 	// whose branchStep.zeroOff == len(t.zeroSlab) >= 16 > cap(zeroScratch) == 2!).
 	wzLeaf := treeZero.StartTrial(rng, 8, 0, true)
 	uLeaf, _ := wzLeaf.ChooseUint(0, 15, 0, DistUniform)
-	cLeaf, _ := wzLeaf.ChooseChoice([]uint32{0, 0, 1, 1}, nil)
+	cLeaf, _ := wzLeaf.ChooseChoice([]uint32{0, 0, 1, 1}, nil, 0)
 	wzLeaf.Commit()
 	otherC := uint64(3)
 	if cLeaf == 3 {
@@ -315,9 +316,22 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 	if _, err := wNeg.ChooseU64(0, 100, nil, []uint64{0, 100}); err != nil {
 		t.Fatalf("negative trialIdx ChooseU64 failed: %v", err)
 	}
-	if _, err := wNeg.ChooseChoice([]uint32{1, 1}, nil); err != nil {
+	if _, err := wNeg.ChooseChoice([]uint32{1, 1}, nil, 0); err != nil {
 		t.Fatalf("negative trialIdx ChooseChoice failed: %v", err)
 	}
+	// Extreme trialIdx near math.MaxInt across multiple multi-boundary draws must not overflow
+	// signed int addition (trialIdx + nodeDepth) into a negative slice index or 32-bit sign extension
+	// (nb = 7 is coprime to (2^32 - 1) * 2^32, distinguishing 0x80000000 % 7 == 2 from 0xffffffff80000000 % 7 == 0 on GOARCH=386).
+	wMaxIdx := negTree.StartTrial(rng, math.MaxInt-1, math.MaxInt, false)
+	sevenOnes := []uint32{1, 1, 1, 1, 1, 1, 1}
+	for draw := range 4 {
+		arm, err := wMaxIdx.ChooseChoice(sevenOnes, nil, 0)
+		wantArm := (uint64(math.MaxInt-1) + uint64(draw+1)) % 7
+		if err != nil || arm != wantArm {
+			t.Fatalf("MaxInt-1 boundary draw %d = (%d,%v), want %d", draw, arm, err, wantArm)
+		}
+	}
+	wMaxIdx.Abort()
 	// Mixed-radix ChooseBytes at card == 3 ('a'..'c') must produce deduplicated 3-element
 	// boundary table [0, 2, 1] -> ["a", "c", "b"] (NOT 4-element [0, 2, 1, 1]), so a 2-draw
 	// sequence hits diagonal ("a","a"), ("c","c"), ("b","b") and off-diagonal trial 3 ("c","b").
@@ -592,4 +606,244 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 	if _, err := wSExh.ChooseRune(rAlpha); err != ErrDomainExhausted {
 		t.Fatalf("expected ErrDomainExhausted on exhausted Rune, got %v", err)
 	}
+
+	// Cross-namespace isolation between isValue (overflow Bytes/Runes) and !isValue (numeric/choice)
+	// nodes when a non-deterministic property diverges at an existing prefix or internal branch node:
+	// 1. isValue leaf & branch followed by !isValue ChooseUint(1, 2) + RewindReject + Commit (must not
+	//    treat intern IDs 1, 2 as exhausted uints or panic on Uint64N(0)).
+	nsTree1 := NewTree()
+	wns0 := nsTree1.StartTrial(rng, 0, 2, false)
+	if _, err := wns0.ChooseBytes(300, 300, LenSmall, ir.FullByteAlphabet()); err != nil {
+		t.Fatal(err)
+	}
+	wns0.Commit() // root is 1-step isValue leaf (ChoiceKey(1))
+
+	// Diverge against 1-step isValue prefix leaf with !isValue key=1 + RewindReject + Commit:
+	wnsPref := nsTree1.StartTrial(rng, 0, 0, false)
+	if u, err := wnsPref.ChooseU64(1, 2, func(*rand.Rand) uint64 { return 1 }, nil); err != nil || u != 1 {
+		t.Fatalf("isValue leaf -> ChooseU64(1,2) = (%d,%v), want 1", u, err)
+	}
+	mDiv := wnsPref.Mark()
+	_, _ = wnsPref.ChooseBool(0.5)
+	if wnsPref.RewindReject(mDiv) {
+		t.Fatalf("diverged RewindReject falsely reported subtree exhausted")
+	}
+	wnsPref.Commit() // ignored at mismatched prefix without splitting isValue leaf on key=1
+	if nsTree1.InternalNodes() != 0 || nsTree1.Exhausted() {
+		t.Fatalf("diverged !isValue commit corrupted isValue prefix leaf: internal=%d exh=%v", nsTree1.InternalNodes(), nsTree1.Exhausted())
+	}
+
+	wns1 := nsTree1.StartTrial(rng, 1, 2, false)
+	if _, err := wns1.ChooseBytes(300, 300, LenSmall, ir.FullByteAlphabet()); err != nil {
+		t.Fatal(err)
+	}
+	wns1.Commit() // splits root into isValue internal branch with exhausted children {1, 2}
+
+	// Diverge against isValue internal branch with ChooseUint(1, 2) and ChooseUint(3, 4)
+	// (must NOT panic on Uint64N(0) or allocate bogus !isValue children under an isValue branch!):
+	wantNodes1 := len(nsTree1.nodes)
+	wns2 := nsTree1.StartTrial(rng, 2, 2, false)
+	if u, err := wns2.ChooseUint(1, 2, 1, DistUniform); err != nil || (u != 1 && u != 2) {
+		t.Fatalf("isValue branch -> ChooseUint(1,2) = (%d,%v)", u, err)
+	}
+	wns2.Commit()
+	wns3 := nsTree1.StartTrial(rng, 3, 2, false)
+	if u, err := wns3.ChooseUint(3, 4, 3, DistUniform); err != nil || (u != 3 && u != 4) {
+		t.Fatalf("isValue branch -> ChooseUint(3,4) = (%d,%v)", u, err)
+	}
+	wns3.Commit()
+	if len(nsTree1.nodes) != wantNodes1 {
+		t.Fatalf("diverged !isValue commits allocated nodes under isValue branch: got %d, want %d", len(nsTree1.nodes), wantNodes1)
+	}
+
+	// 2. !isValue finite branch [0, 1] with child 0 exhausted and child 1 having Bool=false exhausted
+	//    followed by divergent isValue ChooseBytes(300, 300) (ChoiceKey(1)):
+	//    (a) stepCursor must diverge (so boundary trial 0 Bool still picks false);
+	//    (b) committing [ChoiceKey(1), Bool=true] or 1-step [ChoiceKey(1)] must NOT touch !isValue child 1!
+	nsTree2 := NewTree()
+	wnu0 := nsTree2.StartTrial(rng, 0, 0, false)
+	_, _ = wnu0.ChooseU64(0, 1, func(*rand.Rand) uint64 { return 0 }, nil)
+	wnu0.Commit() // child 0 exhausted (1-step leaf)
+
+	wnu1 := nsTree2.StartTrial(rng, 0, 10, false)
+	_, _ = wnu1.ChooseU64(0, 1, func(*rand.Rand) uint64 { return 1 }, nil)
+	_, _ = wnu1.ChooseBool(0.5) // boundary trial 0 -> false (key=0)
+	wnu1.Commit()               // root is !isValue branch [0, 1]; child 1 has Bool=false exhausted, Bool=true unexhausted
+
+	wnuDiv := nsTree2.StartTrial(rng, 0, 10, false)
+	firstBytes, err := wnuDiv.ChooseBytes(300, 300, LenSmall, ir.FullByteAlphabet()) // ChoiceKey(1), isValue=true
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := wnuDiv.ChooseBool(0.5); err != nil || b {
+		t.Fatalf("divergent stepCursor stepped into !isValue branch child 1: got (%v,%v), want false", b, err)
+	}
+	wnuDiv.Abort()
+
+	wnuCommit := nsTree2.StartTrial(rng, 1, 10, false) // boundary trial 1 -> Bool=true
+	wnuCommit.SetHint(&stubHintSource{bytesV: [][]byte{firstBytes}})
+	if _, err := wnuCommit.ChooseBytes(300, 300, LenSmall, ir.FullByteAlphabet()); err != nil {
+		t.Fatal(err)
+	}
+	wnuCommit.SetHintEnabled(false)
+	if b, err := wnuCommit.ChooseBool(0.5); err != nil || !b {
+		t.Fatalf("boundary trial 1 Bool = (%v,%v), want true", b, err)
+	}
+	wnuCommit.Commit() // [ChoiceKey(1), true] must NOT enter !isValue child 1 or exhaust nsTree2!
+	if nsTree2.Exhausted() {
+		t.Fatalf("divergent 2-step isValue commit falsely marked finite !isValue tree exhausted")
+	}
+
+	// Also cover !isValue branch [0, 2] where children 0 and 2 are exhausted and child 1 is noNode:
+	// a 1-step isValue ChooseBytes(300, 300) (ChoiceKey(1)) must NOT create child 1 or exhaust [0, 2]!
+	nsTree2b := NewTree()
+	for _, k := range []uint64{0, 2} {
+		wk := nsTree2b.StartTrial(rng, 0, 0, false)
+		_, _ = wk.ChooseU64(0, 2, func(*rand.Rand) uint64 { return k }, nil)
+		wk.Commit()
+	}
+	wkDiv := nsTree2b.StartTrial(rng, 2, 2, false)
+	if _, err := wkDiv.ChooseBytes(300, 300, LenSmall, ir.FullByteAlphabet()); err != nil {
+		t.Fatal(err)
+	}
+	wkDiv.Commit()
+	if nsTree2b.Exhausted() {
+		t.Fatalf("divergent 1-step isValue commit created noNode child 1 and falsely exhausted [0, 2]")
+	}
+
+	// 3. Symmetric 1-step, 2-step, branch, and exhausted-root RewindReject isolation across both directions:
+	wantBytes := bytes.Repeat([]byte{'z'}, 300)
+
+	// 3a. 1-step !isValue prefix leaf [key=1] on [1, 2] -> hinted isValue ChoiceKey(1) must return wantBytes
+	//     (nodeState !ps.isValue && wantValue) and 1-step !isValue [key=0] on [0, 1] -> 1-step isValue ChoiceKey(1)
+	//     commit must not splitAtPrefix or exhaust (insert !prefixSlab.isValue && path.isValue).
+	nsOneU := NewTree()
+	w1u := nsOneU.StartTrial(rng, 0, 0, false)
+	_, _ = w1u.ChooseU64(1, 2, func(*rand.Rand) uint64 { return 1 }, nil)
+	w1u.Commit()
+	w1uHint := nsOneU.StartTrial(rng, 0, 10, false)
+	w1uHint.SetHint(&stubHintSource{bytesV: [][]byte{wantBytes}})
+	if bs, err := w1uHint.ChooseBytes(300, 300, LenSmall, ir.FullByteAlphabet()); err != nil || !bytes.Equal(bs, wantBytes) {
+		t.Fatalf("1-step !isValue leaf leaked blockedSingle=1 onto hinted isValue ChoiceKey(1)")
+	}
+	w1uHint.Commit()
+	if nsOneU.InternalNodes() != 0 || nsOneU.Exhausted() {
+		t.Fatalf("1-step !isValue leaf corrupted by isValue commit: internal=%d exh=%v", nsOneU.InternalNodes(), nsOneU.Exhausted())
+	}
+
+	nsOneU0 := NewTree()
+	w1u0 := nsOneU0.StartTrial(rng, 0, 0, false)
+	_, _ = w1u0.ChooseU64(0, 1, func(*rand.Rand) uint64 { return 0 }, nil)
+	w1u0.Commit()
+	w1u0Div := nsOneU0.StartTrial(rng, 0, 0, false)
+	if _, err := w1u0Div.ChooseBytes(300, 300, LenSmall, ir.FullByteAlphabet()); err != nil {
+		t.Fatal(err)
+	}
+	w1u0Div.Commit()
+	if nsOneU0.InternalNodes() != 0 || nsOneU0.Exhausted() {
+		t.Fatalf("1-step !isValue [0] leaf split by isValue ChoiceKey(1): internal=%d exh=%v", nsOneU0.InternalNodes(), nsOneU0.Exhausted())
+	}
+
+	// 3b. 2-step !isValue prefix leaf [1, false] & !isValue branch with exhausted child 1 -> isValue ChoiceKey(1).
+	nsTree3 := NewTree()
+	wnp0 := nsTree3.StartTrial(rng, 0, 10, false)
+	_, _ = wnp0.ChooseU64(1, 2, func(*rand.Rand) uint64 { return 1 }, nil)
+	_, _ = wnp0.ChooseBool(0.5) // boundary trial 0 -> false (0)
+	wnp0.Commit()               // 2-step !isValue prefix leaf [key=1, key=0]
+
+	wnpPref := nsTree3.StartTrial(rng, 0, 10, false)
+	wnpPref.SetHint(&stubHintSource{bytesV: [][]byte{wantBytes}})
+	if bs, err := wnpPref.ChooseBytes(300, 300, LenSmall, ir.FullByteAlphabet()); err != nil || !bytes.Equal(bs, wantBytes) {
+		t.Fatalf("isValue hint at !isValue prefix leaf failed (err=%v)", err)
+	}
+	if b, err := wnpPref.ChooseBool(0.5); err != nil || b {
+		t.Fatalf("stepCursor matched !isValue prefix step key=1 on isValue step: got (%v,%v), want false", b, err)
+	}
+	wnpPref.Abort()
+
+	// Commit [ChoiceKey(1) (isValue), Bool=true] against 2-step !isValue leaf [key=1, key=0]: must NOT split leaf!
+	wnpPrefCommit := nsTree3.StartTrial(rng, 1, 10, false)
+	wnpPrefCommit.SetHint(&stubHintSource{bytesV: [][]byte{wantBytes}})
+	_, _ = wnpPrefCommit.ChooseBytes(300, 300, LenSmall, ir.FullByteAlphabet())
+	wnpPrefCommit.SetHintEnabled(false)
+	_, _ = wnpPrefCommit.ChooseBool(0.5) // true
+	wnpPrefCommit.Commit()
+	if nsTree3.InternalNodes() != 0 {
+		t.Fatalf("diverged isValue commit split 2-step !isValue prefix leaf: internal=%d", nsTree3.InternalNodes())
+	}
+
+	// Split nsTree3 root into !isValue internal branch with child 1 FULLY exhausted (Bool false+true)
+	// and child 2 unexhausted, then verify hinted isValue ChoiceKey(1) is NOT treated as exhausted!
+	wnp1 := nsTree3.StartTrial(rng, 1, 10, false)
+	_, _ = wnp1.ChooseU64(1, 2, func(*rand.Rand) uint64 { return 1 }, nil)
+	_, _ = wnp1.ChooseBool(0.5) // true -> child 1 is now fully exhausted!
+	wnp1.Commit()
+	wnp2 := nsTree3.StartTrial(rng, 0, 0, false)
+	_, _ = wnp2.ChooseU64(1, 2, func(*rand.Rand) uint64 { return 2 }, nil)
+	_, _ = wnp2.ChooseBool(0.5)
+	wnp2.Commit() // root is !isValue branch [1, 2] where child 1 is EXHAUSTED!
+
+	wnpBr := nsTree3.StartTrial(rng, 0, 10, false)
+	wnpBr.SetHint(&stubHintSource{bytesV: [][]byte{wantBytes}})
+	if bs, err := wnpBr.ChooseBytes(300, 300, LenSmall, ir.FullByteAlphabet()); err != nil || !bytes.Equal(bs, wantBytes) {
+		t.Fatalf("nodeState(true) leaked !isValue exhausted child 1 onto hinted isValue ChoiceKey(1)")
+	}
+	wnpBr.Abort()
+
+	// 3c. Reverse 2-step isValue prefix leaf [Bytes#1, false] & isValue internal branch
+	//     {[Bytes#1, false], [Bytes#2, false]} -> !isValue [key=1, Bool] (stepCursor & insert).
+	nsRevV := NewTree()
+	wrv0 := nsRevV.StartTrial(rng, 0, 10, false)
+	_, _ = wrv0.ChooseBytes(300, 300, LenSmall, ir.FullByteAlphabet()) // ChoiceKey(1), isValue=true
+	_, _ = wrv0.ChooseBool(0.5)                                        // false
+	wrv0.Commit()                                                      // 2-step isValue-led prefix leaf
+
+	wrvPref := nsRevV.StartTrial(rng, 0, 10, false)
+	_, _ = wrvPref.ChooseU64(1, 2, func(*rand.Rand) uint64 { return 1 }, nil)
+	if b, err := wrvPref.ChooseBool(0.5); err != nil || b {
+		t.Fatalf("stepCursor matched isValue prefix step key=1 on !isValue step: got (%v,%v), want false", b, err)
+	}
+	wrvPref.Abort()
+
+	wrvPrefCommit := nsRevV.StartTrial(rng, 1, 10, false)
+	_, _ = wrvPrefCommit.ChooseU64(1, 2, func(*rand.Rand) uint64 { return 1 }, nil)
+	_, _ = wrvPrefCommit.ChooseBool(0.5) // true
+	wrvPrefCommit.Commit()
+	if nsRevV.InternalNodes() != 0 {
+		t.Fatalf("diverged !isValue commit split 2-step isValue prefix leaf: internal=%d", nsRevV.InternalNodes())
+	}
+
+	wrv1 := nsRevV.StartTrial(rng, 2, 10, false) // boundary trial 2 % 2 == 0 -> Bool=false, fills[0]=0 vs fills[1]=255
+	wrv1.SetHint(&stubHintSource{bytesV: [][]byte{bytes.Repeat([]byte{'q'}, 300)}})
+	_, _ = wrv1.ChooseBytes(300, 300, LenSmall, ir.FullByteAlphabet()) // ChoiceKey(2), isValue=true
+	wrv1.SetHintEnabled(false)
+	_, _ = wrv1.ChooseBool(0.5) // false
+	wrv1.Commit()               // splits root into isValue branch {1 -> [false], 2 -> [false]}
+
+	wrvBr := nsRevV.StartTrial(rng, 0, 10, false)
+	_, _ = wrvBr.ChooseU64(1, 2, func(*rand.Rand) uint64 { return 1 }, nil)
+	if b, err := wrvBr.ChooseBool(0.5); err != nil || b {
+		t.Fatalf("stepCursor descended into isValue branch child 1 on !isValue step: got (%v,%v), want false", b, err)
+	}
+	wrvBr.Abort()
+
+	// 3d. Exhausted !isValue branch root (prefixLen == 0, branchExh == true) followed by divergent
+	//     isValue step + Mark + RewindReject must return localExhausted == false (isCurrentSubtreeExhausted w.diverged).
+	nsExhRoot := NewTree()
+	for _, k := range []uint64{0, 1} {
+		we := nsExhRoot.StartTrial(rng, 0, 0, false)
+		_, _ = we.ChooseU64(0, 1, func(*rand.Rand) uint64 { return k }, nil)
+		we.Commit()
+	}
+	if !nsExhRoot.Exhausted() {
+		t.Fatalf("expected nsExhRoot exhausted")
+	}
+	weDiv := nsExhRoot.StartTrial(rng, 0, 0, false)
+	_, _ = weDiv.ChooseBytes(300, 300, LenSmall, ir.FullByteAlphabet())
+	mExh := weDiv.Mark()
+	_, _ = weDiv.ChooseBool(0.5)
+	if weDiv.RewindReject(mExh) {
+		t.Fatalf("diverged RewindReject at exhausted !isValue root falsely reported localExhausted=true")
+	}
+	weDiv.Abort()
 }

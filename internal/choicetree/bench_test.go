@@ -3,6 +3,7 @@ package choicetree
 import (
 	"math"
 	"math/rand/v2"
+	"runtime"
 	"testing"
 
 	"github.com/greatliontech/assay/internal/ir"
@@ -19,9 +20,7 @@ func BenchmarkIntervalSetStep(b *testing.B) {
 		v, _ := is.NearestUnexhausted(uint64(i*3)%3000, 0, math.MaxUint64)
 		sink ^= v
 	}
-	if sink == 1 {
-		b.Fatal("unreachable")
-	}
+	runtime.KeepAlive(sink)
 }
 
 func BenchmarkChoiceTreeWalkSmall(b *testing.B) {

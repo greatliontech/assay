@@ -20,7 +20,7 @@ Derived from [docs/specs/README.md](../specs/README.md) (`47` requirements acros
 
 - [x] Implement disjoint `uint64` `IntervalSet` ($O(\log m)$ stepping across `[0, math.MaxUint64]`), path-compressed Patricia prefix trie (`<= N - 1` internal nodes), `>256B` SHA-256 digest keying persisting across leaf splits, pre-accounted zero-weight/ineligible arms, and bottom-up exhaustion propagation (`REQ-eng-choicetree-patricia`, `REQ-eng-choicetree-sampling`, `REQ-arch-purity`)
 - [x] Implement length distributions (`SmallLen`, `BoundaryLen`, `UniformLen`), synchronized diagonal boundary phase (`<= checks / 4`), `Mark`/`RewindReject`/`Abort` for four-mode filter/uniqueness soundness, Swarm unexhausted fallback without marking masked arms exhausted, and `MustExhaust` overflow/non-enumerable refusal checks (`REQ-eng-boundary-phase`, `REQ-eng-must-exhaust`, `REQ-eng-filter-modes`, `REQ-eng-swarm`, `REQ-gen-option-resolution`)
-- [ ] Add `HintSource` candidate steering and exact integer recursion-depth `4..15` linear bias to `WalkCursor` (`REQ-eng-target`, `REQ-eng-spans`)
+- [x] Add `HintSource` candidate steering and exact integer recursion-depth `4..15` linear bias plus depth-`16` forcing to `WalkCursor` (`REQ-eng-target`, `REQ-eng-spans`)
 - [x] Verify with Four-Pillar Tier-1 tests including an independent brute-force recursive enumerator ground-truth oracle, `~100%` `-coverprofile` audit, `GOARCH=386` vet/test, `gomutant ephemeral`, vanilla `bench_test.go` + `pprof`/escape analysis, and `stipulator` witness bindings
 
 ## Chunk 3: `internal/shrink` — Deterministic Fixpoint Shrinker and `Target` Simulated Annealing

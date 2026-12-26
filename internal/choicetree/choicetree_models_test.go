@@ -44,7 +44,7 @@ func TestBruteForceExhaustionOracleDependentTree(t *testing.T) {
 					t.Fatalf("failed to exhaust 8-leaf tree in 32 trials")
 				}
 				w := tree.StartTrial(rng, trials, 2, mustExh)
-				arm, err := w.ChooseChoice([]uint32{0, 2, 0, 3, 1}, nil)
+				arm, err := w.ChooseChoice([]uint32{0, 2, 0, 3, 1}, nil, 0)
 				if err != nil {
 					t.Fatalf("trial %d ChooseChoice: %v", trials, err)
 				}
@@ -268,7 +268,7 @@ func TestBruteForceExhaustionBytesRunesPermSubslice(t *testing.T) {
 		if err != nil || !b1 {
 			t.Fatalf("Bool(1) = (%v,%v)", b1, err)
 		}
-		arm, err := w.ChooseChoice([]uint32{0, 5, 0}, nil)
+		arm, err := w.ChooseChoice([]uint32{0, 5, 0}, nil, 0)
 		if err != nil || arm != 1 {
 			t.Fatalf("Choice([0,5,0]) = (%d,%v)", arm, err)
 		}
@@ -384,11 +384,11 @@ func TestSynchronizedDiagonalAndOffDiagonalBoundaryPhase(t *testing.T) {
 	}
 	for trial, want := range wantCPairs {
 		w := cBoundsTree.StartTrial(rng, trial, 10, false)
-		a, err := w.ChooseChoice(cWeights, nil)
+		a, err := w.ChooseChoice(cWeights, nil, 0)
 		if err != nil {
 			t.Fatalf("choice bounds trial %d a: %v", trial, err)
 		}
-		b, err := w.ChooseChoice(cWeights, nil)
+		b, err := w.ChooseChoice(cWeights, nil, 0)
 		if err != nil {
 			t.Fatalf("choice bounds trial %d b: %v", trial, err)
 		}
@@ -399,12 +399,12 @@ func TestSynchronizedDiagonalAndOffDiagonalBoundaryPhase(t *testing.T) {
 	}
 	cCollTree := NewTree()
 	wcc0 := cCollTree.StartTrial(rng, 0, 10, false)
-	if a, err := wcc0.ChooseChoice(cWeights, nil); err != nil || a != 0 {
+	if a, err := wcc0.ChooseChoice(cWeights, nil, 0); err != nil || a != 0 {
 		t.Fatalf("cColl trial 0 = (%d,%v), want (0,nil)", a, err)
 	}
 	wcc0.Commit()
 	wcc1 := cCollTree.StartTrial(rng, 0, 10, false) // same trialIdx=0 collides on arm 0 -> steps to arm 1!
-	if a, err := wcc1.ChooseChoice(cWeights, nil); err != nil || a != 1 {
+	if a, err := wcc1.ChooseChoice(cWeights, nil, 0); err != nil || a != 1 {
 		t.Fatalf("cColl collision step = (%d,%v), want (1,nil)", a, err)
 	}
 	wcc1.Commit()
@@ -726,7 +726,7 @@ func TestSwarmMaskingAndExhaustionFallback(t *testing.T) {
 		var order []uint64
 		for trial := range 3 {
 			w := tree.StartTrial(rng, trial, boundCap, false)
-			arm, err := w.ChooseChoice(baseWeights, swarmOnlyArm2)
+			arm, err := w.ChooseChoice(baseWeights, swarmOnlyArm2, 0)
 			if err != nil {
 				t.Fatalf("boundCap=%d trial %d: ChooseChoice failed: %v", boundCap, trial, err)
 			}
@@ -753,12 +753,12 @@ func TestSwarmMaskingAndExhaustionFallback(t *testing.T) {
 	wRng := rand.New(rand.NewPCG(79, 89))
 	var arm0Wins, arm2Wins int
 	for range 100 {
-		if a, err := NewTree().StartTrial(wRng, 0, 0, false).ChooseChoice([]uint32{100, 1}, nil); err != nil {
+		if a, err := NewTree().StartTrial(wRng, 0, 0, false).ChooseChoice([]uint32{100, 1}, nil, 0); err != nil {
 			t.Fatalf("ChooseChoice([100,1]): %v", err)
 		} else if a == 0 {
 			arm0Wins++
 		}
-		if a, err := NewTree().StartTrial(wRng, 0, 0, false).ChooseChoice([]uint32{0, 1, 100}, []bool{false, true, true}); err != nil {
+		if a, err := NewTree().StartTrial(wRng, 0, 0, false).ChooseChoice([]uint32{0, 1, 100}, []bool{false, true, true}, 0); err != nil {
 			t.Fatalf("ChooseChoice([0,1,100]): %v", err)
 		} else if a == 2 {
 			arm2Wins++
@@ -775,12 +775,12 @@ func TestSwarmMaskingAndExhaustionFallback(t *testing.T) {
 	tDet := NewTree()
 	rngDet := rand.New(rand.NewPCG(93, 94))
 	wd0 := tDet.StartTrial(rngDet, 0, 10, false)
-	if arm, err := wd0.ChooseChoice(heavyWeights, swarmOnlyArm1); err != nil || arm != 1 {
+	if arm, err := wd0.ChooseChoice(heavyWeights, swarmOnlyArm1, 0); err != nil || arm != 1 {
 		t.Fatalf("det swarm trial 0 = (%d,%v), want 1", arm, err)
 	}
 	wd0.Commit()
 	wd1 := tDet.StartTrial(rngDet, 1, 10, false)
-	if arm, err := wd1.ChooseChoice(heavyWeights, swarmOnlyArm1); err != nil || arm != 2 {
+	if arm, err := wd1.ChooseChoice(heavyWeights, swarmOnlyArm1, 0); err != nil || arm != 2 {
 		t.Fatalf("det swarm boundary fallback trial 1 = (%d,%v), want exact boundary arm 2", arm, err)
 	}
 	wd1.Commit()
@@ -791,7 +791,7 @@ func TestSwarmMaskingAndExhaustionFallback(t *testing.T) {
 	// Give arm 3 overwhelming weight (1_000_000 vs 1) while Swarm enables ONLY arm 1.
 	// Under MustExhaust, Swarm is inactive so weighted sampling picks arm 3 with ~99.9999% probability.
 	wm := tMust.StartTrial(rngMust, 0, 0, true)
-	if arm, err := wm.ChooseChoice(heavyWeights, swarmOnlyArm1); err != nil || arm != 3 {
+	if arm, err := wm.ChooseChoice(heavyWeights, swarmOnlyArm1, 0); err != nil || arm != 3 {
 		t.Fatalf("MustExhaust honored Swarm mask: got (%d,%v), want arm 3", arm, err)
 	}
 
@@ -800,7 +800,7 @@ func TestSwarmMaskingAndExhaustionFallback(t *testing.T) {
 	tFallback := NewTree()
 	rng := rand.New(rand.NewPCG(91, 92))
 	wEmpty := tFallback.StartTrial(rng, 0, 5, false)
-	if arm, err := wEmpty.ChooseChoice(baseWeights, []bool{true, false, false, false}); err != nil || arm == 0 {
+	if arm, err := wEmpty.ChooseChoice(baseWeights, []bool{true, false, false, false}, 0); err != nil || arm == 0 {
 		t.Fatalf("all-disabled-positive-arms Swarm fallback failed: (%d,%v)", arm, err)
 	}
 	wEmpty.Commit()
@@ -809,7 +809,7 @@ func TestSwarmMaskingAndExhaustionFallback(t *testing.T) {
 	swarmTwo := []bool{false, true, true, false}
 	for trial := range 3 {
 		w := tTwo.StartTrial(rng, trial, 0, false)
-		arm, err := w.ChooseChoice(baseWeights, swarmTwo)
+		arm, err := w.ChooseChoice(baseWeights, swarmTwo, 0)
 		if err != nil {
 			t.Fatalf("two-arm swarm trial %d: %v", trial, err)
 		}
@@ -831,7 +831,7 @@ func TestSwarmMaskingAndExhaustionFallback(t *testing.T) {
 	tMulti := NewTree()
 	swarmArm0 := []bool{true, false}
 	wm0 := tMulti.StartTrial(rng, 0, 0, false)
-	a0, err := wm0.ChooseChoice([]uint32{1, 1}, swarmArm0)
+	a0, err := wm0.ChooseChoice([]uint32{1, 1}, swarmArm0, 0)
 	if err != nil || a0 != 0 {
 		t.Fatalf("multi-step Swarm trial 0 arm = (%d,%v), want 0", a0, err)
 	}
@@ -842,7 +842,7 @@ func TestSwarmMaskingAndExhaustionFallback(t *testing.T) {
 	wm0.Commit()
 
 	wm1 := tMulti.StartTrial(rng, 1, 0, false)
-	a1, err := wm1.ChooseChoice([]uint32{1, 1}, swarmArm0)
+	a1, err := wm1.ChooseChoice([]uint32{1, 1}, swarmArm0, 0)
 	if err != nil || a1 != 0 {
 		t.Fatalf("multi-step Swarm trial 1 prematurely abandoned unexhausted arm 0 for arm %d", a1)
 	}
@@ -862,7 +862,7 @@ func TestSwarmMaskingAndExhaustionFallback(t *testing.T) {
 	var seenB [3]bool
 	for trial := range 3 {
 		wi := tInt.StartTrial(rng, trial, 0, false)
-		arm, err := wi.ChooseChoice([]uint32{1, 1}, swarmArm0)
+		arm, err := wi.ChooseChoice([]uint32{1, 1}, swarmArm0, 0)
 		if err != nil || arm != 0 {
 			t.Fatalf("internal-prefix Swarm trial %d arm = (%d,%v), want 0", trial, arm, err)
 		}
@@ -882,7 +882,7 @@ func TestSwarmMaskingAndExhaustionFallback(t *testing.T) {
 	}
 	// Now all 3 children under arm 0 are exhausted -> trial 3 falls back to arm 1.
 	wi3 := tInt.StartTrial(rng, 3, 0, false)
-	if arm, err := wi3.ChooseChoice([]uint32{1, 1}, swarmArm0); err != nil || arm != 1 {
+	if arm, err := wi3.ChooseChoice([]uint32{1, 1}, swarmArm0, 0); err != nil || arm != 1 {
 		t.Fatalf("internal-prefix Swarm trial 3 after exhausting arm 0 = (%d,%v), want 1", arm, err)
 	}
 	wi3.Abort()
@@ -1029,7 +1029,7 @@ func TestFilterMarkRewindRejectAndAbortSoundness(t *testing.T) {
 	w5 := tree5.StartTrial(rng2, 3, 10, false) // trialIdx=3 >= nb=3 -> off-diagonal uses nodeDepth!
 	mOuter := w5.Mark()
 	// Draw a zero-weight Choice inside Filter and reject -> zeroScratch and nodeDepth must rewind!
-	if _, err := w5.ChooseChoice([]uint32{0, 1, 1}, nil); err != nil {
+	if _, err := w5.ChooseChoice([]uint32{0, 1, 1}, nil, 0); err != nil {
 		t.Fatalf("tree5 ChooseChoice: %v", err)
 	}
 	if len(w5.zeroScratch) != 1 || w5.nodeDepth != 1 {
@@ -1042,11 +1042,11 @@ func TestFilterMarkRewindRejectAndAbortSoundness(t *testing.T) {
 		t.Fatalf("RewindReject failed to restore zeroScratch=%d nodeDepth=%d", len(w5.zeroScratch), w5.nodeDepth)
 	}
 	// Nested Mark: second arm succeeds outer filter, inner Mark rejects and rewinds inner only.
-	if _, err := w5.ChooseChoice([]uint32{0, 1, 1}, nil); err != nil {
+	if _, err := w5.ChooseChoice([]uint32{0, 1, 1}, nil, 0); err != nil {
 		t.Fatalf("tree5 outer retry: %v", err)
 	}
 	mInner := w5.Mark()
-	if _, err := w5.ChooseChoice([]uint32{0, 0, 1, 1}, nil); err != nil {
+	if _, err := w5.ChooseChoice([]uint32{0, 0, 1, 1}, nil, 0); err != nil {
 		t.Fatalf("tree5 inner draw: %v", err)
 	}
 	if len(w5.zeroScratch) != 3 || w5.nodeDepth != 2 {

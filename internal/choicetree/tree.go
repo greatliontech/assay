@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/greatliontech/assay/internal/ir"
 )
@@ -186,6 +187,19 @@ func (t *Tree) InternalNodes() int {
 	return t.internalNodes
 }
 
+// HintSource supplies candidate primitive choices (typically from a mutated
+// elite tape during Target-guided AUTO search) to steer WalkCursor while
+// preserving ChoiceTree deduplication and exhaustion invariants.
+type HintSource interface {
+	HintBool() (bool, bool)
+	HintChoice(weights []uint32) (uint64, bool)
+	HintInt(minV, maxV int64) (int64, bool)
+	HintUint(minV, maxV uint64) (uint64, bool)
+	HintFloatRank(bits uint8, flags ir.FloatFlags, minRank, maxRank uint64) (uint64, bool)
+	HintBytes(minBytes, maxBytes int, alpha ir.ByteAlphabet) ([]byte, bool)
+	HintRunes(minRunes, maxRunes int, alpha ir.RuneAlphabet) (string, bool)
+}
+
 // Mark snapshots the WalkCursor state before a Filter, UniqueSlice, or MapOf
 // local retry attempt so rejected attempts can be rewound cleanly.
 type Mark struct {
@@ -196,12 +210,14 @@ type Mark struct {
 
 // WalkCursor tracks one trial's walk through Tree.
 type WalkCursor struct {
-	tree      *Tree
-	rng       *rand.Rand
-	trialIdx  int
-	boundCap  int
-	mustExh   bool
-	nodeDepth int
+	tree        *Tree
+	rng         *rand.Rand
+	trialIdx    int
+	boundCap    int
+	mustExh     bool
+	nodeDepth   int
+	hint        HintSource
+	hintEnabled bool
 
 	path        []prefixStep
 	zeroScratch []uint64
@@ -212,17 +228,35 @@ type WalkCursor struct {
 	aborted     bool
 }
 
+// SetHint attaches h to steer subsequent AUTO-mode draws on w (or clears any
+// active hint when h == nil). Hints are ignored when MustExhaust is active.
+func (w *WalkCursor) SetHint(h HintSource) {
+	w.hint = h
+	w.hintEnabled = h != nil
+}
+
+// SetHintEnabled temporarily suspends or resumes hint consumption on w (used
+// during Filter and uniqueness retry attempts after attempt 0).
+func (w *WalkCursor) SetHintEnabled(enabled bool) {
+	w.hintEnabled = enabled && w.hint != nil
+}
+
+func (w *WalkCursor) hasActiveHint() bool {
+	return !w.mustExh && w.hintEnabled
+}
+
 func (w *WalkCursor) inBoundaryPhase() bool {
 	return !w.mustExh && w.trialIdx >= 0 && w.trialIdx < w.boundCap
 }
 
 // boundaryStartIdx implements REQ-eng-boundary-phase's synchronized diagonal
-// index on early trials (trialIdx < nb) and off-diagonal index thereafter.
+// index on early trials (trialIdx < nb) and off-diagonal index thereafter,
+// summing in uint64 so large trialIdx values near math.MaxInt cannot overflow.
 func boundaryStartIdx(trialIdx, nodeDepth, nb int) int {
 	if trialIdx < nb {
-		return trialIdx % nb
+		return trialIdx
 	}
-	return (trialIdx + nodeDepth) % nb
+	return int((uint64(trialIdx) + uint64(nodeDepth)) % uint64(nb))
 }
 
 // StartTrial initializes and returns the reusable trial WalkCursor on t.
@@ -236,6 +270,8 @@ func (t *Tree) StartTrial(rng *rand.Rand, trialIdx, boundCap int, mustExh bool) 
 	w.boundCap = boundCap
 	w.mustExh = mustExh
 	w.nodeDepth = 0
+	w.hint = nil
+	w.hintEnabled = false
 	w.path = w.path[:0]
 	w.zeroScratch = w.zeroScratch[:0]
 	w.cur = t.root
@@ -293,41 +329,45 @@ func (w *WalkCursor) resyncFromRoot() {
 	w.prefIdx = 0
 	w.diverged = false
 	for _, step := range w.path {
-		nd := &w.tree.nodes[w.cur]
-		if w.prefIdx < nd.prefixLen {
-			w.prefIdx++
-			continue
-		}
-		w.cur = nd.getChild(step.key)
-		w.prefIdx = 0
+		w.stepCursor(step)
 	}
 }
 
 func (w *WalkCursor) isCurrentSubtreeExhausted() bool {
+	if w.diverged || w.cur == noNode {
+		return false
+	}
 	nd := &w.tree.nodes[w.cur]
 	return nd.branchExh && w.prefIdx == nd.prefixLen
 }
 
-func (w *WalkCursor) nodeState() (existingBranch *trieNode, hasBlockedSingle bool, blockedSingle ChoiceKey, blockedSuffixExh bool) {
+func (w *WalkCursor) nodeState(wantValue bool) (existingBranch *trieNode, hasBlockedSingle bool, blockedSingle ChoiceKey, blockedSuffixExh bool) {
 	if w.diverged || w.cur == noNode {
 		return nil, false, 0, false
 	}
 	nd := &w.tree.nodes[w.cur]
 	if w.prefIdx < nd.prefixLen {
-		return nil, true, w.tree.prefixSlab[nd.prefixOff+w.prefIdx].key, nd.branchExh && w.prefIdx+1 == nd.prefixLen
+		ps := w.tree.prefixSlab[nd.prefixOff+w.prefIdx]
+		if ps.isValue != wantValue {
+			return nil, false, 0, false
+		}
+		return nil, true, ps.key, nd.branchExh && w.prefIdx+1 == nd.prefixLen
 	}
-	if !nd.isLeaf {
+	if !nd.isLeaf && nd.isValue == wantValue {
 		return nd, false, 0, false
 	}
 	return nil, false, 0, false
 }
 
-func (w *WalkCursor) isKeyExhausted(k ChoiceKey) bool {
-	existingBranch, hasBlockedSingle, blockedSingle, blockedSuffixExh := w.nodeState()
+func (w *WalkCursor) isKeyExhausted(k ChoiceKey, wantValue bool) bool {
+	existingBranch, hasBlockedSingle, blockedSingle, blockedSuffixExh := w.nodeState(wantValue)
 	if hasBlockedSingle {
 		return blockedSingle == k && blockedSuffixExh
 	}
 	if existingBranch != nil {
+		if !wantValue {
+			return existingBranch.exhaustedInts.Contains(uint64(k))
+		}
 		if chID := existingBranch.getChild(k); chID != noNode && w.tree.nodes[chID].exhausted {
 			return true
 		}
@@ -345,10 +385,14 @@ func (w *WalkCursor) ChooseBool(p float64) (bool, error) {
 		return true, nil
 	}
 	w.nodeDepth++
-	exh0 := w.isKeyExhausted(0)
-	exh1 := w.isKeyExhausted(1)
+	exh0 := w.isKeyExhausted(0, false)
+	exh1 := w.isKeyExhausted(1, false)
 	if exh0 && exh1 {
 		return false, ErrDomainExhausted
+	}
+	var hintVal, hasHint bool
+	if w.hasActiveHint() {
+		hintVal, hasHint = w.hint.HintBool()
 	}
 	var chosen uint64
 	switch {
@@ -356,6 +400,10 @@ func (w *WalkCursor) ChooseBool(p float64) (bool, error) {
 		chosen = 1
 	case exh1:
 		chosen = 0
+	case hasHint:
+		if hintVal {
+			chosen = 1
+		}
 	case w.inBoundaryPhase():
 		chosen = uint64(boundaryStartIdx(w.trialIdx, w.nodeDepth, 2))
 	default:
@@ -373,74 +421,117 @@ func (w *WalkCursor) ChooseBool(p float64) (bool, error) {
 }
 
 // ChooseChoice selects a categorical arm index in [0, len(baseWeights)) using
-// baseWeights for legal domain & exhaustion accounting and optional swarmEnabled
-// (nil when inactive) strictly as a per-trial AUTO-mode sampling bias.
+// baseWeights for legal domain & exhaustion accounting, optional swarmEnabled
+// (nil when inactive) strictly as a per-trial AUTO-mode sampling bias, and
+// recDepth (the 1-based SpanRecursive depth for OneOf/Weighted, or 0 for leaf
+// Sample and Driver draws).
 //
+// Inside SpanRecursive (recDepth >= 1), the lowest-index declared positive-weight
+// arm is always kept Swarm-enabled, starting at recDepth >= 4 AUTO-mode sampling
+// linearly increases bias toward that arm using exact integer weights while
+// keeping every positive-weight arm strictly positive (>= 1), and at maximum
+// recursion depth recDepth >= 16 that arm is forced deterministically (lifting
+// any Swarm mask, consuming zero hints, and emitting zero ChoiceTree steps).
 // Statically zero-weight arms (baseWeights[i] == 0) are pre-accounted so they
 // never block exhaustion; Swarm-disabled arms are never marked exhausted and
 // automatically serve as fallback if all Swarm-enabled arms at this node are
 // already exhausted. Single positive-weight domains emit zero ChoiceTree steps.
-func (w *WalkCursor) ChooseChoice(baseWeights []uint32, swarmEnabled []bool) (uint64, error) {
+func (w *WalkCursor) ChooseChoice(baseWeights []uint32, swarmEnabled []bool, recDepth int) (uint64, error) {
 	posArms := 0
-	onlyIdx := uint64(0)
+	firstPos := -1
 	for i, wt := range baseWeights {
 		if wt > 0 {
+			if firstPos < 0 {
+				firstPos = i
+			}
 			posArms++
-			onlyIdx = uint64(i)
 		}
 	}
 	if posArms == 0 {
 		return 0, ErrDomainExhausted
 	}
-	if posArms == 1 {
-		return onlyIdx, nil
+	if posArms == 1 || recDepth >= 16 {
+		return uint64(firstPos), nil
 	}
 	w.nodeDepth++
 	domHi := uint64(len(baseWeights) - 1)
 
-	pickWeighted := func(applySwarm bool) (uint64, bool) {
-		var total uint64
-		for i, wt := range baseWeights {
-			if wt == 0 {
-				continue
+	var chosen uint64
+	picked := false
+	if w.hasActiveHint() {
+		if hc, ok := w.hint.HintChoice(baseWeights); ok {
+			cand := min(hc, domHi)
+			if cand <= uint64(firstPos) {
+				cand = uint64(firstPos)
+			} else {
+				for baseWeights[cand] == 0 {
+					cand--
+				}
 			}
-			if applySwarm && !swarmEnabled[i] {
-				continue
-			}
-			if !w.isKeyExhausted(ChoiceKey(i)) {
-				total += uint64(wt)
+			if !w.isKeyExhausted(ChoiceKey(cand), false) {
+				chosen = cand
+				picked = true
 			}
 		}
+	}
+
+	useSwarm := !w.mustExh && len(swarmEnabled) == len(baseWeights)
+	swarmAllows := func(i int) bool {
+		return swarmEnabled[i] || (recDepth >= 1 && i == firstPos)
+	}
+	useDepthBias := !w.mustExh && recDepth >= 4
+
+	pickWeighted := func(applySwarm bool) (uint64, bool) {
+		var firstWt, otherTotal uint64
+		for i, wt := range baseWeights {
+			if wt == 0 || (applySwarm && !swarmAllows(i)) || w.isKeyExhausted(ChoiceKey(i), false) {
+				continue
+			}
+			if i == firstPos {
+				firstWt = uint64(wt)
+			} else {
+				otherTotal += uint64(wt)
+			}
+		}
+		effFirst := firstWt
+		otherScale := uint64(1)
+		if useDepthBias && firstWt > 0 {
+			d := uint64(recDepth)
+			effFirst = 13*firstWt + (d-3)*otherTotal
+			otherScale = 16 - d
+		}
+		total := effFirst + otherScale*otherTotal
 		if total == 0 {
 			return 0, false
 		}
 		target := w.rng.Uint64N(total)
-		var acc, picked uint64
+		var acc, pickedArm uint64
 		for i, wt := range baseWeights {
-			if wt == 0 || (applySwarm && !swarmEnabled[i]) || w.isKeyExhausted(ChoiceKey(i)) {
+			if wt == 0 || (applySwarm && !swarmAllows(i)) || w.isKeyExhausted(ChoiceKey(i), false) {
 				continue
 			}
-			acc += uint64(wt)
+			var eff uint64
+			if i == firstPos {
+				eff = effFirst
+			} else {
+				eff = otherScale * uint64(wt)
+			}
+			acc += eff
 			if target < acc {
-				picked = uint64(i)
+				pickedArm = uint64(i)
 				break
 			}
 		}
-		return picked, true
+		return pickedArm, true
 	}
 
-	var chosen uint64
-	picked := false
-
-	// Synchronized diagonal boundary phase across positive-weight (and Swarm-allowed) arms.
-	useSwarm := !w.mustExh && len(swarmEnabled) == len(baseWeights)
-	if w.inBoundaryPhase() {
-		// Build candidate boundary list of positive-weight arms respecting Swarm first,
-		// falling back to all positive-weight arms if all Swarm-enabled arms are exhausted.
+	// Synchronized diagonal boundary phase across positive-weight (and Swarm-allowed) arms
+	// below depth 4 (at recDepth >= 4, linear termination bias takes precedence).
+	if !picked && w.inBoundaryPhase() && recDepth < 4 {
 		tryBounds := func(applySwarm bool) (uint64, bool) {
 			arms := w.boundBuf[:0]
 			for i, wt := range baseWeights {
-				if wt > 0 && (!applySwarm || swarmEnabled[i]) {
+				if wt > 0 && (!applySwarm || swarmAllows(i)) {
 					arms = append(arms, uint64(i))
 				}
 			}
@@ -451,7 +542,7 @@ func (w *WalkCursor) ChooseChoice(baseWeights []uint32, swarmEnabled []bool) (ui
 			startIdx := boundaryStartIdx(w.trialIdx, w.nodeDepth, nb)
 			for off := range nb {
 				cand := arms[(startIdx+off)%nb]
-				if !w.isKeyExhausted(ChoiceKey(cand)) {
+				if !w.isKeyExhausted(ChoiceKey(cand), false) {
 					return cand, true
 				}
 			}
@@ -502,6 +593,10 @@ func (w *WalkCursor) ChooseChoice(baseWeights []uint32, swarmEnabled []bool) (ui
 // candidates in [domLo, domHi] stepped collision-free via IntervalSet.
 // Singleton ranges (domLo == domHi) emit zero ChoiceTree steps.
 func (w *WalkCursor) ChooseU64(domLo, domHi uint64, sampleFn func(*rand.Rand) uint64, boundaries []uint64) (uint64, error) {
+	return w.chooseU64(domLo, domHi, 0, false, sampleFn, boundaries)
+}
+
+func (w *WalkCursor) chooseU64(domLo, domHi, hintVal uint64, hasHint bool, sampleFn func(*rand.Rand) uint64, boundaries []uint64) (uint64, error) {
 	if domHi < domLo {
 		return 0, ErrDomainExhausted
 	}
@@ -514,25 +609,43 @@ func (w *WalkCursor) ChooseU64(domLo, domHi uint64, sampleFn func(*rand.Rand) ui
 	}
 	w.nodeDepth++
 
-	existingBranch, hasBlockedSingle, blockedSingle, blockedSuffixExh := w.nodeState()
+	existingBranch, hasBlockedSingle, blockedSingle, blockedSuffixExh := w.nodeState(false)
+	if existingBranch != nil && existingBranch.exhaustedInts.Full(domLo, domHi) {
+		return 0, ErrDomainExhausted
+	}
 	isExh := func(v uint64) bool {
-		k := ChoiceKey(v)
 		if hasBlockedSingle {
-			return blockedSingle == k && blockedSuffixExh
+			return blockedSingle == ChoiceKey(v) && blockedSuffixExh
 		}
 		if existingBranch != nil {
-			if chID := existingBranch.getChild(k); chID != noNode && w.tree.nodes[chID].exhausted {
-				return true
-			}
+			return existingBranch.exhaustedInts.Contains(v)
 		}
 		return false
+	}
+	stepCandidate := func(cand uint64) uint64 {
+		if cand < domLo {
+			cand = domLo
+		} else if cand > domHi {
+			cand = domHi
+		}
+		if existingBranch != nil {
+			v, _ := existingBranch.exhaustedInts.NearestUnexhausted(cand, domLo, domHi)
+			return v
+		}
+		return stepAroundSingle(cand, domLo, domHi, isExh)
 	}
 
 	var chosen uint64
 	picked := false
 
+	// 0. Target HintSource candidate steering (clamped and stepped collision-free).
+	if hasHint {
+		chosen = stepCandidate(hintVal)
+		picked = true
+	}
+
 	// 1. Synchronized diagonal + off-diagonal boundary phase in AUTO mode.
-	if w.inBoundaryPhase() && len(boundaries) > 0 {
+	if !picked && w.inBoundaryPhase() && len(boundaries) > 0 {
 		nb := len(boundaries)
 		startIdx := boundaryStartIdx(w.trialIdx, w.nodeDepth, nb)
 		for off := range nb {
@@ -547,23 +660,8 @@ func (w *WalkCursor) ChooseU64(domLo, domHi uint64, sampleFn func(*rand.Rand) ui
 
 	// 2. Biased custom sampler (when not in MustExhaust).
 	if !picked && !w.mustExh && sampleFn != nil {
-		cand := sampleFn(w.rng)
-		if cand < domLo {
-			cand = domLo
-		} else if cand > domHi {
-			cand = domHi
-		}
-		if existingBranch != nil {
-			v, ok := existingBranch.exhaustedInts.NearestUnexhausted(cand, domLo, domHi)
-			if !ok {
-				return 0, ErrDomainExhausted
-			}
-			chosen = v
-			picked = true
-		} else {
-			chosen = stepAroundSingle(cand, domLo, domHi, isExh)
-			picked = true
-		}
+		chosen = stepCandidate(sampleFn(w.rng))
+		picked = true
 	}
 
 	// 3. Fast-path uniform when no child at this node is exhausted yet.
@@ -584,9 +682,6 @@ func (w *WalkCursor) ChooseU64(domLo, domHi uint64, sampleFn func(*rand.Rand) ui
 				break
 			}
 		}
-		if avail == 0 {
-			return 0, ErrDomainExhausted
-		}
 		pickIdx := w.rng.Uint64N(avail)
 		for v := domLo; ; v++ {
 			if !isExh(v) {
@@ -602,16 +697,7 @@ func (w *WalkCursor) ChooseU64(domLo, domHi uint64, sampleFn func(*rand.Rand) ui
 
 	// 5. Large domain (including full 2^64 [0, MaxUint64]): random + O(log m) stepping.
 	if !picked {
-		cand := SampleUniformU64(w.rng, domLo, domHi)
-		if existingBranch != nil {
-			v, ok := existingBranch.exhaustedInts.NearestUnexhausted(cand, domLo, domHi)
-			if !ok {
-				return 0, ErrDomainExhausted
-			}
-			chosen = v
-		} else {
-			chosen = stepAroundSingle(cand, domLo, domHi, isExh)
-		}
+		chosen = stepCandidate(SampleUniformU64(w.rng, domLo, domHi))
 	}
 
 	w.advance(prefixStep{
@@ -643,6 +729,14 @@ func (w *WalkCursor) ChooseInt(minV, maxV, target int64, dist NumDist) (int64, e
 	if minV == maxV {
 		return minV, nil
 	}
+	var hintU uint64
+	var hasHint bool
+	if w.hasActiveHint() {
+		if hv, ok := w.hint.HintInt(minV, maxV); ok {
+			hintU = int64ToU64(hv)
+			hasHint = true
+		}
+	}
 	lo := int64ToU64(minV)
 	hi := int64ToU64(maxV)
 	var sampleFn func(*rand.Rand) uint64
@@ -654,7 +748,7 @@ func (w *WalkCursor) ChooseInt(minV, maxV, target int64, dist NumDist) (int64, e
 			bounds = appendIntBoundaries(w.boundBuf[:0], minV, maxV, target)
 		}
 	}
-	u, err := w.ChooseU64(lo, hi, sampleFn, bounds)
+	u, err := w.chooseU64(lo, hi, hintU, hasHint, sampleFn, bounds)
 	if err != nil {
 		return 0, err
 	}
@@ -669,6 +763,11 @@ func (w *WalkCursor) ChooseUint(minV, maxV, target uint64, dist NumDist) (uint64
 	if minV == maxV {
 		return minV, nil
 	}
+	var hintU uint64
+	var hasHint bool
+	if w.hasActiveHint() {
+		hintU, hasHint = w.hint.HintUint(minV, maxV)
+	}
 	var sampleFn func(*rand.Rand) uint64
 	var bounds []uint64
 	if dist == DistBiased {
@@ -677,7 +776,7 @@ func (w *WalkCursor) ChooseUint(minV, maxV, target uint64, dist NumDist) (uint64
 			bounds = appendUintBoundaries(w.boundBuf[:0], minV, maxV, target)
 		}
 	}
-	return w.ChooseU64(minV, maxV, sampleFn, bounds)
+	return w.chooseU64(minV, maxV, hintU, hasHint, sampleFn, bounds)
 }
 
 // ChooseFloatRank draws an unexhausted dense legal float rank in [minRank, maxRank].
@@ -694,6 +793,11 @@ func (w *WalkCursor) ChooseFloatRank(bits uint8, flags ir.FloatFlags, minRank, m
 	if w.mustExh {
 		return 0, ErrNonSingletonFloat
 	}
+	var hintU uint64
+	var hasHint bool
+	if w.hasActiveHint() {
+		hintU, hasHint = w.hint.HintFloatRank(bits, flags, minRank, maxRank)
+	}
 	var sampleFn func(*rand.Rand) uint64
 	var bounds []uint64
 	if dist == DistBiased {
@@ -702,16 +806,34 @@ func (w *WalkCursor) ChooseFloatRank(bits uint8, flags ir.FloatFlags, minRank, m
 			bounds = ir.FloatBoundaryRanks(bits, flags, minRank, maxRank)
 		}
 	}
-	return w.ChooseU64(minRank, maxRank, sampleFn, bounds)
+	return w.chooseU64(minRank, maxRank, hintU, hasHint, sampleFn, bounds)
 }
 
-// ChooseLen draws a length in [minLen, maxLen] using dist.
+// ChooseLen draws an external collection, subslice, or driver length in
+// [minLen, maxLen] using dist (consuming HintInt when a HintSource is active
+// and minLen < maxLen).
 func (w *WalkCursor) ChooseLen(minLen, maxLen int, dist LenDist) (int, error) {
 	if minLen < 0 || maxLen < minLen {
 		return 0, ErrDomainExhausted
 	}
 	if minLen == maxLen {
 		return minLen, nil
+	}
+	var hintLen int64
+	var hasHint bool
+	if w.hasActiveHint() {
+		hintLen, hasHint = w.hint.HintInt(int64(minLen), int64(maxLen))
+	}
+	return w.chooseLenWithHint(minLen, maxLen, dist, hintLen, hasHint)
+}
+
+func (w *WalkCursor) chooseLenWithHint(minLen, maxLen int, dist LenDist, hintLen int64, hasHint bool) (int, error) {
+	if minLen == maxLen {
+		return minLen, nil
+	}
+	var hintU uint64
+	if hasHint && hintLen > 0 {
+		hintU = uint64(hintLen)
 	}
 	var sampleFn func(*rand.Rand) uint64
 	if dist != LenUniform {
@@ -721,11 +843,52 @@ func (w *WalkCursor) ChooseLen(minLen, maxLen int, dist LenDist) (int, error) {
 	if w.inBoundaryPhase() {
 		bounds = appendLenBoundaries(w.boundBuf[:0], minLen, maxLen, dist)
 	}
-	u, err := w.ChooseU64(uint64(minLen), uint64(maxLen), sampleFn, bounds)
+	u, err := w.chooseU64(uint64(minLen), uint64(maxLen), hintU, hasHint, sampleFn, bounds)
 	if err != nil {
 		return 0, err
 	}
 	return int(u), nil
+}
+
+func fitBytesHint(b []byte, l int, alpha ir.ByteAlphabet) []byte {
+	tgt := alpha.Target()
+	out := make([]byte, l)
+	n := min(len(b), l)
+	for i := range n {
+		c := b[i]
+		if !alpha.Contains(c) {
+			c = tgt
+		}
+		out[i] = c
+	}
+	for i := n; i < l; i++ {
+		out[i] = tgt
+	}
+	return out
+}
+
+func decodeHintRunes(s string, maxRunes int, alpha ir.RuneAlphabet) []rune {
+	tgt := alpha.Target()
+	out := make([]rune, 0, min(maxRunes, len(s)))
+	for i := 0; i < len(s) && len(out) < maxRunes; {
+		r, width := utf8.DecodeRuneInString(s[i:])
+		i += width
+		if (r == utf8.RuneError && width == 1) || !alpha.Contains(r) {
+			r = tgt
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func padOrTrimRunes(rs []rune, l int, tgt rune) []rune {
+	if l <= len(rs) {
+		return rs[:l]
+	}
+	for len(rs) < l {
+		rs = append(rs, tgt)
+	}
+	return rs
 }
 
 // ChooseBytes draws a legal byte slice of length [minBytes, maxBytes] over
@@ -742,7 +905,13 @@ func (w *WalkCursor) ChooseBytes(minBytes, maxBytes int, dist LenDist, alpha ir.
 			return nil, ErrCardOverflow
 		}
 	}
-	l, err := w.ChooseLen(minBytes, maxBytes, dist)
+	isSingleton := minBytes == maxBytes && (minBytes == 0 || alpha.Len() == 1)
+	var rawHint []byte
+	var hasHint bool
+	if !isSingleton && w.hasActiveHint() {
+		rawHint, hasHint = w.hint.HintBytes(minBytes, maxBytes, alpha)
+	}
+	l, err := w.chooseLenWithHint(minBytes, maxBytes, dist, int64(len(rawHint)), hasHint)
 	if err != nil {
 		return nil, err
 	}
@@ -757,6 +926,10 @@ func (w *WalkCursor) ChooseBytes(minBytes, maxBytes int, dist LenDist, alpha ir.
 		}
 		return out, nil
 	}
+	var hintBytes []byte
+	if hasHint {
+		hintBytes = fitBytesHint(rawHint, l, alpha)
+	}
 	if card, ok := ir.PowCard(alpha.Len(), l); ok {
 		var bounds []uint64
 		if w.inBoundaryPhase() {
@@ -766,20 +939,32 @@ func (w *WalkCursor) ChooseBytes(minBytes, maxBytes int, dist LenDist, alpha ir.
 			bounds = appendUniqueU64(bounds, 1, 0, card-1)
 			bounds = appendUniqueU64(bounds, card/2, 0, card-1)
 		}
-		r, err := w.ChooseU64(0, card-1, nil, bounds)
+		var hintRank uint64
+		if hasHint {
+			hintRank, _ = alpha.EncodeBytesRank(hintBytes)
+		}
+		r, err := w.chooseU64(0, card-1, hintRank, hasHint, nil, bounds)
 		if err != nil {
 			return nil, err
 		}
 		out, _ := alpha.DecodeBytesRank(l, r)
 		return out, nil
 	}
-	// Non-enumerable overflow domain (AUTO mode only): synchronized boundary phase
-	// stepping across [all-target, all-max] on collision, then random value-set dedup.
+	// Non-enumerable overflow domain (AUTO mode only): try unexhausted hint first,
+	// then synchronized boundary phase across [all-target, all-max], then random value-set dedup.
 	w.nodeDepth++
 	var chosen []byte
 	var chosenKey ChoiceKey
 	picked := false
-	if w.inBoundaryPhase() {
+	if hasHint {
+		k := w.tree.internValue(ir.EvBytes, hintBytes)
+		if !w.isKeyExhausted(k, true) {
+			chosen = hintBytes
+			chosenKey = k
+			picked = true
+		}
+	}
+	if !picked && w.inBoundaryPhase() {
 		fills := [2]byte{alpha.Target(), alpha.At(alpha.Len() - 1)}
 		startIdx := boundaryStartIdx(w.trialIdx, w.nodeDepth, 2)
 		for off := range 2 {
@@ -789,7 +974,7 @@ func (w *WalkCursor) ChooseBytes(minBytes, maxBytes int, dist LenDist, alpha ir.
 				buf[i] = fill
 			}
 			k := w.tree.internValue(ir.EvBytes, buf)
-			if !w.isKeyExhausted(k) {
+			if !w.isKeyExhausted(k, true) {
 				chosen = buf
 				chosenKey = k
 				picked = true
@@ -806,7 +991,7 @@ func (w *WalkCursor) ChooseBytes(minBytes, maxBytes int, dist LenDist, alpha ir.
 			k := w.tree.internValue(ir.EvBytes, buf)
 			chosen = buf
 			chosenKey = k
-			if !w.isKeyExhausted(k) {
+			if !w.isKeyExhausted(k, true) {
 				break
 			}
 		}
@@ -831,7 +1016,16 @@ func (w *WalkCursor) ChooseRunes(minRunes, maxRunes int, dist LenDist, alpha ir.
 			return "", ErrCardOverflow
 		}
 	}
-	l, err := w.ChooseLen(minRunes, maxRunes, dist)
+	isSingleton := minRunes == maxRunes && (minRunes == 0 || alpha.Len() == 1)
+	var rawRunes []rune
+	var hasHint bool
+	if !isSingleton && w.hasActiveHint() {
+		if hs, ok := w.hint.HintRunes(minRunes, maxRunes, alpha); ok {
+			rawRunes = decodeHintRunes(hs, maxRunes, alpha)
+			hasHint = true
+		}
+	}
+	l, err := w.chooseLenWithHint(minRunes, maxRunes, dist, int64(len(rawRunes)), hasHint)
 	if err != nil {
 		return "", err
 	}
@@ -845,6 +1039,10 @@ func (w *WalkCursor) ChooseRunes(minRunes, maxRunes int, dist LenDist, alpha ir.
 			b.WriteRune(r)
 		}
 		return b.String(), nil
+	}
+	var hintRunes []rune
+	if hasHint {
+		hintRunes = padOrTrimRunes(rawRunes, l, alpha.Target())
 	}
 	if card, ok := ir.PowCard(alpha.Len(), l); ok {
 		base := alpha.Len()
@@ -873,20 +1071,33 @@ func (w *WalkCursor) ChooseRunes(minRunes, maxRunes int, dist LenDist, alpha ir.
 				return rk
 			}
 		}
-		rk, err := w.ChooseU64(0, card-1, sampleFn, bounds)
+		var hintRank uint64
+		if hasHint {
+			hintRank, _ = alpha.EncodeRunesRank(string(hintRunes))
+		}
+		rk, err := w.chooseU64(0, card-1, hintRank, hasHint, sampleFn, bounds)
 		if err != nil {
 			return "", err
 		}
 		s, _ := alpha.DecodeRunesRank(l, rk)
 		return s, nil
 	}
-	// Non-enumerable overflow domain (AUTO mode only): synchronized boundary phase
-	// stepping across deduplicated [target, At(0), At(len-1)] on collision, then random value-set dedup.
+	// Non-enumerable overflow domain (AUTO mode only): try unexhausted hint first,
+	// then synchronized boundary phase across deduplicated [target, At(0), At(len-1)], then random value-set dedup.
 	w.nodeDepth++
 	var chosen string
 	var chosenKey ChoiceKey
 	picked := false
-	if w.inBoundaryPhase() {
+	if hasHint {
+		s := string(hintRunes)
+		k := w.tree.internValue(ir.EvRunes, []byte(s))
+		if !w.isKeyExhausted(k, true) {
+			chosen = s
+			chosenKey = k
+			picked = true
+		}
+	}
+	if !picked && w.inBoundaryPhase() {
 		var fills [3]rune
 		nb := 0
 		addFill := func(r rune) {
@@ -911,7 +1122,7 @@ func (w *WalkCursor) ChooseRunes(minRunes, maxRunes int, dist LenDist, alpha ir.
 			}
 			s := b.String()
 			k := w.tree.internValue(ir.EvRunes, []byte(s))
-			if !w.isKeyExhausted(k) {
+			if !w.isKeyExhausted(k, true) {
 				chosen = s
 				chosenKey = k
 				picked = true
@@ -930,7 +1141,7 @@ func (w *WalkCursor) ChooseRunes(minRunes, maxRunes int, dist LenDist, alpha ir.
 			k := w.tree.internValue(ir.EvRunes, []byte(s))
 			chosen = s
 			chosenKey = k
-			if !w.isKeyExhausted(k) {
+			if !w.isKeyExhausted(k, true) {
 				break
 			}
 		}
@@ -951,6 +1162,15 @@ func (w *WalkCursor) ChooseRune(alpha ir.RuneAlphabet) (rune, error) {
 	if alpha.Len() == 1 {
 		return alpha.Target(), nil
 	}
+	var hintIdx uint64
+	var hasHint bool
+	if w.hasActiveHint() {
+		if hs, ok := w.hint.HintRunes(1, 1, alpha); ok {
+			rs := padOrTrimRunes(decodeHintRunes(hs, 1, alpha), 1, alpha.Target())
+			hintIdx, _ = alpha.IndexOf(rs[0])
+			hasHint = true
+		}
+	}
 	hi := alpha.Len() - 1
 	var bounds []uint64
 	if w.inBoundaryPhase() {
@@ -968,25 +1188,29 @@ func (w *WalkCursor) ChooseRune(alpha ir.RuneAlphabet) (rune, error) {
 			return idx
 		}
 	}
-	idx, err := w.ChooseU64(0, hi, sampleFn, bounds)
+	idx, err := w.chooseU64(0, hi, hintIdx, hasHint, sampleFn, bounds)
 	if err != nil {
 		return 0, err
 	}
 	return alpha.At(idx), nil
 }
 
-func (w *WalkCursor) advance(step prefixStep) {
-	w.path = append(w.path, step)
+func (w *WalkCursor) stepCursor(step prefixStep) {
 	if w.diverged || w.cur == noNode {
 		w.diverged = true
 		return
 	}
 	nd := &w.tree.nodes[w.cur]
 	if w.prefIdx < nd.prefixLen {
-		if w.tree.prefixSlab[nd.prefixOff+w.prefIdx].key == step.key {
+		ps := w.tree.prefixSlab[nd.prefixOff+w.prefIdx]
+		if ps.isValue == step.isValue && ps.key == step.key {
 			w.prefIdx++
 			return
 		}
+		w.diverged = true
+		return
+	}
+	if nd.isLeaf || nd.isValue != step.isValue {
 		w.diverged = true
 		return
 	}
@@ -997,6 +1221,11 @@ func (w *WalkCursor) advance(step prefixStep) {
 	}
 	w.cur = next
 	w.prefIdx = 0
+}
+
+func (w *WalkCursor) advance(step prefixStep) {
+	w.path = append(w.path, step)
+	w.stepCursor(step)
 }
 
 func (t *Tree) appendPrefix(path []prefixStep, zeroScratch []uint64) (off, length uint32, isEmpty bool) {
@@ -1049,13 +1278,17 @@ func (t *Tree) insert(nodeID uint32, path []prefixStep, idx int, zeroScratch []u
 	matchLen := 0
 	maxMatch := min(int(nd.prefixLen), rem)
 	for matchLen < maxMatch {
-		if t.prefixSlab[nd.prefixOff+uint32(matchLen)].key != path[idx+matchLen].key {
+		ps := t.prefixSlab[nd.prefixOff+uint32(matchLen)]
+		if ps.isValue != path[idx+matchLen].isValue || ps.key != path[idx+matchLen].key {
 			break
 		}
 		matchLen++
 	}
 
 	if matchLen < int(nd.prefixLen) {
+		if idx+matchLen < len(path) && t.prefixSlab[nd.prefixOff+uint32(matchLen)].isValue != path[idx+matchLen].isValue {
+			return
+		}
 		t.splitAtPrefix(nodeID, matchLen, path, idx+matchLen, zeroScratch)
 		return
 	}
@@ -1089,6 +1322,9 @@ func (t *Tree) insert(nodeID uint32, path []prefixStep, idx int, zeroScratch []u
 	}
 
 	step := path[idx]
+	if t.nodes[nodeID].isValue != step.isValue {
+		return
+	}
 	chID := t.nodes[nodeID].getChild(step.key)
 	if chID == noNode {
 		off, n, allSing := t.appendPrefix(path[idx+1:], zeroScratch)
