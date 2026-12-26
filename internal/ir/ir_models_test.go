@@ -7,7 +7,10 @@ import (
 	"encoding/binary"
 	"math"
 	"reflect"
+	"regexp"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"unicode"
 )
@@ -841,36 +844,41 @@ func TestFormatTapeSummaryDepthZeroOnly(t *testing.T) {
 func TestWireFormatGoldenBytesAndSeedingOracle(t *testing.T) {
 	// Independent SHA-256 oracle for TargetID and DefaultSeed (REQ-run-seeding, REQ-run-replay-wire).
 	const (
-		testName   = "TestGolden"
+		testName   = "TestGolden/sub"
 		propFunc   = "example.com/p.Prop"
-		callerFunc = "example.com/p.TestGolden"
+		callerBase = "example.com/p.TestGolden"
+		callerFunc = "example.com/p.TestGolden.func1.2-range1"
 	)
 	shaLE := func(s string) uint64 {
 		sum := sha256.Sum256([]byte(s))
 		return binary.LittleEndian.Uint64(sum[:8])
 	}
 	wantTarget := TargetID{
-		TestNameHash:   shaLE(testName),
-		PropFuncHash:   shaLE(propFunc),
-		CallerFuncHash: shaLE(callerFunc),
+		EnclosingFuncHash: shaLE(callerBase),
+		TestName:          testName,
 	}
-	gotTarget := MakeTargetID(testName, propFunc, callerFunc)
+	gotTarget := MakeTargetID(testName, callerFunc)
 	if gotTarget != wantTarget {
 		t.Fatalf("MakeTargetID = %+v, want %+v", gotTarget, wantTarget)
+	}
+	// MakeTargetID sanitizes invalid UTF-8 bytes from custom TB implementations.
+	sanitized := MakeTargetID("Test\xffBad", callerFunc)
+	if sanitized.TestName != "Test\uFFFDBad" || sanitized.EnclosingFuncHash != wantTarget.EnclosingFuncHash {
+		t.Fatalf("MakeTargetID invalid UTF-8 sanitization = %+v", sanitized)
 	}
 	wantSeed := shaLE(testName + "\x00" + propFunc + "\x00" + callerFunc)
 	if gotSeed := DefaultSeed(testName, propFunc, callerFunc); gotSeed != wantSeed {
 		t.Fatalf("DefaultSeed = %016x, want %016x", gotSeed, wantSeed)
 	}
-	// Single-field perturbation sensitivity across all three identity components.
+	// Single-field perturbation sensitivity across all three identity components (including closure suffix).
 	if DefaultSeed(testName+"x", propFunc, callerFunc) == wantSeed {
 		t.Fatalf("DefaultSeed insensitive to testName")
 	}
 	if DefaultSeed(testName, propFunc+"x", callerFunc) == wantSeed {
 		t.Fatalf("DefaultSeed insensitive to propFunc")
 	}
-	if DefaultSeed(testName, propFunc, callerFunc+"x") == wantSeed {
-		t.Fatalf("DefaultSeed insensitive to callerFunc")
+	if DefaultSeed(testName, propFunc, callerBase) == wantSeed {
+		t.Fatalf("DefaultSeed insensitive to closure suffix in callerFunc")
 	}
 
 	// Build exact literal spec wire payload covering EVERY opcode and wire SpanKind (1..7)
@@ -966,13 +974,14 @@ func TestWireFormatGoldenBytesAndSeedingOracle(t *testing.T) {
 		t.Fatalf("ChoiceDigest insensitive to EventKind")
 	}
 
-	// Build exact 25-byte uncompressed header + payload and decode it independently.
-	raw := make([]byte, 25+len(wantPayload))
-	raw[0] = 0x00 // complete, uncompressed
-	binary.LittleEndian.PutUint64(raw[1:9], wantTarget.TestNameHash)
-	binary.LittleEndian.PutUint64(raw[9:17], wantTarget.PropFuncHash)
-	binary.LittleEndian.PutUint64(raw[17:25], wantTarget.CallerFuncHash)
-	copy(raw[25:], wantPayload)
+	// Build exact uncompressed target header (1B flags + 8B EnclosingFuncHash + uvarint len + UTF-8 TestName)
+	// + payload and decode it independently.
+	var raw []byte
+	raw = append(raw, 0x00) // complete, uncompressed
+	raw = binary.LittleEndian.AppendUint64(raw, wantTarget.EnclosingFuncHash)
+	raw = append(raw, byte(len(testName))) // 14 < 128 -> single-byte uvarint 0x0e
+	raw = append(raw, testName...)
+	raw = append(raw, wantPayload...)
 	goldenToken := "assay1:" + base64.RawURLEncoding.EncodeToString(raw)
 
 	dec, err := DecodeToken(goldenToken)
@@ -993,11 +1002,249 @@ func TestWireFormatGoldenBytesAndSeedingOracle(t *testing.T) {
 	}
 	var wantTinyRaw []byte
 	wantTinyRaw = append(wantTinyRaw, 0x01) // prefix=1, deflated=0
-	wantTinyRaw = binary.LittleEndian.AppendUint64(wantTinyRaw, wantTarget.TestNameHash)
-	wantTinyRaw = binary.LittleEndian.AppendUint64(wantTinyRaw, wantTarget.PropFuncHash)
-	wantTinyRaw = binary.LittleEndian.AppendUint64(wantTinyRaw, wantTarget.CallerFuncHash)
+	wantTinyRaw = binary.LittleEndian.AppendUint64(wantTinyRaw, wantTarget.EnclosingFuncHash)
+	wantTinyRaw = append(wantTinyRaw, byte(len(testName)))
+	wantTinyRaw = append(wantTinyRaw, testName...)
 	wantTinyRaw = append(wantTinyRaw, 0x23, 0x01, 0x24, 0x07)
 	if !bytes.Equal(tinyRaw, wantTinyRaw) {
 		t.Fatalf("EncodeToken literal bytes:\ngot:  %x\nwant: %x", tinyRaw, wantTinyRaw)
 	}
+}
+
+func TestStripClosureSuffixAndRunFlagModels(t *testing.T) {
+	closureCases := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"123", "123"},
+		{"TestNoPkg", "TestNoPkg"},
+		{"TestNoPkg-range1", "TestNoPkg-range1"},
+		{"example.com/TestNoPkg-range1", "example.com/TestNoPkg-range1"},
+		// A single-dot identifier <pkg>.func1 has no symbol after <pkg> if .func1 were stripped,
+		// so <pkg>.<symbol> preservation retains it unchanged, whereas main.TestMain.func1 and 1-char symbols strip.
+		{"NoPkg.func1", "NoPkg.func1"},
+		{"main.TestMain.func1", "main.TestMain"},
+		{"example.com/pkg.F.func1", "example.com/pkg.F"},
+		{"p.F.func1", "p.F"},
+		// Top-level function literally named func1 must NOT lose its symbol name, while closures (.func1, .2) inside it strip.
+		{"pkg.func1", "pkg.func1"},
+		{"pkg.0", "pkg.0"},
+		{"example.com/a/b.func1", "example.com/a/b.func1"},
+		{"example.com/a/b.func1.2", "example.com/a/b.func1"},
+		{"example.com/a/b.func1.func1", "example.com/a/b.func1"},
+		{"example.com/a/b.func1.func2.3", "example.com/a/b.func1"},
+		// Standard compiler closure & wrapper suffix forms (including standalone inlined .<digits> and digit boundaries 0 and 9).
+		{"example.com/p.TestA.func0", "example.com/p.TestA"},
+		{"example.com/p.TestA.func19", "example.com/p.TestA"},
+		{"example.com/p.TestA.func1.2.3", "example.com/p.TestA"},
+		{"example.com/p.checkCodecLaws.1", "example.com/p.checkCodecLaws"},
+		{"example.com/p.checkCodecLaws.1.2", "example.com/p.checkCodecLaws"},
+		{"example.com/p.TestA-range1", "example.com/p.TestA"},
+		{"example.com/p.TestA-range1.2", "example.com/p.TestA"},
+		{"example.com/p.TestA.deferwrap1", "example.com/p.TestA"},
+		{"example.com/p.TestA.gowrap9", "example.com/p.TestA"},
+		{"example.com/p.TestA.func1-range2.deferwrap3.gowrap4.5", "example.com/p.TestA"},
+		// Receiver methods (preserving method names matching closure keywords!), %2e-escaped dotted import paths,
+		// init.0 blocks, and Go 1.25 generic shape/elision names.
+		{"example.com/p.(*Suite).TestA.func1", "example.com/p.(*Suite).TestA"},
+		{"example.com/p.(*Suite).TestA.1", "example.com/p.(*Suite).TestA"},
+		{"example.com/p.(*Suite).F.func1", "example.com/p.(*Suite).F"},
+		{"example.com/p.(*Suite).func1", "example.com/p.(*Suite).func1"},
+		{"example.com/p.(*Suite).func1.2", "example.com/p.(*Suite).func1"},
+		{"example.com/p.(*Suite).func1.func1", "example.com/p.(*Suite).func1"},
+		{"example.com/p.(*Suite).deferwrap1", "example.com/p.(*Suite).deferwrap1"},
+		{"example.com/p.(*Suite).gowrap1", "example.com/p.(*Suite).gowrap1"},
+		{"example.com/p.(*Suite[[2]int]).TestA.func1", "example.com/p.(*Suite[[2]int]).TestA"},
+		{"example.com/p.(*Suite[a/b]).TestA.func1", "example.com/p.(*Suite[a/b]).TestA"},
+		{"example.com/p.(*Suite[...]/[...]).func1", "example.com/p.(*Suite[...]/[...]).func1"},
+		{"example.com/p.(*Suite[...]/[...]).func1.func1", "example.com/p.(*Suite[...]/[...]).func1"},
+		{"example.com/p.(*Box[func(int) (bool, error)]).TestA.func1", "example.com/p.(*Box[func(int) (bool, error)]).TestA"},
+		{"example.com/p.(*Box[func(int)]).func1", "example.com/p.(*Box[func(int)]).func1"},
+		{"example.com/p.(*Box[struct{ X int \"a)b\" }]).TestA.func1", "example.com/p.(*Box[struct{ X int \"a)b\" }]).TestA"},
+		{"example.com/p.(*Box[struct{ X int \"a\\\")b\" }]).TestA.func1", "example.com/p.(*Box[struct{ X int \"a\\\")b\" }]).TestA"},
+		{"example.com/p.(*Box[struct{ X int \"a\\\")b\" }]).func1", "example.com/p.(*Box[struct{ X int \"a\\\")b\" }]).func1"},
+		{"example.com/p.(*Box[struct{ X int \"a)\\\\\" }]).TestA.func1", "example.com/p.(*Box[struct{ X int \"a)\\\\\" }]).TestA"},
+		{"example.com/p.(*Box[struct{ X int \"a)\\\\\" }]).func1", "example.com/p.(*Box[struct{ X int \"a)\\\\\" }]).func1"},
+		{"example.com/p.(*Box[struct{ X int \"a)\\\"\" }]).TestA.func1", "example.com/p.(*Box[struct{ X int \"a)\\\"\" }]).TestA"},
+		{"example.com/p.(*Box[struct{ X int \"a\" }]).TestA.func1", "example.com/p.(*Box[struct{ X int \"a\" }]).TestA"},
+		{"gopkg.in/yaml%2ev3.func1", "gopkg.in/yaml%2ev3.func1"},
+		{"gopkg.in/yaml%2ev3.TestA.func1", "gopkg.in/yaml%2ev3.TestA"},
+		{"gopkg.in/yaml%2ev3.TestA.1", "gopkg.in/yaml%2ev3.TestA"},
+		{"example.com/p.init.0", "example.com/p.init"},
+		{"example.com/p.init.0.func1", "example.com/p.init"},
+		{"example.com/p.init.0.func2.1", "example.com/p.init"},
+		{"example.com/p.check[other.com/q.Type].func1.2", "example.com/p.check[other.com/q.Type]"},
+		{"example.com/p.check[other.com/q.Type].1", "example.com/p.check[other.com/q.Type]"},
+		{"example.com/p.check[other.com/q.Type]", "example.com/p.check[other.com/q.Type]"},
+		{"example.com/p.TestA[struct{X int \"a/b\"}].func1", "example.com/p.TestA[struct{X int \"a/b\"}]"},
+		{"example.com/p.GenFn[go.shape.struct { X [2]int \"tag:\\\"]/\\\"\" }].func1", "example.com/p.GenFn[go.shape.struct { X [2]int \"tag:\\\"]/\\\"\" }]"},
+		{"example.com/p.GenFn[...]/[...].func1", "example.com/p.GenFn[...]/[...]"},
+		{"example.com/p.GenFn[...]/[...].1", "example.com/p.GenFn[...]/[...]"},
+		{"example.com/p.Fn(int).func1", "example.com/p.Fn(int)"},
+		{"example.com/p.[a/b].func1", "example.com/p.[a/b]"},
+		{"a.b/c.func1", "a.b/c.func1"},
+		{"func1[other.com/q.Type].func1", "func1[other.com/q.Type].func1"},
+		{"[other.com/q.Type].func1", "[other.com/q.Type].func1"},
+		{"(*Suite).func1", "(*Suite).func1"},
+		{"(*Suite).TestA.func1", "(*Suite).TestA.func1"},
+		{".a/p.(*Suite.func1", ".a/p.(*Suite.func1"},
+		{"example.com/p.(*Suite)xy.func1", "example.com/p.(*Suite)xy.func1"},
+		{"example.com/p.(*Suite)..func1", "example.com/p.(*Suite)..func1"},
+		// Non-closure suffixes, zero-digit keywords/dots, and boundary characters around '0'..'9' ('/' and ':') must remain intact.
+		{"example.com/p.TestA2", "example.com/p.TestA2"},
+		{"example.com/p.TestA.func", "example.com/p.TestA.func"},
+		{"example.com/p.TestA-range", "example.com/p.TestA-range"},
+		{"example.com/p.(*Suite).deferwrap", "example.com/p.(*Suite).deferwrap"},
+		{"example.com/p.(*Suite).gowrap", "example.com/p.(*Suite).gowrap"},
+		{"example.com/p.TestA.", "example.com/p.TestA."},
+		{"example.com/p.glob..func1", "example.com/p.glob."},
+		{"example.com/p.TestA.func/", "example.com/p.TestA.func/"},
+		{"example.com/p.TestA.func:", "example.com/p.TestA.func:"},
+		{"example.com/p.TestA.func1/", "example.com/p.TestA.func1/"},
+		{"example.com/p.TestA.func1:", "example.com/p.TestA.func1:"},
+		{"example.com/p.(*Suite).TestA.func/", "example.com/p.(*Suite).TestA.func/"},
+		{"example.com/p.(*Suite).TestA.func1/", "example.com/p.(*Suite).TestA.func1/"},
+		// Malformed / degenerate prefixes preserve <pkg>.<symbol> totality.
+		{".func1", ".func1"},
+		{".func1.func2", ".func1.func2"},
+		{"a/.func1.func2", "a/.func1.func2"},
+		{"pkg..func1", "pkg..func1"},
+	}
+	for _, tc := range closureCases {
+		if got := StripClosureSuffix(tc.in); got != tc.want {
+			t.Fatalf("StripClosureSuffix(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+		if gotHash, wantHash := EnclosingFuncHash(tc.in), HashIdentity(tc.want); gotHash != wantHash {
+			t.Fatalf("EnclosingFuncHash(%q) = %x, want %x", tc.in, gotHash, wantHash)
+		}
+	}
+
+	// Exact golden output assertions for FormatGoTestRunFlag before constructive model sweep.
+	goldenFlags := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"TestSimple", "-run '^TestSimple$'"},
+		{"TestParent/sub_1/leaf#02", "-run '^TestParent$/^sub_1$/^leaf#02$'"},
+		{"TestQuotes/it's", `-run '^TestQuotes$/^it'\''s$'`},
+	}
+	for _, gf := range goldenFlags {
+		if got := FormatGoTestRunFlag(gf.in); got != gf.want {
+			t.Fatalf("FormatGoTestRunFlag(%q) = %q, want %q", gf.in, got, gf.want)
+		}
+	}
+
+	// Constructive ground-truth equivalence against stdlib regexp.QuoteMeta + canonical
+	// single-quote escaping across every ASCII byte, regex metacharacters, slashes, quotes, and UTF-8.
+	var allASCII strings.Builder
+	for b := range 128 {
+		if b != '/' {
+			allASCII.WriteByte(byte(b))
+		}
+	}
+	runNames := []string{
+		"TestSimple",
+		"TestParent/sub_1/leaf#02",
+		"TestMeta/a+b*(c)?|[d]{1,2}^$.\\",
+		"TestQuotes/it's_'quoted'/end'",
+		"TestEmptySeg//tail",
+		"TestUnicode/λ_🔥_العربية",
+		"TestAllASCII/" + allASCII.String(),
+	}
+
+	for _, name := range runNames {
+		segs := strings.Split(name, "/")
+		wantParts := make([]string, len(segs))
+		for i, seg := range segs {
+			wantParts[i] = "^" + regexp.QuoteMeta(seg) + "$"
+		}
+		wantPattern := strings.Join(wantParts, "/")
+		wantFlag := "-run '" + strings.ReplaceAll(wantPattern, "'", `'\''`) + "'"
+
+		flagStr := FormatGoTestRunFlag(name)
+		if flagStr != wantFlag {
+			t.Fatalf("FormatGoTestRunFlag(%q) = %q, want %q", name, flagStr, wantFlag)
+		}
+		// Compile each anchored segment regex and verify exact match + sibling non-match.
+		for i, part := range wantParts {
+			re, err := regexp.Compile(part)
+			if err != nil {
+				t.Fatalf("invalid segment regex %q for %q: %v", part, name, err)
+			}
+			if !re.MatchString(segs[i]) {
+				t.Fatalf("segment regex %q failed to match %q", part, segs[i])
+			}
+			if re.MatchString(segs[i] + "Extra") {
+				t.Fatalf("segment regex %q unexpectedly matched suffix %q", part, segs[i]+"Extra")
+			}
+		}
+	}
+
+	// End-to-end real Go 1.25 runtime.CallersFrames verification across direct calls,
+	// top-level closures, inlined-into-closure helpers (which emit standalone .<digits>
+	// without .func!), range-over-func bodies, and pointer-receiver methods named func1.
+	wantHelper := "github.com/greatliontech/assay/internal/ir.inlinedClosureProbeHelper"
+	directClosureFrame := inlinedClosureProbeHelper()
+	var inlinedIntoOuterClosureFrame string
+	func() {
+		inlinedIntoOuterClosureFrame = inlinedClosureProbeHelper()
+	}()
+	if StripClosureSuffix(directClosureFrame) != wantHelper {
+		t.Fatalf("direct helper closure frame %q stripped to %q, want %q",
+			directClosureFrame, StripClosureSuffix(directClosureFrame), wantHelper)
+	}
+	if StripClosureSuffix(inlinedIntoOuterClosureFrame) != wantHelper {
+		t.Fatalf("inlined-into-closure helper frame %q stripped to %q, want %q",
+			inlinedIntoOuterClosureFrame, StripClosureSuffix(inlinedIntoOuterClosureFrame), wantHelper)
+	}
+	if EnclosingFuncHash(directClosureFrame) != EnclosingFuncHash(inlinedIntoOuterClosureFrame) {
+		t.Fatalf("EnclosingFuncHash differed between direct (%q) and inlined-into-closure (%q)",
+			directClosureFrame, inlinedIntoOuterClosureFrame)
+	}
+
+	var ps probeReceiverSuite
+	wantRecvFunc1 := "github.com/greatliontech/assay/internal/ir.(*probeReceiverSuite).func1"
+	if got := StripClosureSuffix(ps.func1(false)); got != wantRecvFunc1 {
+		t.Fatalf("pointer-receiver method func1 frame %q stripped to %q, want %q", ps.func1(false), got, wantRecvFunc1)
+	}
+	if got := StripClosureSuffix(ps.func1(true)); got != wantRecvFunc1 {
+		t.Fatalf("closure inside pointer-receiver method func1 frame %q stripped to %q, want %q", ps.func1(true), got, wantRecvFunc1)
+	}
+
+	var rangeBodyFrame string
+	iterOnce := func(yield func(int) bool) { _ = yield(1) }
+	for range iterOnce {
+		rangeBodyFrame = captureImmediateCallerFunction()
+	}
+	wantSelf := "github.com/greatliontech/assay/internal/ir.TestStripClosureSuffixAndRunFlagModels"
+	if got := StripClosureSuffix(rangeBodyFrame); got != wantSelf {
+		t.Fatalf("range-over-func frame %q stripped to %q, want %q", rangeBodyFrame, got, wantSelf)
+	}
+}
+
+func captureImmediateCallerFunction() string {
+	var pcs [4]uintptr
+	n := runtime.Callers(2, pcs[:])
+	frames := runtime.CallersFrames(pcs[:n])
+	f, _ := frames.Next()
+	return f.Function
+}
+
+func inlinedClosureProbeHelper() string {
+	return func() string {
+		return captureImmediateCallerFunction()
+	}()
+}
+
+type probeReceiverSuite struct{}
+
+func (s *probeReceiverSuite) func1(inClosure bool) string {
+	if !inClosure {
+		return captureImmediateCallerFunction()
+	}
+	return func() string {
+		return captureImmediateCallerFunction()
+	}()
 }

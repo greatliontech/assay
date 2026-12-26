@@ -320,11 +320,10 @@ func BuildSpanTree(events []Event) (nodes []SpanNode, balanced bool) {
 	return nodes, true
 }
 
-// TargetID binds a replay token to its (testName, propFunc, callerFunc) identity.
+// TargetID binds a replay token to its enclosing caller function hash and test name.
 type TargetID struct {
-	TestNameHash   uint64
-	PropFuncHash   uint64
-	CallerFuncHash uint64
+	EnclosingFuncHash uint64
+	TestName          string
 }
 
 // HashIdentity returns the little-endian uint64 of the first 8 bytes of SHA-256(s).
@@ -333,13 +332,154 @@ func HashIdentity(s string) uint64 {
 	return binary.LittleEndian.Uint64(sum[:8])
 }
 
-// MakeTargetID constructs a TargetID from identity strings.
-func MakeTargetID(testName, propFunc, callerFunc string) TargetID {
-	return TargetID{
-		TestNameHash:   HashIdentity(testName),
-		PropFuncHash:   HashIdentity(propFunc),
-		CallerFuncHash: HashIdentity(callerFunc),
+// StripClosureSuffix strips trailing Go compiler closure and wrapper suffixes
+// (.func<digits>, .<digits>, -range<digits>, .deferwrap<digits>, .gowrap<digits>)
+// from a runtime Frame.Function name in O(N) time while preserving at least the
+// <pkg>.<symbol> prefix.
+func StripClosureSuffix(funcName string) string {
+	cur := funcName
+	minLen := 0
+	for {
+		next, ok := peelOneClosureSegment(cur)
+		if !ok {
+			return cur
+		}
+		if minLen == 0 {
+			minLen = minPkgSymbolPrefixLen(funcName)
+		}
+		if len(next) < minLen {
+			return cur
+		}
+		cur = next
 	}
+}
+
+func peelOneClosureSegment(s string) (string, bool) {
+	dStart := len(s)
+	for dStart > 0 && s[dStart-1] >= '0' && s[dStart-1] <= '9' {
+		dStart--
+	}
+	if dStart == len(s) {
+		return "", false
+	}
+	head := s[:dStart]
+	for _, kw := range [...]string{".func", "-range", ".deferwrap", ".gowrap", "."} {
+		if strings.HasSuffix(head, kw) {
+			return head[:len(head)-len(kw)], true
+		}
+	}
+	return "", false
+}
+
+// minPkgSymbolPrefixLen returns the minimum prefix length required to retain a
+// non-empty <pkg>.<symbol> (or <pkg>.(<Recv>).<Method> for parenthesized
+// receiver methods) after the last '/', or len(s) + 1 (>= 1) if s lacks one.
+// In Go runtime symbol names, '[' and '(' only appear inside <symbol> receiver
+// or generic type-parameter syntax after <pkg>., so stopping the package scan
+// at '[' or '(' prevents generic type arguments, quoted struct tags, and
+// runtime "[...]/[...]" elisions from resetting firstDot.
+func minPkgSymbolPrefixLen(s string) int {
+	segStart := 0
+	firstDot := -1
+	stopIdx := len(s)
+loop:
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '[', '(':
+			stopIdx = i
+			break loop
+		case '/':
+			segStart = i + 1
+			firstDot = -1
+		case '.':
+			if firstDot < 0 && i > segStart {
+				firstDot = i
+			}
+		}
+	}
+	if firstDot < 0 {
+		return len(s) + 1
+	}
+	if stopIdx == firstDot+1 && s[stopIdx] == '(' {
+		closeIdx := matchClosingParen(s, stopIdx)
+		if closeIdx < 0 || closeIdx+1 >= len(s) || s[closeIdx+1] != '.' {
+			return len(s) + 1
+		}
+		return closeIdx + 3
+	}
+	return firstDot + 2
+}
+
+func matchClosingParen(s string, openIdx int) int {
+	parens := 0
+	inQuote := false
+	for j := openIdx; j < len(s); j++ {
+		c := s[j]
+		if inQuote {
+			if c == '\\' {
+				j++
+				continue
+			}
+			if c == '"' {
+				inQuote = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inQuote = true
+		case '(':
+			parens++
+		case ')':
+			parens--
+			if parens == 0 {
+				return j
+			}
+		}
+	}
+	return -1
+}
+
+// EnclosingFuncHash returns the target hash for callerFunc after stripping
+// trailing Go compiler closure and wrapper suffixes.
+func EnclosingFuncHash(callerFunc string) uint64 {
+	return HashIdentity(StripClosureSuffix(callerFunc))
+}
+
+// MakeTargetID constructs a TargetID from testName (replacing any invalid UTF-8
+// bytes from custom TB implementations with U+FFFD) and callerFunc.
+func MakeTargetID(testName, callerFunc string) TargetID {
+	return TargetID{
+		EnclosingFuncHash: EnclosingFuncHash(callerFunc),
+		TestName:          strings.ToValidUTF8(testName, "\uFFFD"),
+	}
+}
+
+// FormatGoTestRunFlag formats a shell-quoted, per-'/'-segment regex-escaped and
+// anchored `go test -run` flag matching testName, or "" when testName == "".
+func FormatGoTestRunFlag(testName string) string {
+	if testName == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(testName) + 16)
+	b.WriteString("-run '^")
+	for i := 0; i < len(testName); i++ {
+		c := testName[i]
+		switch c {
+		case '/':
+			b.WriteString("$/^")
+		case '\'':
+			b.WriteString(`'\''`)
+		case '\\', '.', '+', '*', '?', '(', ')', '|', '[', ']', '{', '}', '^', '$':
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	b.WriteString("$'")
+	return b.String()
 }
 
 // DefaultSeed derives the deterministic seed for (testName, propFunc, callerFunc)

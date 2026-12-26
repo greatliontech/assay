@@ -289,9 +289,14 @@ func TestAlphabetMixedRadixBijectionLaws(t *testing.T) {
 
 func TestWireRoundTripAndSpanPartitionLaws(t *testing.T) {
 	rng := rand.New(rand.NewPCG(0xdeadbeef, 0xcafebabe))
-	target := MakeTargetID("TestLaws", "pkg.Prop", "pkg.TestLaws")
+	targets := []TargetID{
+		MakeTargetID("", "pkg.TestEmpty"),
+		MakeTargetID("TestLaws/sub_λ", "pkg.TestLaws.func1"),
+		MakeTargetID(string(slices.Repeat([]byte("LongSubtestName_"), 10)), "pkg.TestLong-range1"),
+	}
 
 	for trial := range 200 {
+		target := targets[trial%len(targets)]
 		isPrefix := trial%3 == 0
 		events := genValidEventStream(rng, isPrefix, 24)
 
@@ -431,10 +436,12 @@ func genValidEventStream(rng *rand.Rand, allowOpen bool, maxOps int) []Event {
 }
 
 func FuzzDecodeToken(f *testing.F) {
-	tID := MakeTargetID("TestFuzz", "pkg.F", "pkg.TestFuzz")
+	tID := MakeTargetID("TestFuzz/sub", "pkg.TestFuzz.func1")
+	emptyNameID := MakeTargetID("", "pkg.TestEmpty")
 	seeds := []string{
 		"",
 		"assay1:",
+		EncodeToken(Token{Target: emptyNameID}),
 		EncodeToken(Token{Target: tID}),
 		EncodeToken(Token{
 			Target:   tID,

@@ -2,6 +2,7 @@ package ir
 
 import (
 	"math"
+	"runtime"
 	"testing"
 )
 
@@ -16,9 +17,7 @@ func BenchmarkFloat64RankRoundTrip(b *testing.B) {
 		f, _ := RankToFloat64(r, flags)
 		sink ^= math.Float64bits(f)
 	}
-	if sink == 1 {
-		b.Fatal("unreachable")
-	}
+	runtime.KeepAlive(sink)
 }
 
 func BenchmarkWireEncodeDecodeSmall(b *testing.B) {
@@ -34,7 +33,7 @@ func BenchmarkWireEncodeDecodeLarge(b *testing.B) {
 }
 
 func benchmarkWire(b *testing.B, count int) {
-	target := MakeTargetID("BenchmarkWire", "pkg.Prop", "pkg.BenchmarkWire")
+	target := MakeTargetID("BenchmarkWire", "pkg.BenchmarkWire")
 	events := make([]Event, 0, count*4)
 	for i := range count {
 		events = append(events,
@@ -85,7 +84,5 @@ func BenchmarkRuneAlphabetRankRoundTrip(b *testing.B) {
 		got := alpha.At(idx)
 		sink ^= uint64(got)
 	}
-	if sink == 1 {
-		b.Fatal("unreachable")
-	}
+	runtime.KeepAlive(sink)
 }

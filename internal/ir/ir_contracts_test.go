@@ -2,6 +2,7 @@ package ir
 
 import (
 	"math"
+	"strings"
 	"testing"
 	"unicode"
 )
@@ -177,6 +178,9 @@ func TestPanicPreconditionsAndDefensiveCloning(t *testing.T) {
 	})
 	mustPanic("EncodeToken_invalid_tag_utf8", func() {
 		_ = EncodeToken(Token{Events: []Event{{Kind: EvPushSpan, SpanKind: SpanDraw, Tag: "\xff"}}})
+	})
+	mustPanic("EncodeToken_invalid_test_name_utf8", func() {
+		_ = EncodeToken(Token{Target: TargetID{TestName: "\xff"}})
 	})
 	mustPanic("EncodeToken_invalid_runes_utf8", func() {
 		_ = EncodeToken(Token{Events: []Event{{Kind: EvRunes, StrVal: "\xff"}}})
@@ -532,9 +536,23 @@ func TestSpanTreeLinearScaling(t *testing.T) {
 	if !ok || len(nodes) != n+1000+1 {
 		t.Fatalf("BuildSpanTree scaling: ok=%v len=%d", ok, len(nodes))
 	}
-	tok := Token{Target: MakeTargetID("Scale", "P", "Scale"), Events: events}
+	tok := Token{Target: MakeTargetID("Scale", "pkg.Scale"), Events: events}
 	dec, err := DecodeToken(EncodeToken(tok))
 	if err != nil || len(dec.Events) != len(events) {
 		t.Fatalf("scaling wire round-trip failed: err=%v len=%d", err, len(dec.Events))
+	}
+
+	// Deep closure/wrapper suffix chains (K = 10,000 segments) must strip in O(N) time.
+	deepChain := "example.com/pkg.Sym" + strings.Repeat(".func1", 5000) + strings.Repeat(".0", 5000)
+	if got := StripClosureSuffix(deepChain); got != "example.com/pkg.Sym" {
+		t.Fatalf("StripClosureSuffix(deepChain) = %q, want %q", got, "example.com/pkg.Sym")
+	}
+	deepDotDigits := "example.com/pkg.Sym" + strings.Repeat(".0", 10000)
+	if got := StripClosureSuffix(deepDotDigits); got != "example.com/pkg.Sym" {
+		t.Fatalf("StripClosureSuffix(deepDotDigits) = %q, want %q", got, "example.com/pkg.Sym")
+	}
+	// White-box totality check on minPkgSymbolPrefixLen when '(' closes at end of string.
+	if got := minPkgSymbolPrefixLen("p.(*Suite)"); got != len("p.(*Suite)")+1 {
+		t.Fatalf("minPkgSymbolPrefixLen(\"p.(*Suite)\") = %d, want %d", got, len("p.(*Suite)")+1)
 	}
 }

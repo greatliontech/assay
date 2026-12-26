@@ -13,14 +13,20 @@ import (
 
 // Pillar 3: Closed 1-to-1 per-emitter fault matrix for DecodeToken + wire codec.
 
-func rawWireToken(flags byte, target TargetID, payload []byte) string {
-	raw := make([]byte, HeaderSize+len(payload))
-	raw[0] = flags
-	binary.LittleEndian.PutUint64(raw[1:9], target.TestNameHash)
-	binary.LittleEndian.PutUint64(raw[9:17], target.PropFuncHash)
-	binary.LittleEndian.PutUint64(raw[17:25], target.CallerFuncHash)
-	copy(raw[HeaderSize:], payload)
+func rawWireHeaderAndPayload(flags byte, enclosingHash uint64, lenVarint []byte, testName []byte, payload []byte) string {
+	raw := make([]byte, 0, 9+len(lenVarint)+len(testName)+len(payload))
+	raw = append(raw, flags)
+	raw = binary.LittleEndian.AppendUint64(raw, enclosingHash)
+	raw = append(raw, lenVarint...)
+	raw = append(raw, testName...)
+	raw = append(raw, payload...)
 	return TokenPrefix + base64.RawURLEncoding.EncodeToString(raw)
+}
+
+func rawWireToken(flags byte, target TargetID, payload []byte) string {
+	var lenBuf [binary.MaxVarintLen64]byte
+	n := binary.PutUvarint(lenBuf[:], uint64(len(target.TestName)))
+	return rawWireHeaderAndPayload(flags, target.EnclosingFuncHash, lenBuf[:n], []byte(target.TestName), payload)
 }
 
 func deflateBytes(src []byte) []byte {
@@ -35,7 +41,7 @@ func deflateBytes(src []byte) []byte {
 }
 
 func TestDecodeTokenFaultMatrix(t *testing.T) {
-	target := MakeTargetID("TestFaults", "pkg.Prop", "pkg.TestFaults")
+	target := MakeTargetID("TestFaults/sub", "pkg.TestFaults.func1")
 	validTok := Token{
 		Target: target,
 		Events: []Event{
@@ -47,6 +53,18 @@ func TestDecodeTokenFaultMatrix(t *testing.T) {
 	validEncoded := EncodeToken(validTok)
 	if _, err := DecodeToken(validEncoded); err != nil {
 		t.Fatalf("validControl failed: %v", err)
+	}
+
+	// Paired positive header boundary controls:
+	// 1. Minimal 10-byte token (empty TestName == "", 0 events) MUST succeed.
+	emptyNameTok := Token{Target: MakeTargetID("", "pkg.TestMin")}
+	if dec, err := DecodeToken(EncodeToken(emptyNameTok)); err != nil || dec.Target != emptyNameTok.Target || len(dec.Events) != 0 {
+		t.Fatalf("minimal 10-byte empty-TestName control failed: err=%v dec=%+v", err, dec)
+	}
+	// 2. Multi-byte canonical uvarint TestName length (128 bytes -> [0x80, 0x01]) MUST succeed.
+	longNameTok := Token{Target: MakeTargetID(strings.Repeat("x", 128), "pkg.TestLong")}
+	if dec, err := DecodeToken(EncodeToken(longNameTok)); err != nil || dec.Target != longNameTok.Target {
+		t.Fatalf("128-byte TestName multi-byte uvarint control failed: err=%v dec=%+v", err, dec)
 	}
 
 	// Build a valid deflated stream for trailing-byte and bomb controls.
@@ -88,10 +106,10 @@ func TestDecodeTokenFaultMatrix(t *testing.T) {
 			wantOffset: -1,
 		},
 		{
-			// 25-byte raw header encodes to 34 base64url chars (34*6=204 bits, 4 trailing pad bits).
+			// 10-byte minimal raw header encodes to 14 base64url chars (14*6=84 bits, 4 trailing pad bits).
 			// Setting low pad bits non-zero ('B' = 1 instead of 'A' = 0) MUST be refused by Strict().
 			name:       "bad_base64_noncanonical_pad_bits",
-			token:      TokenPrefix + strings.Repeat("A", 33) + "B",
+			token:      TokenPrefix + strings.Repeat("A", 13) + "B",
 			wantKind:   ErrBadBase64,
 			wantOffset: -1,
 		},
@@ -108,14 +126,114 @@ func TestDecodeTokenFaultMatrix(t *testing.T) {
 			wantOffset: -1,
 		},
 		{
-			name:       "truncated_header",
-			token:      TokenPrefix + base64.RawURLEncoding.EncodeToString(make([]byte, HeaderSize-1)),
+			name:       "truncated_header_below_10_bytes",
+			token:      TokenPrefix + base64.RawURLEncoding.EncodeToString(make([]byte, MinHeaderSize-1)),
 			wantKind:   ErrTruncatedHeader,
 			wantOffset: -1,
 		},
 		{
+			// 9-byte header with reserved flag bit set must still report ErrTruncatedHeader before flag check.
+			name: "truncated_header_9_bytes_precedes_reserved_flags",
+			token: func() string {
+				b := make([]byte, MinHeaderSize-1)
+				b[0] = 0x04
+				return TokenPrefix + base64.RawURLEncoding.EncodeToString(b)
+			}(),
+			wantKind:   ErrTruncatedHeader,
+			wantOffset: -1,
+		},
+		{
+			name:       "truncated_header_unterminated_name_varint",
+			token:      rawWireHeaderAndPayload(0, target.EnclosingFuncHash, []byte{0x80}, nil, nil),
+			wantKind:   ErrTruncatedHeader,
+			wantOffset: -1,
+		},
+		{
+			name:       "header_overlong_zero_name_varint",
+			token:      rawWireHeaderAndPayload(0, target.EnclosingFuncHash, []byte{0x80, 0x00}, nil, nil),
+			wantKind:   ErrInvalidVarint,
+			wantOffset: -1,
+		},
+		{
+			name:       "header_overlong_nonzero_name_varint",
+			token:      rawWireHeaderAndPayload(0, target.EnclosingFuncHash, []byte{0x81, 0x00}, []byte{'a'}, nil),
+			wantKind:   ErrInvalidVarint,
+			wantOffset: -1,
+		},
+		{
+			name:       "header_overlong_3byte_name_varint",
+			token:      rawWireHeaderAndPayload(0, target.EnclosingFuncHash, []byte{0x81, 0x80, 0x00}, []byte{'a'}, nil),
+			wantKind:   ErrInvalidVarint,
+			wantOffset: -1,
+		},
+		{
+			name:       "header_overflow_10byte_b2_name_varint",
+			token:      rawWireHeaderAndPayload(0, target.EnclosingFuncHash, []byte{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02}, nil, nil),
+			wantKind:   ErrInvalidVarint,
+			wantOffset: -1,
+		},
+		{
+			name:       "header_overflow_11byte_name_varint",
+			token:      rawWireHeaderAndPayload(0, target.EnclosingFuncHash, []byte{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01}, nil, nil),
+			wantKind:   ErrInvalidVarint,
+			wantOffset: -1,
+		},
+		{
+			name:       "truncated_header_name_bytes_short_by_1",
+			token:      rawWireHeaderAndPayload(0, target.EnclosingFuncHash, []byte{0x05}, []byte("abcd"), nil),
+			wantKind:   ErrTruncatedHeader,
+			wantOffset: -1,
+		},
+		{
+			// 32-bit GOARCH=386 truncation guard: nameLen = (1<<32) + 1 must NOT wrap int(nameLen) to 1.
+			name: "truncated_header_name_32bit_overflow_len",
+			token: func() string {
+				var lb [binary.MaxVarintLen64]byte
+				n := binary.PutUvarint(lb[:], (uint64(1)<<32)+1)
+				return rawWireHeaderAndPayload(0, target.EnclosingFuncHash, lb[:n], []byte("a"), nil)
+			}(),
+			wantKind:   ErrTruncatedHeader,
+			wantOffset: -1,
+		},
+		{
+			name:       "header_invalid_utf8_test_name",
+			token:      rawWireHeaderAndPayload(0, target.EnclosingFuncHash, []byte{0x02}, []byte{0xff, 0xfe}, nil),
+			wantKind:   ErrInvalidUTF8,
+			wantOffset: -1,
+		},
+		{
 			name:       "reserved_flags_bit2",
-			token:      rawWireToken(0x04, target, nil),
+			token:      rawWireToken(1<<2, target, nil),
+			wantKind:   ErrReservedFlags,
+			wantOffset: -1,
+		},
+		{
+			name:       "reserved_flags_bit3",
+			token:      rawWireToken(1<<3, target, nil),
+			wantKind:   ErrReservedFlags,
+			wantOffset: -1,
+		},
+		{
+			name:       "reserved_flags_bit4",
+			token:      rawWireToken(1<<4, target, nil),
+			wantKind:   ErrReservedFlags,
+			wantOffset: -1,
+		},
+		{
+			name:       "reserved_flags_bit5",
+			token:      rawWireToken(1<<5, target, nil),
+			wantKind:   ErrReservedFlags,
+			wantOffset: -1,
+		},
+		{
+			name:       "reserved_flags_bit6",
+			token:      rawWireToken(1<<6, target, nil),
+			wantKind:   ErrReservedFlags,
+			wantOffset: -1,
+		},
+		{
+			name:       "reserved_flags_bit7",
+			token:      rawWireToken(1<<7, target, nil),
 			wantKind:   ErrReservedFlags,
 			wantOffset: -1,
 		},
@@ -166,6 +284,14 @@ func TestDecodeTokenFaultMatrix(t *testing.T) {
 			wantSpan:   SpanKind(8),
 		},
 		{
+			name:       "invalid_untagged_span_kind_15",
+			token:      rawWireToken(0, target, []byte{0x0f}),
+			wantKind:   ErrInvalidSpanKind,
+			wantOffset: 0,
+			wantOpcode: 0x0f,
+			wantSpan:   SpanKind(15),
+		},
+		{
 			name:       "invalid_tagged_span_kind_0",
 			token:      rawWireToken(0, target, []byte{0x10, 0x01, 'a'}),
 			wantKind:   ErrInvalidSpanKind,
@@ -174,12 +300,28 @@ func TestDecodeTokenFaultMatrix(t *testing.T) {
 			wantSpan:   SpanRoot,
 		},
 		{
+			name:       "invalid_tagged_span_kind_8",
+			token:      rawWireToken(0, target, []byte{0x18, 0x01, 'a'}),
+			wantKind:   ErrInvalidSpanKind,
+			wantOffset: 0,
+			wantOpcode: 0x18,
+			wantSpan:   SpanKind(8),
+		},
+		{
 			name:       "invalid_tagged_span_kind_9",
 			token:      rawWireToken(0, target, []byte{0x19, 0x01, 'a'}),
 			wantKind:   ErrInvalidSpanKind,
 			wantOffset: 0,
 			wantOpcode: 0x19,
 			wantSpan:   SpanKind(9),
+		},
+		{
+			name:       "invalid_tagged_span_kind_15",
+			token:      rawWireToken(0, target, []byte{0x1f, 0x01, 'a'}),
+			wantKind:   ErrInvalidSpanKind,
+			wantOffset: 0,
+			wantOpcode: 0x1f,
+			wantSpan:   SpanKind(15),
 		},
 		{
 			name:       "empty_tagged_span",
@@ -196,14 +338,32 @@ func TestDecodeTokenFaultMatrix(t *testing.T) {
 			wantOffset: 1,
 		},
 		{
+			name:       "overlong_3byte_uvarint_uint_offset2",
+			token:      rawWireToken(0, target, []byte{opBoolTrue, opUint, 0x81, 0x80, 0x00}),
+			wantKind:   ErrInvalidVarint,
+			wantOffset: 2,
+		},
+		{
 			name:       "overlong_varint_int",
 			token:      rawWireToken(0, target, []byte{opInt, 0x80, 0x00}),
 			wantKind:   ErrInvalidVarint,
 			wantOffset: 1,
 		},
 		{
-			name:       "overflow_11byte_uvarint",
+			name:       "overlong_3byte_varint_int_offset2",
+			token:      rawWireToken(0, target, []byte{opBoolTrue, opInt, 0x82, 0x80, 0x00}),
+			wantKind:   ErrInvalidVarint,
+			wantOffset: 2,
+		},
+		{
+			name:       "overflow_10byte_b2_uvarint",
 			token:      rawWireToken(0, target, []byte{opChoice, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02}),
+			wantKind:   ErrInvalidVarint,
+			wantOffset: 1,
+		},
+		{
+			name:       "overflow_11byte_uvarint",
+			token:      rawWireToken(0, target, []byte{opChoice, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01}),
 			wantKind:   ErrInvalidVarint,
 			wantOffset: 1,
 		},
@@ -296,6 +456,13 @@ func TestDecodeTokenFaultMatrix(t *testing.T) {
 			wantOpcode: opPopSpan,
 		},
 		{
+			name:       "complete_token_unclosed_1_span",
+			token:      rawWireToken(0, target, []byte{0x01}),
+			wantKind:   ErrUnclosedSpans,
+			wantOffset: 1,
+			wantDepth:  1,
+		},
+		{
 			name:       "complete_token_unclosed_spans",
 			token:      rawWireToken(0, target, []byte{0x01, 0x02}),
 			wantKind:   ErrUnclosedSpans,
@@ -304,29 +471,52 @@ func TestDecodeTokenFaultMatrix(t *testing.T) {
 		},
 	}
 
+	emptyHdrRaw, err := base64.RawURLEncoding.Strict().DecodeString(rawWireToken(0, target, nil)[len(TokenPrefix):])
+	if err != nil {
+		t.Fatalf("emptyHdrRaw decode failed: %v", err)
+	}
+	hdrLen := len(emptyHdrRaw)
+
+	checkDecodeErr := func(t *testing.T, tokStr string, wantKind DecodeErrorKind, wantOffset int, wantOpcode byte, wantSpan SpanKind, wantDepth int) {
+		t.Helper()
+		_, derr := DecodeToken(tokStr)
+		if derr == nil {
+			t.Fatalf("expected error %v, got nil", wantKind)
+		}
+		if !errors.Is(derr, wantKind) {
+			t.Fatalf("errors.Is(%v, %v) = false", derr, wantKind)
+		}
+		otherKind := ErrBadPrefix
+		if wantKind == ErrBadPrefix {
+			otherKind = ErrUnknownOpcode
+		}
+		if errors.Is(derr, otherKind) {
+			t.Fatalf("errors.Is(%v, %v) = true, want false", derr, otherKind)
+		}
+		var de *DecodeError
+		if !errors.As(derr, &de) {
+			t.Fatalf("error %T is not *DecodeError", derr)
+		}
+		if de.Kind != wantKind || de.Offset != wantOffset || de.Opcode != wantOpcode || de.Span != wantSpan || de.Depth != wantDepth {
+			t.Fatalf("DecodeError = %+v, want Kind=%v Offset=%d Opcode=0x%02x Span=%v Depth=%d",
+				de, wantKind, wantOffset, wantOpcode, wantSpan, wantDepth)
+		}
+	}
+
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := DecodeToken(tc.token)
-			if err == nil {
-				t.Fatalf("expected error %v, got nil", tc.wantKind)
-			}
-			if !errors.Is(err, tc.wantKind) {
-				t.Fatalf("errors.Is(%v, %v) = false", err, tc.wantKind)
-			}
-			otherKind := ErrBadPrefix
-			if tc.wantKind == ErrBadPrefix {
-				otherKind = ErrUnknownOpcode
-			}
-			if errors.Is(err, otherKind) {
-				t.Fatalf("errors.Is(%v, %v) = true, want false", err, otherKind)
-			}
-			var de *DecodeError
-			if !errors.As(err, &de) {
-				t.Fatalf("error %T is not *DecodeError", err)
-			}
-			if de.Kind != tc.wantKind || de.Offset != tc.wantOffset || de.Opcode != tc.wantOpcode || de.Span != tc.wantSpan || de.Depth != tc.wantDepth {
-				t.Fatalf("DecodeError = %+v, want Kind=%v Offset=%d Opcode=0x%02x Span=%v Depth=%d",
-					de, tc.wantKind, tc.wantOffset, tc.wantOpcode, tc.wantSpan, tc.wantDepth)
+			checkDecodeErr(t, tc.token, tc.wantKind, tc.wantOffset, tc.wantOpcode, tc.wantSpan, tc.wantDepth)
+
+			// For every opcode-stream fault (wantOffset >= 0), prepend a 1-byte valid opcode
+			// (opBoolTrue) so non-zero Offset propagation is verified across every emitter.
+			if tc.wantOffset >= 0 {
+				origRaw, rerr := base64.RawURLEncoding.Strict().DecodeString(tc.token[len(TokenPrefix):])
+				if rerr != nil {
+					t.Fatalf("origRaw base64 decode failed: %v", rerr)
+				}
+				shiftedPayload := append([]byte{opBoolTrue}, origRaw[hdrLen:]...)
+				shiftedTok := rawWireToken(0, target, shiftedPayload)
+				checkDecodeErr(t, shiftedTok, tc.wantKind, tc.wantOffset+1, tc.wantOpcode, tc.wantSpan, tc.wantDepth)
 			}
 		})
 	}
@@ -335,7 +525,7 @@ func TestDecodeTokenFaultMatrix(t *testing.T) {
 func TestEncodeTokenFlateGateOver1MiB(t *testing.T) {
 	// Per REQ-run-replay-wire: raw flate is enabled strictly when uncompressed
 	// opcode stream <= 1 MiB AND compressed < uncompressed.
-	target := MakeTargetID("TestBig", "pkg.P", "pkg.TestBig")
+	target := MakeTargetID("TestBig", "pkg.TestBig")
 
 	// Exact 1 MiB compressible stream MUST set bit 1 and round-trip cleanly.
 	exactEvents := slices.Repeat([]Event{BoolEvent(true)}, MaxDecompressedBytes)
@@ -417,6 +607,14 @@ func TestDecodeErrorFormatting(t *testing.T) {
 		{
 			err:  &DecodeError{Kind: ErrBadPrefix, Offset: -1},
 			want: "assay replay: missing assay1: prefix",
+		},
+		{
+			err:  &DecodeError{Kind: ErrUnknownOpcode, Offset: 0, Opcode: 0x0f},
+			want: "assay replay: unknown choice opcode at offset 0 (opcode 0x0f)",
+		},
+		{
+			err:  &DecodeError{Kind: ErrUnknownOpcode, Offset: 0, Opcode: 0x10},
+			want: "assay replay: unknown choice opcode at offset 0 (opcode 0x10)",
 		},
 		{
 			err:  &DecodeError{Kind: ErrUnknownOpcode, Offset: 3, Opcode: 0x09},

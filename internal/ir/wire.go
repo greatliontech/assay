@@ -17,7 +17,7 @@ import (
 // Replay wire protocol constants ("assay1:...").
 const (
 	TokenPrefix          = "assay1:"
-	HeaderSize           = 25
+	MinHeaderSize        = 10       // 1B flags + 8B EnclosingFuncHash + >=1B TestName length uvarint
 	MaxDecompressedBytes = 1 << 20 // 1 MiB compression gate and bomb cap
 
 	flagPrefix   byte = 1 << 0
@@ -186,12 +186,23 @@ func encodeEvents(events []Event) []byte {
 	return out
 }
 
-func readCanonicalUvarint(raw []byte, pos int) (uint64, int, error) {
+func decodeCanonicalUvarint(raw []byte, pos int) (val uint64, next int, truncated bool, ok bool) {
 	v, n := binary.Uvarint(raw[pos:])
-	if n <= 0 || (n > 1 && raw[pos+n-1] == 0x00) {
+	if n == 0 {
+		return 0, pos, true, false
+	}
+	if n < 0 || (n > 1 && raw[pos+n-1] == 0x00) {
+		return 0, pos, false, false
+	}
+	return v, pos + n, false, true
+}
+
+func readCanonicalUvarint(raw []byte, pos int) (uint64, int, error) {
+	v, next, _, ok := decodeCanonicalUvarint(raw, pos)
+	if !ok {
 		return 0, pos, &DecodeError{Kind: ErrInvalidVarint, Offset: pos}
 	}
-	return v, pos + n, nil
+	return v, next, nil
 }
 
 func readCanonicalVarint(raw []byte, pos int) (int64, int, error) {
@@ -338,6 +349,9 @@ func decodeEvents(raw []byte, isPrefix bool) ([]Event, error) {
 // Raw compress/flate is enabled strictly when the uncompressed opcode stream
 // is at most 1 MiB and compression strictly reduces payload byte length.
 func EncodeToken(tok Token) string {
+	if !utf8.ValidString(tok.Target.TestName) {
+		panic("assay/ir: cannot encode invalid UTF-8 test name")
+	}
 	payload := encodeEvents(tok.Events)
 	var flags byte
 	if tok.IsPrefix {
@@ -355,12 +369,15 @@ func EncodeToken(tok Token) string {
 		}
 	}
 
-	raw := make([]byte, HeaderSize+len(wirePayload))
+	var lenBuf [binary.MaxVarintLen64]byte
+	lenN := binary.PutUvarint(lenBuf[:], uint64(len(tok.Target.TestName)))
+	hdrLen := 9 + lenN + len(tok.Target.TestName)
+	raw := make([]byte, hdrLen+len(wirePayload))
 	raw[0] = flags
-	binary.LittleEndian.PutUint64(raw[1:9], tok.Target.TestNameHash)
-	binary.LittleEndian.PutUint64(raw[9:17], tok.Target.PropFuncHash)
-	binary.LittleEndian.PutUint64(raw[17:25], tok.Target.CallerFuncHash)
-	copy(raw[HeaderSize:], wirePayload)
+	binary.LittleEndian.PutUint64(raw[1:9], tok.Target.EnclosingFuncHash)
+	copy(raw[9:9+lenN], lenBuf[:lenN])
+	copy(raw[9+lenN:hdrLen], tok.Target.TestName)
+	copy(raw[hdrLen:], wirePayload)
 
 	var out strings.Builder
 	out.Grow(len(TokenPrefix) + base64.RawURLEncoding.EncodedLen(len(raw)))
@@ -383,22 +400,37 @@ func DecodeToken(s string) (Token, error) {
 	if err != nil {
 		return Token{}, &DecodeError{Kind: ErrBadBase64, Offset: -1}
 	}
-	if len(raw) < HeaderSize {
+	if len(raw) < MinHeaderSize {
 		return Token{}, &DecodeError{Kind: ErrTruncatedHeader, Offset: -1}
 	}
 	flags := raw[0]
 	if flags&flagReserved != 0 {
 		return Token{}, &DecodeError{Kind: ErrReservedFlags, Offset: -1}
 	}
+	enclosingHash := binary.LittleEndian.Uint64(raw[1:9])
+	nameLen, nameStart, truncatedVarint, ok := decodeCanonicalUvarint(raw, 9)
+	if !ok {
+		if truncatedVarint {
+			return Token{}, &DecodeError{Kind: ErrTruncatedHeader, Offset: -1}
+		}
+		return Token{}, &DecodeError{Kind: ErrInvalidVarint, Offset: -1}
+	}
+	if nameLen > uint64(len(raw)-nameStart) {
+		return Token{}, &DecodeError{Kind: ErrTruncatedHeader, Offset: -1}
+	}
+	nameEnd := nameStart + int(nameLen)
+	nameBytes := raw[nameStart:nameEnd]
+	if !utf8.Valid(nameBytes) {
+		return Token{}, &DecodeError{Kind: ErrInvalidUTF8, Offset: -1}
+	}
 	tok := Token{
 		Target: TargetID{
-			TestNameHash:   binary.LittleEndian.Uint64(raw[1:9]),
-			PropFuncHash:   binary.LittleEndian.Uint64(raw[9:17]),
-			CallerFuncHash: binary.LittleEndian.Uint64(raw[17:25]),
+			EnclosingFuncHash: enclosingHash,
+			TestName:          string(nameBytes),
 		},
 		IsPrefix: flags&flagPrefix != 0,
 	}
-	payload := raw[HeaderSize:]
+	payload := raw[nameEnd:]
 	if flags&flagDeflated != 0 {
 		br := bytes.NewReader(payload)
 		fr := flate.NewReader(br)
