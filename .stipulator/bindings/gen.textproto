@@ -1,0 +1,23 @@
+# proto-file: proto/stipulator/v1/records.proto
+# proto-message: stipulator.v1.BindingSet
+
+bindings {
+  requirement_id: "REQ-gen-option-resolution"
+  content_hash: "0737aa1b2284d82b484339cedacd953c848e4706a469e6491895abd40a6e6935"
+  source_hash: "5d7e3465e15bd77113fd33eab3a678f46baa98580b8217ab3f1a745dd37e3fe9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/choicetree.SampleLen"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "5274926c11f400877c553801b5470fa38ad89ec5d476ed217171d9f5d0c39853"
+}
+
+bindings {
+  requirement_id: "REQ-gen-option-resolution"
+  content_hash: "0737aa1b2284d82b484339cedacd953c848e4706a469e6491895abd40a6e6935"
+  source_hash: "5d7e3465e15bd77113fd33eab3a678f46baa98580b8217ab3f1a745dd37e3fe9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/choicetree.TestSamplingDistributionsCoverage"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "7fb363f949f2f60d612d75df3f51ad29ae3a77178884656ba00aef0e151bb2cf"
+  clause_label: "len-distributions"
+}
