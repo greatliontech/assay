@@ -9,7 +9,7 @@ import (
 	"unicode/utf8"
 )
 
-// Pillar 1: Universal algebraic laws & stdlib testing.F fuzz totality.
+// Universal algebraic laws and stdlib testing.F fuzz totality.
 
 func TestFloatRankBijectionLaws(t *testing.T) {
 	allFlags := []FloatFlags{

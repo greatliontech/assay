@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-// Pillar 3: Closed 1-to-1 per-emitter fault matrix for DecodeToken + wire codec.
+// Closed 1-to-1 per-emitter fault matrix for DecodeToken and wire codec.
 
 func rawWireHeaderAndPayload(flags byte, enclosingHash uint64, lenVarint []byte, testName []byte, payload []byte) string {
 	raw := make([]byte, 0, 9+len(lenVarint)+len(testName)+len(payload))

@@ -7,7 +7,7 @@ import (
 	"unicode"
 )
 
-// Pillar 4: Deterministic API contracts, extreme/32-bit bounds, defensive cloning,
+// Deterministic API contracts, extreme/32-bit bounds, defensive cloning,
 // panic preconditions, linear scaling, and internal helper totality.
 
 func TestCardinalityExactBoundsAndOverflow(t *testing.T) {
