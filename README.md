@@ -7,7 +7,7 @@ verification by default with explicit exploration sweeps, fail-loud finite
 exhaustion, algebraic and codec law kits, and a typed model-based state-machine
 driver.
 
-Status: design stage — see [docs/notes/design.md](docs/notes/design.md).
+See [docs/specs/README.md](docs/specs/README.md) for the canonical specifications.
 
 ## License
 
