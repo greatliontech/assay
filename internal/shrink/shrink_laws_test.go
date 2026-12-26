@@ -10,7 +10,7 @@ import (
 	"github.com/greatliontech/assay/internal/ir"
 )
 
-// Pillar 1: Universal structural, bijection, ordering, cache, and arithmetic laws.
+// Universal structural, bijection, ordering, cache, and arithmetic laws.
 
 func TestTapeSpliceCloneAndOrderingLaws(t *testing.T) {
 	fullB := ir.FullByteAlphabet()

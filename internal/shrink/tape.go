@@ -3,8 +3,7 @@
 // simulated annealing scheduler with structural span mutations.
 //
 // All production code in internal/shrink maintains zero init() functions and
-// zero non-blank package-level variable declarations so freshness analyzers
-// treat every dependent package as purely deterministic.
+// zero non-blank package-level variable declarations.
 package shrink
 
 import (

@@ -13,7 +13,7 @@ import (
 
 var _ choicetree.HintSource = (*ReplayCursor)(nil)
 
-// Pillar 3: Adaptive replay isolation/clamping fault matrix and negative controls.
+// Adaptive replay isolation/clamping fault matrix and negative controls.
 
 func TestAdaptiveReplaySpanBranchIsolationAndSiblings(t *testing.T) {
 	events := []ir.Event{
