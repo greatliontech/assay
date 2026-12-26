@@ -229,6 +229,14 @@ func sampleSmallOffset(rng *rand.Rand, maxDist uint64) uint64 {
 	return SampleUniformU64(rng, 0, mask)
 }
 
+// SampleU64 draws a uint64 in [lo, hi] using uniform or target-biased sampling.
+func SampleU64(rng *rand.Rand, lo, hi, target uint64, dist NumDist) uint64 {
+	if dist == DistUniform {
+		return SampleUniformU64(rng, lo, hi)
+	}
+	return SampleBiasedU64(rng, lo, hi, target)
+}
+
 // SampleLen draws a length in [minLen, maxLen] obeying dist while guaranteeing
 // strictly positive probability across the full [minLen, maxLen] range.
 // Invalid bounds (minLen < 0 || maxLen < minLen) return 0 without panicking.
@@ -309,4 +317,55 @@ func SampleRune(rng *rand.Rand, alpha ir.RuneAlphabet) rune {
 // SampleByte draws one legal byte from alpha.
 func SampleByte(rng *rand.Rand, alpha ir.ByteAlphabet) byte {
 	return alpha.At(rng.Uint64N(alpha.Len()))
+}
+
+// SampleWeightedChoice draws a positive-weight arm index from baseWeights
+// filtered by allow (nil permits all positive-weight arms), applying the
+// REQ-eng-spans linear termination bias toward firstPos at recursion depths
+// 4 <= recDepth <= 15 (and forcing firstPos at recDepth >= 16) whenever
+// firstPos itself is allowed and positive-weight. Returns (0, false) if zero
+// positive-weight arms satisfy allow.
+func SampleWeightedChoice(rng *rand.Rand, baseWeights []uint32, firstPos, recDepth int, allow func(int) bool) (uint64, bool) {
+	var firstWt, otherTotal uint64
+	for i, wt := range baseWeights {
+		if wt == 0 || (allow != nil && !allow(i)) {
+			continue
+		}
+		if i == firstPos {
+			firstWt = uint64(wt)
+		} else {
+			otherTotal += uint64(wt)
+		}
+	}
+	if firstWt > 0 && recDepth >= 16 {
+		return uint64(firstPos), true
+	}
+	effFirst := firstWt
+	otherScale := uint64(1)
+	if recDepth >= 4 && firstWt > 0 {
+		d := uint64(recDepth)
+		effFirst = 13*firstWt + (d-3)*otherTotal
+		otherScale = 16 - d
+	}
+	total := effFirst + otherScale*otherTotal
+	if total == 0 {
+		return 0, false
+	}
+	target := rng.Uint64N(total)
+	var acc, pickedArm uint64
+	for i, wt := range baseWeights {
+		if wt == 0 || (allow != nil && !allow(i)) {
+			continue
+		}
+		eff := otherScale * uint64(wt)
+		if i == firstPos {
+			eff = effFirst
+		}
+		acc += eff
+		if target < acc {
+			pickedArm = uint64(i)
+			break
+		}
+	}
+	return pickedArm, true
 }

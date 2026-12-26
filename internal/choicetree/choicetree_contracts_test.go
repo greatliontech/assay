@@ -10,7 +10,7 @@ import (
 	"github.com/greatliontech/assay/internal/ir"
 )
 
-// Pillar 4: Edge contracts, smallEdgeCap -> bigEdges promotion, boundary table
+// Edge contracts, smallEdgeCap -> bigEdges promotion, boundary table
 // exactness, defensive cloning, prefix split/extension cases, and linear scaling.
 
 func TestSmallEdgePromotionAndBranchUpdates(t *testing.T) {
@@ -846,4 +846,73 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 		t.Fatalf("diverged RewindReject at exhausted !isValue root falsely reported localExhausted=true")
 	}
 	weDiv.Abort()
+
+	// 4. SampleU64 and SampleWeightedChoice direct totality across nil allow, empty/zero weights,
+	//    zero-weight firstPos at recDepth=15, recDepth < 4, recDepth=5 otherScale*otherTotal, and recDepth >= 16/17.
+	for range 20 {
+		if u := SampleU64(rng, 10, 20, 10, DistUniform); u < 10 || u > 20 {
+			t.Fatalf("SampleU64 uniform = %d", u)
+		}
+		if b := SampleU64(rng, 10, 20, 12, DistBiased); b < 10 || b > 20 {
+			t.Fatalf("SampleU64 biased = %d", b)
+		}
+	}
+	if arm, ok := SampleWeightedChoice(rng, []uint32{0, 0}, 0, 0, nil); ok || arm != 0 {
+		t.Fatalf("SampleWeightedChoice all-zero = (%d,%v), want (0,false)", arm, ok)
+	}
+	for _, d := range []int{16, 17, 30} {
+		for range 10 {
+			if arm, ok := SampleWeightedChoice(rng, []uint32{0, 2, 50000}, 1, d, nil); !ok || arm != 1 {
+				t.Fatalf("SampleWeightedChoice recDepth=%d = (%d,%v), want forced firstPos=1", d, arm, ok)
+			}
+		}
+	}
+	for range 20 {
+		if arm, ok := SampleWeightedChoice(rng, []uint32{0, 5, 5}, 0, 15, nil); !ok || arm == 0 {
+			t.Fatalf("SampleWeightedChoice zero-weight firstPos=0 picked arm (%d,%v)", arm, ok)
+		}
+	}
+	if arm, ok := SampleWeightedChoice(rng, []uint32{0, 2, 500}, 1, 20, func(i int) bool { return i != 1 }); !ok || arm != 2 {
+		t.Fatalf("SampleWeightedChoice recDepth=20 with disallowed firstPos = (%d,%v), want (2,true)", arm, ok)
+	}
+	sparseW := []uint32{0, 2, 0, 5, 0}
+	for range 20 {
+		arm, ok := SampleWeightedChoice(rng, sparseW, 1, 0, func(i int) bool {
+			if sparseW[i] == 0 {
+				t.Fatalf("SampleWeightedChoice invoked allow on zero-weight arm %d", i)
+			}
+			return true
+		})
+		if !ok || (arm != 1 && arm != 3) {
+			t.Fatalf("SampleWeightedChoice sparse = (%d,%v)", arm, ok)
+		}
+	}
+	arm1AtD5 := 0
+	for range 400 {
+		if arm, ok := SampleWeightedChoice(rng, []uint32{100, 100}, 0, 5, nil); !ok {
+			t.Fatalf("SampleWeightedChoice d=5 failed")
+		} else if arm == 1 {
+			arm1AtD5++
+		}
+	}
+	// At recDepth=5: effFirst = 1300+200 = 1500, otherScale*otherTotal = 11*100 = 1100 -> P(arm1) = 1100/2600 = 42.3%.
+	if arm1AtD5 < 100 || arm1AtD5 > 240 {
+		t.Fatalf("SampleWeightedChoice d=5 otherScale*otherTotal broken: arm1=%d/400", arm1AtD5)
+	}
+	hitsD3, hitsD4 := 0, 0
+	for range 200 {
+		if arm, ok := SampleWeightedChoice(rng, []uint32{0, 1, 10000}, 1, 3, nil); !ok || (arm != 1 && arm != 2) {
+			t.Fatalf("SampleWeightedChoice d=3 = (%d,%v)", arm, ok)
+		} else if arm == 1 {
+			hitsD3++
+		}
+		if arm, ok := SampleWeightedChoice(rng, []uint32{0, 1, 10000}, 1, 4, nil); !ok || (arm != 1 && arm != 2) {
+			t.Fatalf("SampleWeightedChoice d=4 = (%d,%v)", arm, ok)
+		} else if arm == 1 {
+			hitsD4++
+		}
+	}
+	if hitsD3 > 3 || hitsD4 < 5 {
+		t.Fatalf("SampleWeightedChoice depth-4 onset violated: d3=%d/200 d4=%d/200", hitsD3, hitsD4)
+	}
 }

@@ -298,50 +298,15 @@ func (w *WalkCursor) ChooseChoice(baseWeights []uint32, swarmEnabled []bool, rec
 	swarmAllows := func(i int) bool {
 		return swarmEnabled[i] || (recDepth >= 1 && i == firstPos)
 	}
-	useDepthBias := !w.mustExh && recDepth >= 4
+	biasDepth := 0
+	if !w.mustExh {
+		biasDepth = recDepth
+	}
 
 	pickWeighted := func(applySwarm bool) (uint64, bool) {
-		var firstWt, otherTotal uint64
-		for i, wt := range baseWeights {
-			if wt == 0 || (applySwarm && !swarmAllows(i)) || w.isKeyExhausted(ChoiceKey(i), false) {
-				continue
-			}
-			if i == firstPos {
-				firstWt = uint64(wt)
-			} else {
-				otherTotal += uint64(wt)
-			}
-		}
-		effFirst := firstWt
-		otherScale := uint64(1)
-		if useDepthBias && firstWt > 0 {
-			d := uint64(recDepth)
-			effFirst = 13*firstWt + (d-3)*otherTotal
-			otherScale = 16 - d
-		}
-		total := effFirst + otherScale*otherTotal
-		if total == 0 {
-			return 0, false
-		}
-		target := w.rng.Uint64N(total)
-		var acc, pickedArm uint64
-		for i, wt := range baseWeights {
-			if wt == 0 || (applySwarm && !swarmAllows(i)) || w.isKeyExhausted(ChoiceKey(i), false) {
-				continue
-			}
-			var eff uint64
-			if i == firstPos {
-				eff = effFirst
-			} else {
-				eff = otherScale * uint64(wt)
-			}
-			acc += eff
-			if target < acc {
-				pickedArm = uint64(i)
-				break
-			}
-		}
-		return pickedArm, true
+		return SampleWeightedChoice(w.rng, baseWeights, firstPos, biasDepth, func(i int) bool {
+			return (!applySwarm || swarmAllows(i)) && !w.isKeyExhausted(ChoiceKey(i), false)
+		})
 	}
 
 	// Synchronized diagonal boundary phase across positive-weight (and Swarm-allowed) arms
