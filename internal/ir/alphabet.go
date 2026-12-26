@@ -12,7 +12,7 @@ import (
 const (
 	surrogateLo rune = 0xD800
 	surrogateHi rune = 0xDFFF
-	maxScalar   rune = unicode.MaxRune // 0x10FFFF
+	maxScalar   rune = unicode.MaxRune                            // 0x10FFFF
 	utf8Count        = uint64(0xD800) + uint64(0x10FFFF-0xE000+1) // 1,112,064
 )
 
@@ -675,46 +675,46 @@ func (a RuneAlphabet) DecodeRunesRank(runeLen int, rank uint64) (string, bool) {
 // mutable slices).
 func AdversarialRunes() []rune {
 	return []rune{
-		0x0000, // NUL
-		0x0001, // SOH
-		0x0007, // BEL
-		0x0008, // BS
-		0x0009, // TAB
-		0x000A, // LF
-		0x000D, // CR
-		0x001B, // ESC
-		0x001F, // US
-		0x007F, // DEL
-		0x0080, // C1 PAD
-		0x0085, // NEL
-		0x009F, // C1 APC
-		0x00A0, // NBSP
-		0x00AD, // Soft hyphen (Cf)
-		0x0300, // Combining grave accent (Mn)
-		0x0301, // Combining acute accent (Mn)
-		0x034F, // Combining grapheme joiner (Mn)
-		0x061C, // Arabic letter mark (Cf)
-		0x200B, // Zero-width space (Cf)
-		0x200C, // ZWNJ (Cf)
-		0x200D, // ZWJ (Cf)
-		0x200E, // LRM (Cf)
-		0x200F, // RLM (Cf)
-		0x2028, // Line separator (Zl)
-		0x2029, // Paragraph separator (Zp)
-		0x202A, // LRE (Cf)
-		0x202D, // LRO (Cf)
-		0x202E, // RLO (Cf)
-		0x2066, // LRI (Cf)
-		0x2069, // PDI (Cf)
-		0xFE0F, // Variation selector-16 (Mn)
-		0xFEFF, // BOM / ZWNBSP (Cf)
-		0xFFFD, // Replacement character
-		0xFFFE, // Noncharacter
-		0xFFFF, // Noncharacter
-		0x10000, // First 4-byte supplementary scalar
-		0x1F600, // Emoji 4-byte
-		0x1F469, // Emoji ZWJ base
-		0xE0001, // Language tag (Cf)
+		0x0000,   // NUL
+		0x0001,   // SOH
+		0x0007,   // BEL
+		0x0008,   // BS
+		0x0009,   // TAB
+		0x000A,   // LF
+		0x000D,   // CR
+		0x001B,   // ESC
+		0x001F,   // US
+		0x007F,   // DEL
+		0x0080,   // C1 PAD
+		0x0085,   // NEL
+		0x009F,   // C1 APC
+		0x00A0,   // NBSP
+		0x00AD,   // Soft hyphen (Cf)
+		0x0300,   // Combining grave accent (Mn)
+		0x0301,   // Combining acute accent (Mn)
+		0x034F,   // Combining grapheme joiner (Mn)
+		0x061C,   // Arabic letter mark (Cf)
+		0x200B,   // Zero-width space (Cf)
+		0x200C,   // ZWNJ (Cf)
+		0x200D,   // ZWJ (Cf)
+		0x200E,   // LRM (Cf)
+		0x200F,   // RLM (Cf)
+		0x2028,   // Line separator (Zl)
+		0x2029,   // Paragraph separator (Zp)
+		0x202A,   // LRE (Cf)
+		0x202D,   // LRO (Cf)
+		0x202E,   // RLO (Cf)
+		0x2066,   // LRI (Cf)
+		0x2069,   // PDI (Cf)
+		0xFE0F,   // Variation selector-16 (Mn)
+		0xFEFF,   // BOM / ZWNBSP (Cf)
+		0xFFFD,   // Replacement character
+		0xFFFE,   // Noncharacter
+		0xFFFF,   // Noncharacter
+		0x10000,  // First 4-byte supplementary scalar
+		0x1F600,  // Emoji 4-byte
+		0x1F469,  // Emoji ZWJ base
+		0xE0001,  // Language tag (Cf)
 		0x10FFFF, // Max Unicode scalar
 	}
 }

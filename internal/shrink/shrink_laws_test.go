@@ -1,0 +1,697 @@
+package shrink
+
+import (
+	"crypto/sha256"
+	"math"
+	"math/rand/v2"
+	"slices"
+	"testing"
+
+	"github.com/greatliontech/assay/internal/ir"
+)
+
+// Pillar 1: Universal structural, bijection, ordering, cache, and arithmetic laws.
+
+func TestTapeSpliceCloneAndOrderingLaws(t *testing.T) {
+	fullB := ir.FullByteAlphabet()
+	ascii := ir.ASCIIAlphabet()
+	orig := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanDraw, "a"),
+			ir.IntEvent(10),
+			ir.BytesEvent([]byte{1, 2, 3}),
+			ir.PopSpanEvent(),
+			ir.PushSpanEvent(ir.SpanDraw, "b"),
+			ir.RunesEvent("hi"),
+			ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{
+			{},
+			IntMeta(0, 100, 0),
+			BytesMeta(0, 10, &fullB),
+			{},
+			{},
+			RunesMeta(0, 10, &ascii),
+			{},
+		},
+	}
+
+	// Clone deep-copy isolation.
+	cp := orig.Clone()
+	if cp.Digest() != orig.Digest() {
+		t.Fatalf("Clone digest mismatch")
+	}
+	cp.Events[2].BytesVal[0] = 0xFF
+	cp.Meta[1] = IntMeta(0, 999, 0)
+	if orig.Events[2].BytesVal[0] != 1 || int64(orig.Meta[1].hi) != 100 {
+		t.Fatalf("Clone aliased original BytesVal or Meta")
+	}
+	if !orig.HasMeta() || orig.MetaAt(-1).hasBounds || orig.MetaAt(99).hasBounds {
+		t.Fatalf("MetaAt bounds guard failed")
+	}
+
+	// ChoiceMeta defensive clone & Tape.Len / Record / RecordBare / Truncate laws.
+	rawWts := []uint32{1, 2, 3}
+	cm := ChoiceMeta(rawWts)
+	rawWts[0] = 0
+	if cm.choiceWeights[0] != 1 {
+		t.Fatalf("ChoiceMeta aliased caller slice: got %v", cm.choiceWeights)
+	}
+	var recTape Tape
+	if recTape.Len() != 0 {
+		t.Fatalf("empty Tape.Len() = %d, want 0", recTape.Len())
+	}
+	recTape.RecordBare(ir.IntEvent(1))
+	if recTape.Meta != nil || recTape.Len() != 1 {
+		t.Fatalf("RecordBare on empty tape allocated Meta: len=%d meta=%v", recTape.Len(), recTape.Meta)
+	}
+	rawPay := []byte{9, 8}
+	// Transition from bare (len(Meta)=0 < len(Events)=1) to aligned Meta via Record!
+	recTape.Record(ir.Event{Kind: ir.EvBytes, BytesVal: rawPay}, BytesMeta(1, 4, &fullB))
+	rawPay[0] = 77
+	if recTape.Events[1].BytesVal[0] != 9 || !recTape.HasMeta() || recTape.Len() != 2 {
+		t.Fatalf("Record failed to clone BytesVal or backfill Meta: %+v", recTape)
+	}
+	// RecordBare when Meta is active keeps len(Meta) == len(Events).
+	recTape.RecordBare(ir.BoolEvent(true))
+	if !recTape.HasMeta() || recTape.Len() != 3 {
+		t.Fatalf("RecordBare desynchronized active Meta: events=%d meta=%d", len(recTape.Events), len(recTape.Meta))
+	}
+	// Corrupt excess Meta length and verify Record trims it back to alignment.
+	recTape.Meta = append(recTape.Meta, IntMeta(1, 2, 1), IntMeta(3, 4, 3))
+	recTape.Record(ir.UintEvent(5), UintMeta(0, 10, 0))
+	if !recTape.HasMeta() || recTape.Len() != 4 {
+		t.Fatalf("Record failed to trim excess Meta: events=%d meta=%d", len(recTape.Events), len(recTape.Meta))
+	}
+	recTape.Truncate(10) // >= len is a no-op
+	if recTape.Len() != 4 {
+		t.Fatalf("Truncate(10) altered len to %d", recTape.Len())
+	}
+	recTape.Truncate(2)
+	if !recTape.HasMeta() || recTape.Len() != 2 {
+		t.Fatalf("Truncate(2) failed: len=%d hasMeta=%v", recTape.Len(), recTape.HasMeta())
+	}
+	recTape.Truncate(-5) // negative clamps to 0
+	if recTape.Len() != 0 || len(recTape.Meta) != 0 {
+		t.Fatalf("Truncate(-5) failed: events=%d meta=%d", len(recTape.Events), len(recTape.Meta))
+	}
+
+	// SwapRanges involution law: swapping two disjoint spans twice restores exact tape.
+	swapped := SwapRanges(orig, 0, 4, 4, 7)
+	if !ir.EqualEvents(swapped.Events[:3], orig.Events[4:7]) || !ir.EqualEvents(swapped.Events[3:7], orig.Events[0:4]) {
+		t.Fatalf("SwapRanges produced unexpected layout: %+v", swapped.Events)
+	}
+	restored := SwapRanges(swapped, 0, 3, 3, 7)
+	if !ir.EqualEvents(restored.Events, orig.Events) || len(restored.Meta) != len(orig.Meta) {
+		t.Fatalf("SwapRanges is not an involution")
+	}
+	// Invalid/overlapping SwapRanges returns a clean clone.
+	if inv := SwapRanges(orig, 2, 5, 4, 7); !ir.EqualEvents(inv.Events, orig.Events) {
+		t.Fatalf("overlapping SwapRanges did not return clone")
+	}
+
+	// Splice + DeleteRange clamping (start<0, start>n, end<start, end>n) & Meta-nil preservation.
+	deleted := DeleteRange(orig, 4, 7)
+	if len(deleted.Events) != 4 || len(deleted.Meta) != 4 {
+		t.Fatalf("DeleteRange len = (%d,%d), want (4,4)", len(deleted.Events), len(deleted.Meta))
+	}
+	rebuilt := Splice(deleted, 99, -1, orig.Events[4:7], orig.Meta[4:7])
+	if !ir.EqualEvents(rebuilt.Events, orig.Events) {
+		t.Fatalf("Splice clamping/reinsert mismatch")
+	}
+	clampedEnd := Splice(deleted, 1, 99, nil, nil)
+	if len(clampedEnd.Events) != 1 {
+		t.Fatalf("Splice end>n clamp len=%d, want 1", len(clampedEnd.Events))
+	}
+	clampedNeg := Splice(deleted, -5, -2, []ir.Event{ir.BoolEvent(true)}, nil)
+	if len(clampedNeg.Events) != 5 || len(clampedNeg.Meta) != 5 || !clampedNeg.Events[0].BoolVal {
+		t.Fatalf("Splice negative clamp + nil replMeta padding failed: %+v", clampedNeg)
+	}
+	partialMeta := Splice(deleted, 0, 0, []ir.Event{ir.BoolEvent(false), ir.BoolEvent(true)}, []EventMeta{IntMeta(0, 7, 0)})
+	if len(partialMeta.Meta) != 6 || partialMeta.Meta[0].hi != 7 || partialMeta.Meta[1].hasBounds {
+		t.Fatalf("Splice partial replMeta padding failed")
+	}
+	noMeta := Tape{Events: ir.CloneEvents(orig.Events)}
+	if noMeta.HasMeta() {
+		t.Fatalf("nil Meta reported HasMeta() == true")
+	}
+	if sNoMeta := Splice(noMeta, 0, 4, nil, nil); sNoMeta.Meta != nil || len(sNoMeta.Events) != 3 {
+		t.Fatalf("Splice on nil-Meta tape unexpectedly created Meta")
+	}
+	emptyNoMeta := Tape{}
+	if s := Splice(emptyNoMeta, 0, 0, []ir.Event{ir.BoolEvent(true)}, nil); s.Meta != nil || len(s.Events) != 1 {
+		t.Fatalf("Splice on empty nil-Meta tape unexpectedly created Meta: %+v", s)
+	}
+	if sw := SwapRanges(emptyNoMeta, 0, 0, 0, 0); sw.Meta != nil {
+		t.Fatalf("SwapRanges on empty nil-Meta tape unexpectedly created Meta")
+	}
+	openNoMeta := Tape{Events: []ir.Event{ir.PushSpanEvent(ir.SpanDraw, "x"), ir.IntEvent(1)}}
+	nodesNM, _ := ir.BuildSpanTree(openNoMeta.Events)
+	dstClosedNM := nodesNM[1]
+	dstClosedNM.Open = false
+	if rp := ReplaceSpan(openNoMeta, dstClosedNM, nodesNM[1]); rp.Meta != nil || len(rp.Events) != 3 {
+		t.Fatalf("ReplaceSpan on nil-Meta open tape unexpectedly created Meta or failed balance: %+v", rp)
+	}
+
+	// ReplaceSpan balances an Open prefix-trace source span when spliced into a closed dst
+	// and preserves aligned EventMeta with zero-padded Meta for appended PopSpans.
+	openPrefix := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanRecursive, "node"),
+			ir.PushSpanEvent(ir.SpanRecursive, "node"),
+			ir.PushSpanEvent(ir.SpanDraw, "leaf"),
+			ir.IntEvent(5),
+			ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{
+			RecursiveMeta(1),
+			RecursiveMeta(2),
+			{},
+			IntMeta(0, 99, 0),
+			{},
+		},
+	}
+	nodes, balanced := ir.BuildSpanTree(openPrefix.Events)
+	if !balanced || len(nodes) != 4 {
+		t.Fatalf("BuildSpanTree openPrefix = (%d,%v)", len(nodes), balanced)
+	}
+	dstClosed := nodes[1]
+	dstClosed.Open = false
+	lifted := ReplaceSpan(openPrefix, dstClosed, nodes[2])
+	liftedNodes, liftedBal := ir.BuildSpanTree(lifted.Events)
+	if !liftedBal || liftedNodes[1].Open || len(lifted.Meta) != len(lifted.Events) || lifted.Meta[2].hi != 99 {
+		t.Fatalf("ReplaceSpan failed to balance open src or preserve Meta: events=%+v meta=%+v", lifted.Events, lifted.Meta)
+	}
+
+	// compareEventSlices strict total-order laws for every fixed destination slot metadata
+	// across all EventKinds, nil-Meta, ShrinkTo targets, float domains, and custom alphabets.
+	revByteA := ir.CustomByteAlphabet([]byte{'z', 'y', 'x'})
+	revRuneA := ir.CustomRuneAlphabet("zyx")
+	azByteA := ir.ByteRangeAlphabet('a', 'z')
+	azRuneA := ir.CustomRuneAlphabet("abcdefghijklmnopqrstuvwxyz")
+	max64All, _ := ir.FloatMaxRank(64, ir.FloatSubnormal|ir.FloatInf|ir.FloatNaN)
+	max64Fin, _ := ir.FloatMaxRank(64, 0)
+	max32All, _ := ir.FloatMaxRank(32, ir.FloatSubnormal|ir.FloatInf|ir.FloatNaN)
+	samples := [][]ir.Event{
+		nil,
+		{ir.PushSpanEvent(ir.SpanDraw, "a")},
+		{ir.PushSpanEvent(ir.SpanDraw, "b")},
+		{ir.PushSpanEvent(ir.SpanBranch, "0")},
+		{ir.PopSpanEvent()},
+		{ir.BoolEvent(false)},
+		{ir.BoolEvent(true)},
+		{ir.IntEvent(0)},
+		{ir.IntEvent(5)},
+		{ir.IntEvent(-5)},
+		{ir.IntEvent(math.MinInt64)},
+		{ir.IntEvent(500)},
+		{ir.IntEvent(399)},
+		{ir.UintEvent(0)},
+		{ir.UintEvent(10)},
+		{ir.UintEvent(500)},
+		{ir.UintEvent(399)},
+		{ir.Float32Event(0)},
+		{ir.Float32Event(-1.0)},
+		{ir.Float32Event(float32(math.NaN()))},
+		{ir.Float64Event(0)},
+		{ir.Float64Event(math.Copysign(0, -1))},
+		{ir.Float64Event(-1.0)},
+		{ir.Float64Event(1000.0)},
+		{ir.Float64Event(math.Inf(-1))},
+		{ir.Float64Event(math.Inf(+1))},
+		{ir.Float64Event(math.NaN())},
+		{ir.ChoiceEvent(0)},
+		{ir.ChoiceEvent(2)},
+		{ir.ChoiceEvent(3)},
+		{ir.ChoiceEvent(9)},
+		{ir.BytesEvent(nil)},
+		{ir.BytesEvent([]byte{0})},
+		{ir.BytesEvent([]byte{1})},
+		{ir.BytesEvent([]byte("a"))},
+		{ir.BytesEvent([]byte("aa"))},
+		{ir.BytesEvent([]byte("aaa"))},
+		{ir.BytesEvent([]byte("z"))},
+		{ir.BytesEvent([]byte("x"))},
+		{ir.BytesEvent([]byte("?"))},
+		{ir.BytesEvent([]byte{0, 0})},
+		{ir.RunesEvent("")},
+		{ir.RunesEvent("a")},
+		{ir.RunesEvent("aa")},
+		{ir.RunesEvent("aaa")},
+		{ir.RunesEvent("\x00")},
+		{ir.RunesEvent("z")},
+		{ir.RunesEvent("x")},
+		{ir.RunesEvent("?")},
+		{{Kind: ir.EventKind(99)}},
+		{ir.IntEvent(1), ir.IntEvent(2)},
+	}
+	dstMetas := [][]EventMeta{
+		nil,
+		{IntMeta(0, 1000, 500)},
+		{UintMeta(0, 1000, 500)},
+		{ChoiceMeta([]uint32{0, 0, 1, 1})},
+		{FloatMeta(ir.FloatSubnormal|ir.FloatInf|ir.FloatNaN, 0, max32All)},
+		{FloatMeta(ir.FloatSubnormal|ir.FloatInf|ir.FloatNaN, 0, max64All)},
+		{FloatMeta(0, 0, max64Fin)},
+		{BytesMeta(1, 1, &revByteA)},
+		{BytesMeta(3, 5, &azByteA)},
+		{RunesMeta(1, 1, &revRuneA)},
+		{RunesMeta(3, 5, &azRuneA)},
+	}
+	for mIdx, dm := range dstMetas {
+		for i, a := range samples {
+			if c := compareEventSlices(a, a, dm); c != 0 {
+				t.Fatalf("irreflexivity failed (meta=%d idx=%d): %d", mIdx, i, c)
+			}
+			for j, b := range samples {
+				cab := compareEventSlices(a, b, dm)
+				cba := compareEventSlices(b, a, dm)
+				if cab != -cba {
+					t.Fatalf("antisymmetry failed (meta=%d %d,%d): %d vs %d", mIdx, i, j, cab, cba)
+				}
+			}
+		}
+		for i, a := range samples {
+			for j, b := range samples {
+				if compareEventSlices(a, b, dm) >= 0 {
+					continue
+				}
+				for k, c := range samples {
+					if compareEventSlices(b, c, dm) < 0 && compareEventSlices(a, c, dm) >= 0 {
+						t.Fatalf("transitivity failed (meta=%d %d,%d,%d)", mIdx, i, j, k)
+					}
+				}
+			}
+		}
+	}
+	// Explicit destination-metadata shrink-target order checks.
+	if compareEventSlices([]ir.Event{ir.Float64Event(-1.0)}, []ir.Event{ir.Float64Event(1000.0)}, nil) >= 0 {
+		t.Fatalf("expected -1.0 < 1000.0")
+	}
+	if compareEventSlices([]ir.Event{ir.Float64Event(math.Inf(-1))}, []ir.Event{ir.Float64Event(math.NaN())}, []EventMeta{FloatMeta(ir.FloatSubnormal|ir.FloatInf|ir.FloatNaN, 0, max64All)}) >= 0 {
+		t.Fatalf("expected -Inf < NaN")
+	}
+	if compareEventSlices([]ir.Event{ir.RunesEvent("a")}, []ir.Event{ir.RunesEvent("\x00")}, nil) >= 0 {
+		t.Fatalf("expected \"a\" < \"\\x00\" under default UTF8Alphabet")
+	}
+	if compareEventSlices([]ir.Event{ir.IntEvent(500)}, []ir.Event{ir.IntEvent(399)}, []EventMeta{IntMeta(0, 1000, 500)}) >= 0 {
+		t.Fatalf("expected 500 < 399 under ShrinkTo(500)")
+	}
+	if compareEventSlices([]ir.Event{ir.IntEvent(15)}, []ir.Event{ir.IntEvent(10)}, []EventMeta{IntMeta(0, 100, 0)}) <= 0 {
+		t.Fatalf("expected 15 > 10 under IntMeta(0, 100, 0)")
+	}
+}
+
+func TestSubsliceAndLehmerBijectionLaws(t *testing.T) {
+	// Exhaustive 2^n bijection check for EncodeSubsliceSpan <-> DecodeSubsliceIndices (n=1..5).
+	for n := 1; n <= 5; n++ {
+		for minL := 0; minL <= n; minL++ {
+			for maxL := minL; maxL <= n; maxL++ {
+				meta := SubsliceMeta(n, minL, maxL)
+				for mask := 0; mask < (1 << n); mask++ {
+					var idxs []int
+					for i := range n {
+						if (mask & (1 << i)) != 0 {
+							idxs = append(idxs, i)
+						}
+					}
+					if len(idxs) < minL || len(idxs) > maxL {
+						continue
+					}
+					evs, metas := EncodeSubsliceSpan("", meta, idxs, true)
+					if len(evs) != len(metas) {
+						t.Fatalf("EncodeSubsliceSpan meta len mismatch: %d vs %d", len(evs), len(metas))
+					}
+					if cap(evs) != len(evs) || cap(metas) != len(metas) {
+						t.Fatalf("EncodeSubsliceSpan over-allocated n=%d [%d,%d] idxs=%v: cap=(%d,%d) len=(%d,%d)",
+							n, minL, maxL, idxs, cap(evs), cap(metas), len(evs), len(metas))
+					}
+					nodes, bal := ir.BuildSpanTree(evs)
+					if !bal || len(nodes) != 2 {
+						t.Fatalf("EncodeSubsliceSpan produced unbalanced tree for n=%d idxs=%v", n, idxs)
+					}
+					got, ok := DecodeSubsliceIndices(evs, nodes[1], meta)
+					if !ok || !slices.Equal(got, idxs) {
+						t.Fatalf("Subslice bijection failed n=%d [%d,%d]: want %v, got (%v,%v)", n, minL, maxL, idxs, got, ok)
+					}
+				}
+			}
+		}
+	}
+	// Large-subN tight-allocation law: encoding a tiny prefix subset over subN=100_000
+	// allocates strictly O(coins) events rather than O(subN).
+	largeMeta := SubsliceMeta(100_000, 0, 10)
+	for _, tc := range []struct {
+		idxs    []int
+		wantLen int
+	}{
+		{nil, 3},
+		{[]int{0, 1}, 5},
+		{[]int{99_998, 99_999}, 100_001},
+	} {
+		evs, metas := EncodeSubsliceSpan("", largeMeta, tc.idxs, true)
+		if len(evs) != tc.wantLen || cap(evs) != tc.wantLen || cap(metas) != tc.wantLen {
+			t.Fatalf("EncodeSubsliceSpan(subN=100000, %v) len/cap=(%d/%d,%d), want %d",
+				tc.idxs, len(evs), cap(evs), cap(metas), tc.wantLen)
+		}
+	}
+
+	// Exhaustive n! bijection check for DecodeLehmer <-> EncodeLehmer (n=1..5) + inversion law.
+	if got := EncodeLehmer([]int{0}); got != nil {
+		t.Fatalf("EncodeLehmer(len=1) = %v, want nil", got)
+	}
+	for n := 2; n <= 5; n++ {
+		base := make([]int, n)
+		for i := range n {
+			base[i] = i
+		}
+		var perms [][]int
+		var gen func(k int)
+		gen = func(k int) {
+			if k == n {
+				perms = append(perms, slices.Clone(base))
+				return
+			}
+			for i := k; i < n; i++ {
+				base[k], base[i] = base[i], base[k]
+				gen(k + 1)
+				base[k], base[i] = base[i], base[k]
+			}
+		}
+		gen(0)
+		for _, p := range perms {
+			d := EncodeLehmer(p)
+			if len(d) != n-1 {
+				t.Fatalf("EncodeLehmer(%v) len=%d, want %d", p, len(d), n-1)
+			}
+			got := DecodeLehmer(d)
+			if !slices.Equal(got, p) {
+				t.Fatalf("Lehmer bijection failed: p=%v d=%v got=%v", p, d, got)
+			}
+			invSum := 0
+			for _, x := range d {
+				invSum += x
+			}
+			for i := 0; i+1 < n; i++ {
+				nextD := 0
+				if i+1 < len(d) {
+					nextD = d[i+1]
+				}
+				if (p[i] > p[i+1]) != (d[i] > nextD) {
+					t.Fatalf("Lehmer inversion predicate mismatch on %v at %d: p=(%d,%d) d=(%d,%d)",
+						p, i, p[i], p[i+1], d[i], nextD)
+				}
+				if p[i] > p[i+1] {
+					swapped := slices.Clone(p)
+					swapped[i], swapped[i+1] = swapped[i+1], swapped[i]
+					d2 := EncodeLehmer(swapped)
+					dFast := slices.Clone(d)
+					dFast[i] = nextD
+					if i+1 < len(d) {
+						dFast[i+1] = d[i] - 1
+					}
+					if !slices.Equal(dFast, d2) {
+						t.Fatalf("O(1) Lehmer adjacent swap mismatch on %v at %d: got %v, want %v", p, i, dFast, d2)
+					}
+					inv2 := 0
+					for _, x := range d2 {
+						inv2 += x
+					}
+					if inv2 != invSum-1 {
+						t.Fatalf("adjacent inversion swap on %v gave inv %d, want %d", p, inv2, invSum-1)
+					}
+				}
+			}
+		}
+	}
+	if got := DecodeLehmer([]int{-5, 99}); !slices.Equal(got, []int{0, 2, 1}) {
+		t.Fatalf("DecodeLehmer clamping = %v, want [0 2 1]", got)
+	}
+}
+
+func TestShrinkVisitedCacheDeterminismAndIdempotencyLaw(t *testing.T) {
+	initial := Tape{
+		Events: []ir.Event{ir.IntEvent(1000), ir.IntEvent(1000), ir.BoolEvent(true)},
+		Meta: []EventMeta{
+			IntMeta(0, 2000, 0),
+			IntMeta(0, 2000, 0),
+			{},
+		},
+	}
+
+	makeEval := func(seen map[[sha256.Size]byte]int) func(Tape) EvalResult {
+		return func(cand Tape) EvalResult {
+			dig := cand.Digest()
+			seen[dig]++
+			if seen[dig] > 1 {
+				t.Fatalf("Shrink evaluated duplicate candidate digest %x", dig)
+			}
+			c := NewReplayCursor(cand.Events)
+			a := c.Int(0, 2000, 0)
+			b := c.Int(0, 2000, 0)
+			flag := c.Bool()
+			if a+b >= 150 && flag {
+				return EvalResult{
+					Accepted: true,
+					Recorded: Tape{
+						Events: []ir.Event{ir.IntEvent(a), ir.IntEvent(b), ir.BoolEvent(flag)},
+						Meta:   slices.Clone(initial.Meta),
+					},
+				}
+			}
+			return EvalResult{}
+		}
+	}
+
+	seen1 := make(map[[sha256.Size]byte]int)
+	res1 := Shrink(initial, Config{Budget: 500}, makeEval(seen1))
+	seen2 := make(map[[sha256.Size]byte]int)
+	res2 := Shrink(initial, Config{Budget: 500}, makeEval(seen2))
+
+	if res1.Trials != res2.Trials || res1.Best.Digest() != res2.Best.Digest() {
+		t.Fatalf("Shrink non-deterministic: (%d,%x) vs (%d,%x)", res1.Trials, res1.Best.Digest(), res2.Trials, res2.Best.Digest())
+	}
+	if res1.Trials > 500 || res1.Trials != len(seen1) {
+		t.Fatalf("Trials=%d vs distinct evals=%d", res1.Trials, len(seen1))
+	}
+	if res1.Best.Events[0].IntVal != 0 || res1.Best.Events[1].IntVal != 150 || !res1.Best.Events[2].BoolVal {
+		t.Fatalf("did not minimize to (0, 150, true): got (%d, %d, %v)",
+			res1.Best.Events[0].IntVal, res1.Best.Events[1].IntVal, res1.Best.Events[2].BoolVal)
+	}
+
+	// Fixpoint idempotency.
+	seen3 := make(map[[sha256.Size]byte]int)
+	res3 := Shrink(res1.Best, Config{Budget: 500}, makeEval(seen3))
+	if res3.Best.Digest() != res1.Best.Digest() {
+		t.Fatalf("fixpoint not idempotent: %v -> %v", res1.Best.Events, res3.Best.Events)
+	}
+
+	// Tight budget stops strictly at Budget.
+	seenTight := make(map[[sha256.Size]byte]int)
+	resTight := Shrink(initial, Config{Budget: 3}, makeEval(seenTight))
+	if resTight.Trials != 3 {
+		t.Fatalf("tight budget Trials=%d, want 3", resTight.Trials)
+	}
+
+	// Canonical re-record snap-back law: if eval accepts cand=[0,true] but snaps Recorded back
+	// to best=[10,true], tryCand MUST return false so shrinkIntAt(0) immediately continues binary
+	// search to [5,true] on trial 2 rather than falsely exiting early and burning trial 2 on Bool!
+	snapRes := Shrink(
+		Tape{
+			Events: []ir.Event{ir.IntEvent(10), ir.BoolEvent(true)},
+			Meta:   []EventMeta{IntMeta(0, 20, 0), {}},
+		},
+		Config{Budget: 2},
+		func(cand Tape) EvalResult {
+			a, b := cand.Events[0].IntVal, cand.Events[1].BoolVal
+			if a == 0 && b {
+				return EvalResult{
+					Accepted: true,
+					Recorded: Tape{
+						Events: []ir.Event{ir.IntEvent(10), ir.BoolEvent(true)},
+						Meta:   []EventMeta{IntMeta(0, 20, 0), {}},
+					},
+				}
+			}
+			if a >= 5 && b {
+				return EvalResult{
+					Accepted: true,
+					Recorded: Tape{
+						Events: []ir.Event{ir.IntEvent(a), ir.BoolEvent(b)},
+						Meta:   []EventMeta{IntMeta(0, 20, 0), {}},
+					},
+				}
+			}
+			return EvalResult{}
+		},
+	)
+	if snapRes.Best.Events[0].IntVal != 5 {
+		t.Fatalf("snap-back caused premature exit from shrinkIntAt: got %d, want 5", snapRes.Best.Events[0].IntVal)
+	}
+
+	// Replay-cycle rejection law: after advancing 10 -> 5, if a later candidate replays
+	// to an earlier superseded tape (10) already in s.visited, tryCand MUST reject it
+	// so shrinking never oscillates or regresses back to a superseded state.
+	cycRes := Shrink(
+		Tape{
+			Events: []ir.Event{ir.IntEvent(10)},
+			Meta:   []EventMeta{IntMeta(0, 20, 0)},
+		},
+		Config{Budget: 20},
+		func(cand Tape) EvalResult {
+			v := cand.Events[0].IntVal
+			if v == 5 {
+				return EvalResult{
+					Accepted: true,
+					Recorded: Tape{Events: []ir.Event{ir.IntEvent(5)}, Meta: []EventMeta{IntMeta(0, 20, 0)}},
+				}
+			}
+			if v == 2 {
+				// Normalized replay attempts to cycle back to superseded initial tape [10]!
+				return EvalResult{
+					Accepted: true,
+					Recorded: Tape{Events: []ir.Event{ir.IntEvent(10)}, Meta: []EventMeta{IntMeta(0, 20, 0)}},
+				}
+			}
+			return EvalResult{}
+		},
+	)
+	if cycRes.Best.Events[0].IntVal != 5 {
+		t.Fatalf("replay-cycle regressed best from 5 to %d", cycRes.Best.Events[0].IntVal)
+	}
+
+	// Normalized Recorded-digest visited cache: once cand=5 replays to Recorded=7 (recorded into
+	// s.visited) and later advances to 4, another candidate replaying back to 7 MUST be rejected!
+	recCycRes := Shrink(
+		Tape{
+			Events: []ir.Event{ir.IntEvent(10)},
+			Meta:   []EventMeta{IntMeta(0, 20, 0)},
+		},
+		Config{Budget: 20},
+		func(cand Tape) EvalResult {
+			v := cand.Events[0].IntVal
+			switch v {
+			case 5:
+				return EvalResult{Accepted: true, Recorded: Tape{Events: []ir.Event{ir.IntEvent(7)}, Meta: []EventMeta{IntMeta(0, 20, 0)}}}
+			case 2:
+				return EvalResult{Accepted: true, Recorded: Tape{Events: []ir.Event{ir.IntEvent(4)}, Meta: []EventMeta{IntMeta(0, 20, 0)}}}
+			case 1:
+				return EvalResult{Accepted: true, Recorded: Tape{Events: []ir.Event{ir.IntEvent(7)}, Meta: []EventMeta{IntMeta(0, 20, 0)}}}
+			}
+			return EvalResult{}
+		},
+	)
+	if recCycRes.Best.Events[0].IntVal != 4 {
+		t.Fatalf("Recorded-digest visited cache regressed best from 4 to %d", recCycRes.Best.Events[0].IntVal)
+	}
+
+	// bestDigest update skips redundant pairwise fallback after a 3-element equal group already shrunk
+	// (members spaced beyond pairedDeltaWindow so only pairwise fallback can propose (0, 0, 1)).
+	evs3 := make([]ir.Event, 17)
+	meta3 := make([]EventMeta, 17)
+	for i := range 17 {
+		evs3[i] = ir.IntEvent(0)
+		meta3[i] = IntMeta(0, 10, 0)
+	}
+	evs3[0], evs3[8], evs3[16] = ir.IntEvent(2), ir.IntEvent(2), ir.IntEvent(2)
+	res3Eq := Shrink(
+		Tape{Events: evs3, Meta: meta3},
+		Config{Budget: 3},
+		func(cand Tape) EvalResult {
+			a, b, c := cand.Events[0].IntVal, cand.Events[8].IntVal, cand.Events[16].IntVal
+			if a == 0 && b == 0 && c == 1 {
+				t.Fatalf("pairwise fallback ran on same pass after full 3-way group already improved bestDigest")
+			}
+			return EvalResult{Accepted: a == b && b == c && a >= 1}
+		},
+	)
+	if res3Eq.Best.Events[0].IntVal != 1 {
+		t.Fatalf("3-way equal group got %d, want 1", res3Eq.Best.Events[0].IntVal)
+	}
+}
+
+func TestTargetScoreDeltaTemperatureAndAnnealLaws(t *testing.T) {
+	vals := []float64{
+		math.Inf(-1),
+		-1e308,
+		-100.5,
+		-1.0,
+		math.Copysign(0, -1),
+		0.0,
+		1.0,
+		100.5,
+		1e308,
+		math.Inf(+1),
+	}
+	for _, a := range vals {
+		for _, b := range vals {
+			delta, imp, eq := ScoreDelta(a, b)
+			if math.IsNaN(delta) {
+				t.Fatalf("ScoreDelta(%v, %v) produced NaN", a, b)
+			}
+			if a == b && (!eq || imp || delta != 0) {
+				t.Fatalf("ScoreDelta(%v, %v) = (%v,%v,%v), want (0,false,true)", a, b, delta, imp, eq)
+			}
+			if a > b && (!imp || eq || delta <= 0) {
+				t.Fatalf("ScoreDelta(%v, %v) = (%v,%v,%v), want (>0,true,false)", a, b, delta, imp, eq)
+			}
+			if a < b && (imp || eq || delta >= 0) {
+				t.Fatalf("ScoreDelta(%v, %v) = (%v,%v,%v), want (<0,false,false)", a, b, delta, imp, eq)
+			}
+		}
+	}
+
+	prev := Temperature(-1, 100)
+	if prev != 1.0 {
+		t.Fatalf("Temperature(-1, 100) = %v, want 1.0", prev)
+	}
+	if got := Temperature(0, 1); got != 1.0 {
+		t.Fatalf("Temperature(0, 1) = %v, want 1.0", got)
+	}
+	for i := 0; i <= 105; i++ {
+		cur := Temperature(i, 100)
+		if cur < 0.01 || cur > 1.0 || cur > prev {
+			t.Fatalf("Temperature(%d, 100) = %v violated monotonicity/bounds (prev=%v)", i, cur, prev)
+		}
+		prev = cur
+	}
+	if prev != 0.01 {
+		t.Fatalf("Temperature(105, 100) = %v, want 0.01", prev)
+	}
+
+	rng := rand.New(rand.NewPCG(11, 22))
+	if AcceptAnneal(rng, math.NaN(), 1.0, 1.0) {
+		t.Fatalf("AcceptAnneal accepted NaN candidate")
+	}
+	if !AcceptAnneal(rng, 1.0, math.NaN(), 1.0) {
+		t.Fatalf("AcceptAnneal rejected finite candidate against NaN cur")
+	}
+	if !AcceptAnneal(rng, math.Inf(+1), math.Inf(+1), 0.01) {
+		t.Fatalf("AcceptAnneal rejected +Inf == +Inf")
+	}
+	if !AcceptAnneal(rng, math.Inf(-1), math.Inf(-1), 0.01) {
+		t.Fatalf("AcceptAnneal rejected -Inf == -Inf")
+	}
+	if AcceptAnneal(rng, 100.0, math.Inf(+1), 1.0) {
+		t.Fatalf("AcceptAnneal accepted finite regression from +Inf")
+	}
+	if AcceptAnneal(rng, math.Inf(-1), 0.0, 1.0) {
+		t.Fatalf("AcceptAnneal accepted -Inf regression from finite")
+	}
+	if AcceptAnneal(rng, 9.0, 10.0, 0) {
+		t.Fatalf("AcceptAnneal accepted regression at temp=0")
+	}
+
+	var hotAcc, coldAcc int
+	for range 400 {
+		if AcceptAnneal(rng, 9.5, 10.0, 1.0) {
+			hotAcc++
+		}
+		if AcceptAnneal(rng, 9.5, 10.0, 0.01) {
+			coldAcc++
+		}
+	}
+	if hotAcc <= coldAcc || hotAcc < 300 || coldAcc > 50 {
+		t.Fatalf("AcceptAnneal hot=%d/400 cold=%d/400 failed temperature monotonicity", hotAcc, coldAcc)
+	}
+}

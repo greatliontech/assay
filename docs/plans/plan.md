@@ -25,15 +25,15 @@ Derived from [docs/specs/README.md](../specs/README.md) (`47` requirements acros
 
 ## Chunk 3: `internal/shrink` — Deterministic Fixpoint Shrinker and `Target` Simulated Annealing
 
-- [ ] Implement deterministic step-budget fixpoint loop with visited-candidate SHA-256 digest cache and adaptive replay metadata (`REQ-eng-shrink-fixpoint`, `REQ-eng-spans`, `REQ-arch-purity`)
-- [ ] Implement structural and primitive shrink passes: `SpanCollection` (`ddmin`, binary-search length reduction, trim, dedup, adjacent swap with atomic length update), `SpanSubslice` (index-set shrinking + canonical Knuth-S skip-coin re-encoding), two-tier `SpanRecursive` lifting, monotonic primitive & IEEE-754 precision-halving probes, `Bytes`/`Runes` sequence shrinking, `Perm` Lehmer-code inversion decrements, coupled equal-scalar & alphabet-intersection sequence shrinking, and window-capped acyclic `i < j` paired-delta transfers (`REQ-eng-shrink-fixpoint`)
-- [ ] Implement `Target` simulated annealing scheduler with per-label top-`K` elite archives, round-robin selection, `NaN`/`±Inf` ordering, and structural span mutations sharing tape splice primitives (`REQ-eng-target`)
-- [ ] Verify with Four-Pillar Tier-1 tests, `~100%` `-coverprofile` audit, `GOARCH=386` vet/test, `gomutant ephemeral`, vanilla `bench_test.go` + `pprof`/escape analysis, and `stipulator` witness bindings
+- [x] Implement deterministic step-budget fixpoint loop with visited-candidate SHA-256 digest cache and adaptive replay metadata (`REQ-eng-shrink-fixpoint`, `REQ-eng-spans`, `REQ-arch-purity`)
+- [x] Implement structural and primitive shrink passes: `SpanCollection` (`ddmin`, binary-search length reduction, trim, dedup, adjacent swap with atomic length update), `SpanSubslice` (index-set shrinking + canonical Knuth-S skip-coin re-encoding), two-tier `SpanRecursive` lifting, monotonic primitive & IEEE-754 precision-halving probes, `Bytes`/`Runes` sequence shrinking, `Perm` Lehmer-code inversion decrements, coupled equal-scalar & alphabet-intersection sequence shrinking, and window-capped acyclic `i < j` paired-delta transfers (`REQ-eng-shrink-fixpoint`)
+- [x] Implement `Target` simulated annealing scheduler with per-label top-`K` elite archives, round-robin selection, `NaN`/`±Inf` ordering, and structural span mutations sharing tape splice primitives (`REQ-eng-target`)
+- [x] Verify with Four-Pillar Tier-1 tests, `~100%` `-coverprofile` audit, `GOARCH=386` vet/test, `gomutant ephemeral`, vanilla `bench_test.go` + `pprof`/escape analysis, and `stipulator` witness bindings
 
 ## Chunk 4: Cross-Package Tier-1 Deep Audit and Engine Hardening
 
-- [ ] Run read-only cross-package audit across `internal/ir`, `internal/choicetree`, and `internal/shrink` covering complexity/`pprof`, escape analysis, downstream root-`assay` consumer sufficiency, structured error purity, and coverage completeness
-- [ ] Land any hardening fixes and verify all Tier-1 suites and `stipulator` bindings remain green
+- [x] Run read-only cross-package audit across `internal/ir`, `internal/choicetree`, and `internal/shrink` covering complexity/`pprof`, escape analysis, downstream root-`assay` consumer sufficiency, structured error purity, and coverage completeness
+- [x] Land any hardening fixes and verify all Tier-1 suites and `stipulator` bindings remain green
 
 ## Chunk 5: Root `assay` — Runner, Trial Lifecycle, Config, `HealthCheck`, `ASSAY_REPLAY`, `MakeFuzz`, and `AssertShrinks`
 

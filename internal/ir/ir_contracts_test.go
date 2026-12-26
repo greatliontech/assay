@@ -280,14 +280,14 @@ func TestHelpersAndIdentityContracts(t *testing.T) {
 		t.Fatalf("EqualEvents length mismatch returned true")
 	}
 	eqDiffPairs := [][2]Event{
-		{BoolEvent(false), IntEvent(0)},                                    // Kind
-		{PushSpanEvent(SpanDraw, "x"), PushSpanEvent(SpanBranch, "x")},     // SpanKind
-		{PushSpanEvent(SpanDraw, "x"), PushSpanEvent(SpanDraw, "y")},       // Tag
-		{BoolEvent(false), BoolEvent(true)},                                // BoolVal
-		{IntEvent(1), IntEvent(2)},                                         // IntVal
-		{UintEvent(1), UintEvent(2)},                                       // UintVal
-		{RunesEvent("a"), RunesEvent("b")},                                 // StrVal
-		{BytesEvent([]byte{1}), BytesEvent([]byte{2})},                     // BytesVal
+		{BoolEvent(false), IntEvent(0)},                                // Kind
+		{PushSpanEvent(SpanDraw, "x"), PushSpanEvent(SpanBranch, "x")}, // SpanKind
+		{PushSpanEvent(SpanDraw, "x"), PushSpanEvent(SpanDraw, "y")},   // Tag
+		{BoolEvent(false), BoolEvent(true)},                            // BoolVal
+		{IntEvent(1), IntEvent(2)},                                     // IntVal
+		{UintEvent(1), UintEvent(2)},                                   // UintVal
+		{RunesEvent("a"), RunesEvent("b")},                             // StrVal
+		{BytesEvent([]byte{1}), BytesEvent([]byte{2})},                 // BytesVal
 	}
 	for i, pair := range eqDiffPairs {
 		if EqualEvents([]Event{pair[0]}, []Event{pair[1]}) {

@@ -1,0 +1,622 @@
+// Package shrink implements Assay's adaptive choice-tape replay, deterministic
+// step-budget fixpoint counterexample shrinker, and deterministic Target
+// simulated annealing scheduler with structural span mutations.
+//
+// All production code in internal/shrink maintains zero init() functions and
+// zero non-blank package-level variable declarations so freshness analyzers
+// treat every dependent package as purely deterministic.
+package shrink
+
+import (
+	"cmp"
+	"crypto/sha256"
+	"math"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/greatliontech/assay/internal/ir"
+)
+
+// EventMeta carries compact in-memory generator bounds, alphabets, targets,
+// and structural metadata aligned 1-to-1 with Tape.Events. Alphabets are
+// referenced via immutable pointers so cloning and splicing avoid copying
+// 256-byte lookup tables on non-alphabet events.
+//
+// Field encoding by EventKind:
+//   - EvPushSpan(SpanRecursive):  lo = uint64(GenID)
+//   - EvPushSpan(SpanSubslice):   lo = uint64(MinLen), hi = uint64(MaxLen), target = uint64(SubN)
+//   - EvInt:                      lo = uint64(IntMin), hi = uint64(IntMax), target = uint64(IntTarget), aux = PermGroup
+//   - EvUint:                     lo = UintMin, hi = UintMax, target = UintTarget
+//   - EvFloat32 / EvFloat64:      lo = FloatMinRank, hi = FloatMaxRank, flags = FloatFlags
+//   - EvChoice:                   choiceWeights = declared positive/zero arm weights
+//   - EvBytes:                    lo = uint64(BytesMin), hi = uint64(BytesMax), byteAlpha
+//   - EvRunes:                    lo = uint64(RunesMin), hi = uint64(RunesMax), runeAlpha
+type EventMeta struct {
+	lo            uint64
+	hi            uint64
+	target        uint64
+	aux           uint32
+	flags         ir.FloatFlags
+	hasBounds     bool
+	choiceWeights []uint32
+	byteAlpha     *ir.ByteAlphabet
+	runeAlpha     *ir.RuneAlphabet
+}
+
+// RecursiveMeta constructs EventMeta for a SpanRecursive PushSpan carrying
+// in-memory *Gen[V] identity genID (0 if absent).
+func RecursiveMeta(genID uintptr) EventMeta {
+	return EventMeta{lo: uint64(genID)}
+}
+
+// SubsliceMeta constructs EventMeta for a SpanSubslice PushSpan over a source
+// slice of length subN with bounds [minLen, maxLen].
+func SubsliceMeta(subN, minLen, maxLen int) EventMeta {
+	return EventMeta{
+		lo:        uint64(max(0, minLen)),
+		hi:        uint64(max(0, maxLen)),
+		target:    uint64(max(0, subN)),
+		hasBounds: true,
+	}
+}
+
+// IntMeta constructs EventMeta for an EvInt event.
+func IntMeta(minV, maxV, target int64) EventMeta {
+	return EventMeta{
+		lo:        uint64(minV),
+		hi:        uint64(maxV),
+		target:    uint64(target),
+		hasBounds: true,
+	}
+}
+
+// PermMeta constructs EventMeta for one Lehmer-digit EvInt belonging to permGroup.
+func PermMeta(maxDigit int64, permGroup uint32) EventMeta {
+	return EventMeta{
+		lo:        0,
+		hi:        uint64(maxDigit),
+		target:    0,
+		aux:       permGroup,
+		hasBounds: true,
+	}
+}
+
+// UintMeta constructs EventMeta for an EvUint event.
+func UintMeta(minV, maxV, target uint64) EventMeta {
+	return EventMeta{
+		lo:        minV,
+		hi:        maxV,
+		target:    target,
+		hasBounds: true,
+	}
+}
+
+// FloatMeta constructs EventMeta for an EvFloat32 or EvFloat64 event.
+func FloatMeta(flags ir.FloatFlags, minRank, maxRank uint64) EventMeta {
+	return EventMeta{
+		lo:        minRank,
+		hi:        maxRank,
+		flags:     flags,
+		hasBounds: true,
+	}
+}
+
+// ChoiceMeta constructs EventMeta for an EvChoice event, defensively cloning
+// weights so caller scratch buffers never alias recorded metadata.
+func ChoiceMeta(weights []uint32) EventMeta {
+	return EventMeta{choiceWeights: slices.Clone(weights)}
+}
+
+// BytesMeta constructs EventMeta for an EvBytes event. A nil alpha defaults to
+// ir.FullByteAlphabet().
+func BytesMeta(minLen, maxLen int, alpha *ir.ByteAlphabet) EventMeta {
+	return EventMeta{
+		lo:        uint64(max(0, minLen)),
+		hi:        uint64(max(0, maxLen)),
+		byteAlpha: alpha,
+		hasBounds: true,
+	}
+}
+
+// RunesMeta constructs EventMeta for an EvRunes event. A nil alpha defaults to
+// ir.UTF8Alphabet().
+func RunesMeta(minLen, maxLen int, alpha *ir.RuneAlphabet) EventMeta {
+	return EventMeta{
+		lo:        uint64(max(0, minLen)),
+		hi:        uint64(max(0, maxLen)),
+		runeAlpha: alpha,
+		hasBounds: true,
+	}
+}
+
+// GenID returns the in-memory *Gen[V] identity recorded on a SpanRecursive EventMeta.
+func (m EventMeta) GenID() uintptr { return uintptr(m.lo) }
+
+// Bounds returns (minLen, maxLen, subN) for SubsliceMeta.
+func (m EventMeta) Bounds() (minLen, maxLen, subN int) {
+	return int(m.lo), int(m.hi), int(m.target)
+}
+
+// Tape pairs a wire-canonical Choice-IR event stream with optional aligned
+// in-memory EventMeta. Whenever Meta is non-nil, len(Meta) == len(Events).
+type Tape struct {
+	Events []ir.Event
+	Meta   []EventMeta
+}
+
+// Clone returns a deep copy of t whose event byte slices and slices do not
+// alias t.
+func (t Tape) Clone() Tape {
+	cp := Tape{
+		Events: ir.CloneEvents(t.Events),
+	}
+	if t.Meta != nil {
+		cp.Meta = slices.Clone(t.Meta)
+	}
+	return cp
+}
+
+// Digest returns the canonical SHA-256 digest of t.Events.
+func (t Tape) Digest() [sha256.Size]byte {
+	return ir.TapeDigest(t.Events)
+}
+
+// HasMeta reports whether t carries aligned EventMeta for every event.
+func (t Tape) HasMeta() bool {
+	return len(t.Meta) == len(t.Events) && len(t.Meta) > 0
+}
+
+// MetaAt returns the EventMeta at index i, or a zero EventMeta if t.Meta is
+// absent or out of range.
+func (t Tape) MetaAt(i int) EventMeta {
+	if i >= 0 && i < len(t.Meta) {
+		return t.Meta[i]
+	}
+	return EventMeta{}
+}
+
+// Len returns the number of recorded events on t.
+func (t *Tape) Len() int {
+	return len(t.Events)
+}
+
+// Record appends ev and aligned meta to t in lockstep, defensively cloning
+// EvBytes payloads and backfilling zero EventMeta if earlier events were
+// appended without metadata.
+func (t *Tape) Record(ev ir.Event, meta EventMeta) {
+	t.record(ev, meta, true)
+}
+
+// RecordBare appends ev without allocating or extending Meta when Meta is nil
+// (extending Meta with a zero EventMeta if Meta is already active so alignment
+// is preserved).
+func (t *Tape) RecordBare(ev ir.Event) {
+	t.record(ev, EventMeta{}, t.Meta != nil)
+}
+
+func (t *Tape) record(ev ir.Event, meta EventMeta, withMeta bool) {
+	if ev.Kind == ir.EvBytes {
+		cp := make([]byte, len(ev.BytesVal))
+		copy(cp, ev.BytesVal)
+		ev.BytesVal = cp
+	}
+	if withMeta {
+		if len(t.Meta) < len(t.Events) {
+			padded := make([]EventMeta, len(t.Events), len(t.Events)+1)
+			copy(padded, t.Meta)
+			t.Meta = padded
+		} else if len(t.Meta) > len(t.Events) {
+			clear(t.Meta[len(t.Events):])
+			t.Meta = t.Meta[:len(t.Events)]
+		}
+		t.Meta = append(t.Meta, meta)
+	}
+	t.Events = append(t.Events, ev)
+}
+
+// Truncate rewinds t to mark events (clamped into [0, len(t.Events)]),
+// clearing truncated elements in both Events and Meta so dropped references
+// remain eligible for garbage collection.
+func (t *Tape) Truncate(mark int) {
+	if mark < 0 {
+		mark = 0
+	}
+	if mark < len(t.Events) {
+		clear(t.Events[mark:])
+		t.Events = t.Events[:mark]
+	}
+	if t.Meta != nil && mark < len(t.Meta) {
+		clear(t.Meta[mark:])
+		t.Meta = t.Meta[:mark]
+	}
+}
+
+// Splice replaces [start, end) in t with replEvents (and aligned replMeta when
+// t.Meta != nil), returning a freshly allocated Tape without aliasing t.
+// Invalid bounds are clamped into [0, len(t.Events)].
+func Splice(t Tape, start, end int, replEvents []ir.Event, replMeta []EventMeta) Tape {
+	n := len(t.Events)
+	if start < 0 {
+		start = 0
+	} else if start > n {
+		start = n
+	}
+	if end < start {
+		end = start
+	} else if end > n {
+		end = n
+	}
+	newLen := start + len(replEvents) + (n - end)
+	outEv := make([]ir.Event, 0, newLen)
+	outEv = appendClonedEvents(outEv, t.Events[:start])
+	outEv = appendClonedEvents(outEv, replEvents)
+	outEv = appendClonedEvents(outEv, t.Events[end:])
+
+	out := Tape{Events: outEv}
+	if t.Meta != nil && len(t.Meta) == n {
+		outMeta := make([]EventMeta, 0, newLen)
+		outMeta = append(outMeta, t.Meta[:start]...)
+		if len(replMeta) == len(replEvents) {
+			outMeta = append(outMeta, replMeta...)
+		} else {
+			for i := range replEvents {
+				if i < len(replMeta) {
+					outMeta = append(outMeta, replMeta[i])
+				} else {
+					outMeta = append(outMeta, EventMeta{})
+				}
+			}
+		}
+		outMeta = append(outMeta, t.Meta[end:]...)
+		out.Meta = outMeta
+	}
+	return out
+}
+
+// DeleteRange returns a cloned Tape with [start, end) removed.
+func DeleteRange(t Tape, start, end int) Tape {
+	return Splice(t, start, end, nil, nil)
+}
+
+// SwapRanges returns a cloned Tape with two non-overlapping ranges
+// [aStart, aEnd) and [bStart, bEnd) (with 0 <= aStart <= aEnd <= bStart <= bEnd <= len)
+// swapped in place. If bounds are invalid or overlapping, returns t.Clone().
+func SwapRanges(t Tape, aStart, aEnd, bStart, bEnd int) Tape {
+	n := len(t.Events)
+	if aStart < 0 || aEnd < aStart || bStart < aEnd || bEnd < bStart || bEnd > n {
+		return t.Clone()
+	}
+	outEv := make([]ir.Event, 0, n)
+	outEv = appendClonedEvents(outEv, t.Events[:aStart])
+	outEv = appendClonedEvents(outEv, t.Events[bStart:bEnd])
+	outEv = appendClonedEvents(outEv, t.Events[aEnd:bStart])
+	outEv = appendClonedEvents(outEv, t.Events[aStart:aEnd])
+	outEv = appendClonedEvents(outEv, t.Events[bEnd:])
+
+	out := Tape{Events: outEv}
+	if t.Meta != nil && len(t.Meta) == n {
+		outMeta := make([]EventMeta, 0, n)
+		outMeta = append(outMeta, t.Meta[:aStart]...)
+		outMeta = append(outMeta, t.Meta[bStart:bEnd]...)
+		outMeta = append(outMeta, t.Meta[aEnd:bStart]...)
+		outMeta = append(outMeta, t.Meta[aStart:aEnd]...)
+		outMeta = append(outMeta, t.Meta[bEnd:]...)
+		out.Meta = outMeta
+	}
+	return out
+}
+
+// balanceSpanSlice extracts src from t, appending balancing PopSpan events
+// whenever balanceOpen is true and src is an unclosed Open span from an
+// aborted prefix trace.
+func balanceSpanSlice(t Tape, src ir.SpanNode, balanceOpen bool) ([]ir.Event, []EventMeta) {
+	srcSlice := t.Events[src.Start:src.End]
+	var srcMeta []EventMeta
+	if t.Meta != nil && len(t.Meta) == len(t.Events) {
+		srcMeta = t.Meta[src.Start:src.End]
+	}
+	if balanceOpen && src.Open {
+		openDepth := 0
+		for _, ev := range srcSlice {
+			switch ev.Kind {
+			case ir.EvPushSpan:
+				openDepth++
+			case ir.EvPopSpan:
+				if openDepth > 0 {
+					openDepth--
+				}
+			}
+		}
+		if openDepth > 0 {
+			balEv := make([]ir.Event, 0, len(srcSlice)+openDepth)
+			balEv = append(balEv, srcSlice...)
+			var balMeta []EventMeta
+			if srcMeta != nil {
+				balMeta = make([]EventMeta, 0, len(srcMeta)+openDepth)
+				balMeta = append(balMeta, srcMeta...)
+			}
+			for range openDepth {
+				balEv = append(balEv, ir.PopSpanEvent())
+				if balMeta != nil {
+					balMeta = append(balMeta, EventMeta{})
+				}
+			}
+			return balEv, balMeta
+		}
+	}
+	return srcSlice, srcMeta
+}
+
+// ReplaceSpan returns a cloned Tape with dst replaced by src. If dst is closed
+// and src is open (from a prefix trace), balancing PopSpan events are appended
+// so the resulting tape stays balanced.
+func ReplaceSpan(t Tape, dst, src ir.SpanNode) Tape {
+	ev, meta := balanceSpanSlice(t, src, !dst.Open)
+	return Splice(t, dst.Start, dst.End, ev, meta)
+}
+
+func appendClonedEvents(dst, src []ir.Event) []ir.Event {
+	for _, ev := range src {
+		if ev.Kind == ir.EvBytes {
+			cp := make([]byte, len(ev.BytesVal))
+			copy(cp, ev.BytesVal)
+			ev.BytesVal = cp
+		}
+		dst = append(dst, ev)
+	}
+	return dst
+}
+
+func metaSliceAt(meta []EventMeta, i int) EventMeta {
+	if i < len(meta) {
+		return meta[i]
+	}
+	return EventMeta{}
+}
+
+// compareEventSlices defines a strict, deterministic total order over Choice-IR
+// event sequences evaluated against the destination slot's metadata dstMeta.
+// Evaluating both candidates against the destination slot ensures Pass 5A
+// element deduplication and adjacent swaps strictly decrease the lexicographic
+// slot-target key aligned with Pass 4 and Pass 6, preventing regression and
+// oscillation on heterogeneous collections (such as DepSlice).
+func compareEventSlices(a, b []ir.Event, dstMeta []EventMeta) int {
+	if c := cmp.Compare(len(a), len(b)); c != 0 {
+		return c
+	}
+	for i := range a {
+		if c := compareEvents(a[i], b[i], metaSliceAt(dstMeta, i)); c != 0 {
+			return c
+		}
+	}
+	return 0
+}
+
+func compareEvents(a, b ir.Event, dstMeta EventMeta) int {
+	if c := cmp.Compare(a.Kind, b.Kind); c != 0 {
+		return c
+	}
+	switch a.Kind {
+	case ir.EvPushSpan:
+		return cmp.Or(cmp.Compare(a.SpanKind, b.SpanKind), strings.Compare(a.Tag, b.Tag))
+	case ir.EvPopSpan:
+		return 0
+	case ir.EvBool:
+		if a.BoolVal == b.BoolVal {
+			return 0
+		}
+		if !a.BoolVal {
+			return -1
+		}
+		return 1
+	case ir.EvInt:
+		dA, sA := intOrderKey(a.IntVal, dstMeta)
+		dB, sB := intOrderKey(b.IntVal, dstMeta)
+		return cmp.Or(cmp.Compare(dA, dB), cmp.Compare(sA, sB), cmp.Compare(a.IntVal, b.IntVal))
+	case ir.EvUint:
+		dA, sA := uintOrderKey(a.UintVal, dstMeta)
+		dB, sB := uintOrderKey(b.UintVal, dstMeta)
+		return cmp.Or(cmp.Compare(dA, dB), cmp.Compare(sA, sB), cmp.Compare(a.UintVal, b.UintVal))
+	case ir.EvChoice:
+		illA, armA := choiceOrderKey(a.UintVal, dstMeta)
+		illB, armB := choiceOrderKey(b.UintVal, dstMeta)
+		return cmp.Or(cmp.Compare(illA, illB), cmp.Compare(armA, armB))
+	case ir.EvFloat32:
+		return compareFloatEvents(32, a.UintVal, b.UintVal, dstMeta)
+	case ir.EvFloat64:
+		return compareFloatEvents(64, a.UintVal, b.UintVal, dstMeta)
+	case ir.EvBytes:
+		minL := 0
+		if dstMeta.hasBounds {
+			minL = int(dstMeta.lo)
+		}
+		effA, effB := max(len(a.BytesVal), minL), max(len(b.BytesVal), minL)
+		if c := cmp.Compare(effA, effB); c != 0 {
+			return c
+		}
+		tgt := byte(0)
+		if dstMeta.byteAlpha != nil && dstMeta.byteAlpha.Len() > 0 {
+			tgt = dstMeta.byteAlpha.Target()
+		}
+		limit := max(len(a.BytesVal), len(b.BytesVal))
+		for i := range limit {
+			ba, bb := tgt, tgt
+			if i < len(a.BytesVal) {
+				ba = a.BytesVal[i]
+			}
+			if i < len(b.BytesVal) {
+				bb = b.BytesVal[i]
+			}
+			if c := cmp.Compare(byteOrderKey(dstMeta, ba), byteOrderKey(dstMeta, bb)); c != 0 {
+				return c
+			}
+		}
+		shortA, shortB := 0, 0
+		if len(a.BytesVal) < minL {
+			shortA = 1
+		}
+		if len(b.BytesVal) < minL {
+			shortB = 1
+		}
+		return cmp.Or(cmp.Compare(shortA, shortB), cmp.Compare(len(a.BytesVal), len(b.BytesVal)), slices.Compare(a.BytesVal, b.BytesVal))
+	case ir.EvRunes:
+		minL := 0
+		if dstMeta.hasBounds {
+			minL = int(dstMeta.lo)
+		}
+		lenA, lenB := utf8.RuneCountInString(a.StrVal), utf8.RuneCountInString(b.StrVal)
+		effA, effB := max(lenA, minL), max(lenB, minL)
+		if c := cmp.Compare(effA, effB); c != 0 {
+			return c
+		}
+		alpha := ir.UTF8Alphabet()
+		if dstMeta.runeAlpha != nil && dstMeta.runeAlpha.Len() > 0 {
+			alpha = *dstMeta.runeAlpha
+		}
+		tgt := alpha.Target()
+		sa, sb := a.StrVal, b.StrVal
+		for len(sa) > 0 || len(sb) > 0 {
+			rA, rB := tgt, tgt
+			if len(sa) > 0 {
+				var wA int
+				rA, wA = utf8.DecodeRuneInString(sa)
+				sa = sa[wA:]
+			}
+			if len(sb) > 0 {
+				var wB int
+				rB, wB = utf8.DecodeRuneInString(sb)
+				sb = sb[wB:]
+			}
+			if c := cmp.Compare(runeOrderKey(alpha, rA), runeOrderKey(alpha, rB)); c != 0 {
+				return c
+			}
+		}
+		shortA, shortB := 0, 0
+		if lenA < minL {
+			shortA = 1
+		}
+		if lenB < minL {
+			shortB = 1
+		}
+		return cmp.Or(cmp.Compare(shortA, shortB), cmp.Compare(lenA, lenB), strings.Compare(a.StrVal, b.StrVal))
+	default:
+		return 0
+	}
+}
+
+func intOrderKey(v int64, m EventMeta) (dist uint64, side int) {
+	tgt := int64(0)
+	if m.hasBounds && int64(m.lo) <= int64(m.hi) {
+		tgt = clampInt64(int64(m.target), int64(m.lo), int64(m.hi))
+	}
+	if v < tgt {
+		side = 1
+	}
+	return absDiffU64(int64ToU64(v), int64ToU64(tgt)), side
+}
+
+func uintOrderKey(v uint64, m EventMeta) (dist uint64, side int) {
+	tgt := uint64(0)
+	if m.hasBounds && m.lo <= m.hi {
+		tgt = clampUint64(m.target, m.lo, m.hi)
+	}
+	if v < tgt {
+		side = 1
+	}
+	return absDiffU64(v, tgt), side
+}
+
+func floatOrderKey(bits uint8, raw uint64, m EventMeta) (class uint8, dist uint64, side uint8, mag uint64, sign uint8) {
+	var isNaN bool
+	if bits == 32 {
+		u := uint32(raw)
+		mag = uint64(u &^ (1 << 31))
+		sign = uint8(u >> 31)
+		isNaN = mag > 0x7f800000
+	} else {
+		mag = raw &^ (uint64(1) << 63)
+		sign = uint8(raw >> 63)
+		isNaN = mag > 0x7ff0000000000000
+	}
+	if isNaN {
+		return 1, mag, sign, mag, sign
+	}
+	if m.hasBounds {
+		if spaceMax, ok := ir.FloatMaxRank(bits, m.flags); ok && m.lo <= m.hi && m.hi <= spaceMax {
+			tgtR, _ := ir.FloatShrinkTargetRank(bits, m.flags, m.lo, m.hi)
+			if r, okR := rawBitsToRank(bits, m.flags, raw); okR {
+				if r < tgtR {
+					side = 1
+				}
+				return 0, absDiffU64(r, tgtR), side, mag, sign
+			}
+			return 2, mag, sign, mag, sign
+		}
+	}
+	return 0, mag, sign, mag, sign
+}
+
+func compareFloatEvents(bits uint8, rawA, rawB uint64, dstMeta EventMeta) int {
+	cA, dA, sA, mA, sgA := floatOrderKey(bits, rawA, dstMeta)
+	cB, dB, sB, mB, sgB := floatOrderKey(bits, rawB, dstMeta)
+	return cmp.Or(
+		cmp.Compare(cA, cB),
+		cmp.Compare(dA, dB),
+		cmp.Compare(sA, sB),
+		cmp.Compare(mA, mB),
+		cmp.Compare(sgA, sgB),
+	)
+}
+
+func choiceOrderKey(v uint64, m EventMeta) (illegal uint8, arm uint64) {
+	if len(m.choiceWeights) > 0 && (v >= uint64(len(m.choiceWeights)) || m.choiceWeights[v] == 0) {
+		return 1, v
+	}
+	return 0, v
+}
+
+func byteOrderKey(m EventMeta, b byte) uint64 {
+	if m.byteAlpha != nil && m.byteAlpha.Len() > 0 {
+		if idx, ok := m.byteAlpha.IndexOf(b); ok {
+			return idx
+		}
+		return 256 + uint64(b)
+	}
+	return uint64(b)
+}
+
+func runeOrderKey(alpha ir.RuneAlphabet, r rune) uint64 {
+	if ord, ok := runeShrinkOrder(alpha, r); ok {
+		return ord
+	}
+	return math.MaxUint64 - uint64(utf8.MaxRune) + uint64(r)
+}
+
+func clampInt64(v, minV, maxV int64) int64 {
+	if v < minV {
+		return minV
+	}
+	if v > maxV {
+		return maxV
+	}
+	return v
+}
+
+func clampUint64(v, minV, maxV uint64) uint64 {
+	if v < minV {
+		return minV
+	}
+	if v > maxV {
+		return maxV
+	}
+	return v
+}
+
+func int64ToU64(v int64) uint64 {
+	return uint64(v) ^ (uint64(1) << 63)
+}
+
+func u64ToInt64(u uint64) int64 {
+	return int64(u ^ (uint64(1) << 63))
+}

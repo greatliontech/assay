@@ -17,7 +17,7 @@ import (
 // Replay wire protocol constants ("assay1:...").
 const (
 	TokenPrefix          = "assay1:"
-	MinHeaderSize        = 10       // 1B flags + 8B EnclosingFuncHash + >=1B TestName length uvarint
+	MinHeaderSize        = 10      // 1B flags + 8B EnclosingFuncHash + >=1B TestName length uvarint
 	MaxDecompressedBytes = 1 << 20 // 1 MiB compression gate and bomb cap
 
 	flagPrefix   byte = 1 << 0
