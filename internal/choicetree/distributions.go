@@ -237,6 +237,99 @@ func SampleU64(rng *rand.Rand, lo, hi, target uint64, dist NumDist) uint64 {
 	return SampleBiasedU64(rng, lo, hi, target)
 }
 
+// SampleUniformFloatRank draws a dense legal rank in [minRank, maxRank] whose
+// floating-point value is uniformly distributed across the finite real interval
+// [val(minRank), val(maxRank)], falling back to uniform rank sampling when
+// endpoints are non-finite, out of domain, or equal in real value (such as [-0.0, +0.0]).
+func SampleUniformFloatRank(rng *rand.Rand, bits uint8, flags ir.FloatFlags, minRank, maxRank uint64) uint64 {
+	if maxRank <= minRank {
+		return minRank
+	}
+	var lo, hi float64
+	var ok bool
+	switch bits {
+	case 32:
+		lo32, _ := ir.RankToFloat32(minRank, flags)
+		var hi32 float32
+		hi32, ok = ir.RankToFloat32(maxRank, flags)
+		lo, hi = float64(lo32), float64(hi32)
+	case 64:
+		lo, _ = ir.RankToFloat64(minRank, flags)
+		hi, ok = ir.RankToFloat64(maxRank, flags)
+	}
+	if !ok || math.IsNaN(hi) || math.IsInf(lo, -1) || math.IsInf(hi, 1) || lo == hi {
+		return SampleUniformU64(rng, minRank, maxRank)
+	}
+	const invMax53 = 1.0 / float64((uint64(1)<<53)-1)
+	u := float64(rng.Uint64()>>11) * invMax53
+	x := interpolateUniformFloat(u, lo, hi)
+	return nearestLegalFloatRank(bits, flags, x, minRank, maxRank)
+}
+
+func interpolateUniformFloat(u, lo, hi float64) float64 {
+	if u == 0 {
+		return lo
+	}
+	span := hi - lo
+	if math.IsInf(span, 0) {
+		return (1.0-u)*lo + u*hi
+	}
+	var x float64
+	if u <= 0.5 {
+		x = lo + u*span
+	} else {
+		x = hi - (1.0-u)*span
+	}
+	if x == 0 && u < (-lo)/span {
+		return math.Copysign(0, -1)
+	}
+	return x
+}
+
+func nearestLegalFloatRank(bits uint8, flags ir.FloatFlags, x float64, minRank, maxRank uint64) uint64 {
+	if bits == 32 {
+		f32 := float32(x)
+		r, ok := ir.Float32ToRank(f32, flags)
+		if !ok {
+			r = roundSubnormalGapRank(32, flags, float64(f32), 0x1p-127)
+		}
+		return min(max(r, minRank), maxRank)
+	}
+	r, ok := ir.Float64ToRank(x, flags)
+	if !ok {
+		r = roundSubnormalGapRank(64, flags, x, 0x1p-1023)
+	}
+	return min(max(r, minRank), maxRank)
+}
+
+func roundSubnormalGapRank(bits uint8, flags ir.FloatFlags, v, halfMinNorm float64) uint64 {
+	negZero, _ := ir.FloatNegZeroRank(bits, flags)
+	if v < 0 {
+		if v <= -halfMinNorm {
+			return negZero - 1
+		}
+		return negZero
+	}
+	if v >= halfMinNorm {
+		return negZero + 2
+	}
+	return negZero + 1
+}
+
+// SampleFloatRank draws a dense legal float rank in [minRank, maxRank] using
+// real-interval uniform sampling for DistUniform or target-biased rank sampling
+// for DistBiased.
+func SampleFloatRank(rng *rand.Rand, bits uint8, flags ir.FloatFlags, minRank, maxRank uint64, dist NumDist) uint64 {
+	if dist == DistUniform {
+		return SampleUniformFloatRank(rng, bits, flags, minRank, maxRank)
+	}
+	target, ok := ir.FloatShrinkTargetRank(bits, flags, minRank, maxRank)
+	if !ok {
+		return minRank
+	}
+	return SampleBiasedU64(rng, minRank, maxRank, target)
+}
+
 // SampleLen draws a length in [minLen, maxLen] obeying dist while guaranteeing
 // strictly positive probability across the full [minLen, maxLen] range.
 // Invalid bounds (minLen < 0 || maxLen < minLen) return 0 without panicking.

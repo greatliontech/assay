@@ -597,6 +597,21 @@ func TestSynchronizedDiagonalAndOffDiagonalBoundaryPhase(t *testing.T) {
 		}
 	}
 
+	loF32B, hiF32B, _ := ir.Float32RangeBounds(-10.0, 10.0, ir.FloatSubnormal)
+	f32Bounds := ir.FloatBoundaryRanks(32, ir.FloatSubnormal, loF32B, hiF32B)
+	f32Tree := NewTree()
+	for trial := range 3 {
+		wf32 := f32Tree.StartTrial(rng, trial, 10, false)
+		a, err := wf32.ChooseFloatRank(32, ir.FloatSubnormal, loF32B, hiF32B, DistBiased)
+		if err != nil {
+			t.Fatalf("ChooseFloatRank32(FloatSubnormal) boundary trial %d: %v", trial, err)
+		}
+		wf32.Commit()
+		if a != f32Bounds[trial] {
+			t.Fatalf("ChooseFloatRank32(FloatSubnormal, DistBiased) trial %d = %d, want %d", trial, a, f32Bounds[trial])
+		}
+	}
+
 	lenSmallTree := NewTree()
 	for trial, want := range []int{0, 1, 100, 50} {
 		wl := lenSmallTree.StartTrial(rng, trial, 10, false)
@@ -1453,6 +1468,32 @@ func TestSamplingDistributionsCoverage(t *testing.T) {
 		t.Fatalf("ChooseFloatRank(DistBiased) landed near target rank only %d/%d times", fNear, walkTrials)
 	}
 
+	loF32Bias, hiF32Bias, _ := ir.Float32RangeBounds(-1e6, 1e6, ir.FloatSubnormal)
+	tgtF32Bias, _ := ir.FloatShrinkTargetRank(32, ir.FloatSubnormal, loF32Bias, hiF32Bias)
+	f32BiasTree := NewTree()
+	f32Near := 0
+	for trial := range walkTrials {
+		w := f32BiasTree.StartTrial(rng, trial, 0, false)
+		rk, err := w.ChooseFloatRank(32, ir.FloatSubnormal, loF32Bias, hiF32Bias, DistBiased)
+		if err != nil {
+			t.Fatalf("biased 32-bit ChooseFloatRank trial %d: %v", trial, err)
+		}
+		w.Commit()
+		var d uint64
+		if rk >= tgtF32Bias {
+			d = rk - tgtF32Bias
+		} else {
+			d = tgtF32Bias - rk
+		}
+		if d <= 1<<18 {
+			f32Near++
+		}
+	}
+	if f32Near < 20 {
+		t.Fatalf("ChooseFloatRank(32, FloatSubnormal, DistBiased) landed near target rank only %d/%d times",
+			f32Near, walkTrials)
+	}
+
 	lenTree := NewTree()
 	lenSum := 0
 	for trial := range walkTrials {
@@ -1564,13 +1605,27 @@ func TestSamplingDistributionsCoverage(t *testing.T) {
 
 	uFTree := NewTree()
 	uFNear := 0
+	var uFQ [4]int
 	for trial := range walkTrials {
-		w := uFTree.StartTrial(rng, trial, 0, false)
+		// Use non-zero boundaryTrials (walkTrials/4) to verify DistUniform suppresses
+		// FloatBoundaryRanks even when w.inBoundaryPhase() is true.
+		w := uFTree.StartTrial(rng, trial, walkTrials/4, false)
 		rk, err := w.ChooseFloatRank(64, 0, loF, hiF, DistUniform)
 		if err != nil {
 			t.Fatalf("uniform ChooseFloatRank trial %d: %v", trial, err)
 		}
 		w.Commit()
+		fv, _ := ir.RankToFloat64(rk, 0)
+		switch {
+		case fv < -5e5:
+			uFQ[0]++
+		case fv < 0:
+			uFQ[1]++
+		case fv < 5e5:
+			uFQ[2]++
+		default:
+			uFQ[3]++
+		}
 		var d uint64
 		if rk >= tgtF {
 			d = rk - tgtF
@@ -1581,8 +1636,49 @@ func TestSamplingDistributionsCoverage(t *testing.T) {
 			uFNear++
 		}
 	}
-	if uFNear > 5 {
-		t.Fatalf("ChooseFloatRank(DistUniform) over-concentrated near target rank: %d/%d", uFNear, walkTrials)
+	if uFNear != 0 {
+		t.Fatalf("ChooseFloatRank(DistUniform) leaked boundary/target bias near +0.0: %d/%d", uFNear, walkTrials)
+	}
+	for qi, c := range uFQ {
+		if c < walkTrials/8 || c > (3*walkTrials)/8 {
+			t.Fatalf("ChooseFloatRank(DistUniform) [-1e6,1e6] quartile %d count = %d/%d (quartiles=%v), want real-interval uniform",
+				qi, c, walkTrials, uFQ)
+		}
+	}
+
+	// Verify 32-bit + non-zero FloatSubnormal flags pass through ChooseFloatRank(..., DistUniform)
+	// across a multi-exponent zero-straddling interval [-1000, +1000] (where bits->64 collapses outer
+	// quartiles to ~0 and flags->0 skews positive ranks to ~80%).
+	loMulti32, hiMulti32, _ := ir.Float32RangeBounds(-1000.0, 1000.0, ir.FloatSubnormal)
+	uF32Tree := NewTree()
+	var uF32Q [4]int
+	for trial := range walkTrials {
+		w := uF32Tree.StartTrial(rng, trial, walkTrials/4, false)
+		rk, err := w.ChooseFloatRank(32, ir.FloatSubnormal, loMulti32, hiMulti32, DistUniform)
+		if err != nil {
+			t.Fatalf("uniform 32-bit subnormal ChooseFloatRank trial %d: %v", trial, err)
+		}
+		w.Commit()
+		fv, ok := ir.RankToFloat32(rk, ir.FloatSubnormal)
+		if !ok || fv < -1000.0 || fv > 1000.0 {
+			t.Fatalf("32-bit subnormal ChooseFloatRank rank %d decoded to (%v,%v)", rk, fv, ok)
+		}
+		switch {
+		case fv < -500.0:
+			uF32Q[0]++
+		case fv < 0:
+			uF32Q[1]++
+		case fv < 500.0:
+			uF32Q[2]++
+		default:
+			uF32Q[3]++
+		}
+	}
+	for qi, c := range uF32Q {
+		if c < 30 || c > 75 {
+			t.Fatalf("ChooseFloatRank(32, FloatSubnormal, DistUniform) [-1000,1000] quartile %d = %d/%d (quartiles=%v)",
+				qi, c, walkTrials, uF32Q)
+		}
 	}
 
 	uLenTree := NewTree()

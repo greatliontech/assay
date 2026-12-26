@@ -134,7 +134,10 @@ func TestMustExhaustRefusalFaultMatrix(t *testing.T) {
 		if r, err := we.ChooseFloatRank(64, 0, lo, lo, DistBiased); err != nil || r != lo {
 			t.Fatalf("MustExhaust singleton FloatRank = (%d,%v)", r, err)
 		}
-		_, err := we.ChooseFloatRank(64, 0, lo, hi, DistBiased)
+		rBad, err := we.ChooseFloatRank(64, 0, lo, hi, DistBiased)
+		if rBad != 0 {
+			t.Fatalf("MustExhaust non-singleton FloatRank returned non-zero %d on error", rBad)
+		}
 		assertRefusal(t, err, ErrNonSingletonFloat)
 	})
 
@@ -207,8 +210,23 @@ func TestMustExhaustRefusalFaultMatrix(t *testing.T) {
 		assertRefusal(t, err, ErrDomainExhausted)
 		_, err = we.ChooseUint(10, 5, 0, DistUniform)
 		assertRefusal(t, err, ErrDomainExhausted)
-		_, err = we.ChooseFloatRank(16, 0, 0, 1, DistUniform)
+		rBadBits, err := we.ChooseFloatRank(16, 0, 0, 1, DistUniform)
+		if rBadBits != 0 {
+			t.Fatalf("ChooseFloatRank invalid bits returned non-zero %d on error", rBadBits)
+		}
 		assertRefusal(t, err, ErrDomainExhausted)
+
+		// Paired valid vs out-of-space (bits, flags) validation at ChooseFloatRank entry.
+		max64Sub, _ := ir.FloatMaxRank(64, ir.FloatSubnormal)
+		if _, err := we.ChooseFloatRank(64, ir.FloatSubnormal, max64Sub-1, max64Sub, DistUniform); err != nil {
+			t.Fatalf("valid ChooseFloatRank(64, FloatSubnormal) at spaceMax failed: %v", err)
+		}
+		if rOutFlags, err := we.ChooseFloatRank(64, 0, max64Sub-1, max64Sub, DistUniform); rOutFlags != 0 || err != ErrDomainExhausted {
+			t.Fatalf("ChooseFloatRank(64, 0) above flags=0 spaceMax = (%d, %v), want (0, ErrDomainExhausted)", rOutFlags, err)
+		}
+		if rOut32, err := we.ChooseFloatRank(32, ir.FloatSubnormal, max64Sub-1, max64Sub, DistUniform); rOut32 != 0 || err != ErrDomainExhausted {
+			t.Fatalf("ChooseFloatRank(32, FloatSubnormal) above 32-bit spaceMax = (%d, %v), want (0, ErrDomainExhausted)", rOut32, err)
+		}
 		_, err = we.ChooseLen(-1, 5, LenSmall)
 		assertRefusal(t, err, ErrDomainExhausted)
 		_, err = we.ChooseLen(5, 2, LenSmall)

@@ -567,8 +567,7 @@ func (w *WalkCursor) ChooseUint(minV, maxV, target uint64, dist NumDist) (uint64
 // Under MustExhaust, any non-singleton float domain (minRank < maxRank) refuses
 // immediately with ErrNonSingletonFloat; singletons return minRank with zero choices.
 func (w *WalkCursor) ChooseFloatRank(bits uint8, flags ir.FloatFlags, minRank, maxRank uint64, dist NumDist) (uint64, error) {
-	target, ok := ir.FloatShrinkTargetRank(bits, flags, minRank, maxRank)
-	if !ok {
+	if _, ok := ir.FloatShrinkTargetRank(bits, flags, minRank, maxRank); !ok {
 		return 0, ErrDomainExhausted
 	}
 	if minRank == maxRank {
@@ -582,13 +581,12 @@ func (w *WalkCursor) ChooseFloatRank(bits uint8, flags ir.FloatFlags, minRank, m
 	if w.hasActiveHint() {
 		hintU, hasHint = w.hint.HintFloatRank(bits, flags, minRank, maxRank)
 	}
-	var sampleFn func(*rand.Rand) uint64
 	var bounds []uint64
-	if dist == DistBiased {
-		sampleFn = func(r *rand.Rand) uint64 { return SampleBiasedU64(r, minRank, maxRank, target) }
-		if w.inBoundaryPhase() {
-			bounds = ir.FloatBoundaryRanks(bits, flags, minRank, maxRank)
-		}
+	if dist == DistBiased && w.inBoundaryPhase() {
+		bounds = ir.FloatBoundaryRanks(bits, flags, minRank, maxRank)
+	}
+	sampleFn := func(r *rand.Rand) uint64 {
+		return SampleFloatRank(r, bits, flags, minRank, maxRank, dist)
 	}
 	return w.chooseU64(minRank, maxRank, hintU, hasHint, sampleFn, bounds)
 }
