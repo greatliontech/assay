@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"math"
+	"math/rand/v2"
 	"reflect"
 	"regexp"
 	"runtime"
@@ -18,102 +19,18 @@ import (
 // Constructive ground-truth models and exhaustive discrete matrices.
 
 func TestFloatRankExactCountsAndOrigins(t *testing.T) {
-	// Verify exact global origin (rank 0) and exact counts across all 8 flag combos.
+	// Verify exact global origin (rank 0), closed-form IEEE-754 layout counts,
+	// normal/subnormal adjacency, disabled-class rejections, and signaling-NaN
+	// canonicalization across all 8 flag combinations.
 	for _, flags := range []FloatFlags{
 		0, FloatSubnormal, FloatInf, FloatNaN,
 		FloatSubnormal | FloatInf, FloatSubnormal | FloatNaN, FloatInf | FloatNaN,
 		FloatSubnormal | FloatInf | FloatNaN,
 	} {
-		// Exact closed-form counts derived directly from IEEE-754 layout (REQ-eng-float-rank).
-		var infOff, nanOff uint64
-		if flags&FloatInf != 0 {
-			infOff = 1
-		}
-		if flags&FloatNaN != 0 {
-			nanOff = 1
-		}
-		var sub32Cnt, sub64Cnt uint64
-		if flags&FloatSubnormal != 0 {
-			sub32Cnt = (uint64(1) << 23) - 1
-			sub64Cnt = (uint64(1) << 52) - 1
-		}
-		const (
-			norm32Cnt = uint64(0xfe) << 23
-			norm64Cnt = uint64(0x7fe) << 52
-		)
-		wantNegZ32 := infOff + norm32Cnt + sub32Cnt
-		wantPosZ32 := wantNegZ32 + 1
-		wantMaxR32 := 2*infOff + 2*norm32Cnt + 2*sub32Cnt + 1 + nanOff
-		if got, ok := FloatNegZeroRank(32, flags); !ok || got != wantNegZ32 {
-			t.Fatalf("f32 flags=%d negZeroRank = (%d,%v), want %d", flags, got, ok, wantNegZ32)
-		}
-		if got, ok := FloatPosZeroRank(32, flags); !ok || got != wantPosZ32 {
-			t.Fatalf("f32 flags=%d posZeroRank = (%d,%v), want %d", flags, got, ok, wantPosZ32)
-		}
-		if got, ok := FloatMaxRank(32, flags); !ok || got != wantMaxR32 {
-			t.Fatalf("f32 flags=%d maxRank = (%d,%v), want %d", flags, got, ok, wantMaxR32)
-		}
-		if flags&FloatSubnormal != 0 {
-			// Verify +/-maxSubnormal and +/-minNormal are distinct and strictly adjacent.
-			rNegNorm, ok1 := Float32ToRank(-math.Float32frombits(f32MinNormal), flags)
-			rNegSub, ok2 := Float32ToRank(-math.Float32frombits(f32MinNormal-1), flags)
-			rPosSub, ok3 := Float32ToRank(math.Float32frombits(f32MinNormal-1), flags)
-			rPosNorm, ok4 := Float32ToRank(math.Float32frombits(f32MinNormal), flags)
-			if !ok1 || !ok2 || !ok3 || !ok4 || rNegSub != rNegNorm+1 || rPosNorm != rPosSub+1 {
-				t.Fatalf("f32 flags=%d normal/subnormal transition broken: -norm=%d -sub=%d +sub=%d +norm=%d",
-					flags, rNegNorm, rNegSub, rPosSub, rPosNorm)
-			}
-		}
-
-		// Float32
-		r0, ok := RankToFloat32(0, flags)
-		if !ok {
-			t.Fatalf("f32 rank 0 failed flags=%d", flags)
-		}
-		if flags&FloatInf != 0 {
-			if !math.IsInf(float64(r0), -1) {
-				t.Fatalf("f32 flags=%d rank 0 = %v, want -Inf", flags, r0)
-			}
-		} else if r0 != -math.MaxFloat32 {
-			t.Fatalf("f32 flags=%d rank 0 = %v, want -MaxFloat32", flags, r0)
-		}
+		checkedFloatRank(t, 32, flags, nil)
+		checkedFloatRank(t, 64, flags, nil)
 
 		maxR32, _ := FloatMaxRank(32, flags)
-		top32, ok := RankToFloat32(maxR32, flags)
-		if !ok {
-			t.Fatalf("f32 maxRank decode failed flags=%d", flags)
-		}
-		switch {
-		case flags&FloatNaN != 0:
-			if math.Float32bits(top32) != CanonicalNaN32Bits {
-				t.Fatalf("f32 flags=%d top bits=%08x want canonical NaN", flags, math.Float32bits(top32))
-			}
-		case flags&FloatInf != 0:
-			if !math.IsInf(float64(top32), +1) {
-				t.Fatalf("f32 flags=%d top=%v want +Inf", flags, top32)
-			}
-		default:
-			if top32 != math.MaxFloat32 {
-				t.Fatalf("f32 flags=%d top=%v want +MaxFloat32", flags, top32)
-			}
-		}
-
-		// Verify illegal values are rejected when their flag is clear.
-		sub32 := math.Float32frombits(1)
-		if _, ok := Float32ToRank(sub32, flags); ok != (flags&FloatSubnormal != 0) {
-			t.Fatalf("f32 +subnormal legality mismatch flags=%d: got %v", flags, ok)
-		}
-		if _, ok := Float32ToRank(-sub32, flags); ok != (flags&FloatSubnormal != 0) {
-			t.Fatalf("f32 -subnormal legality mismatch flags=%d: got %v", flags, ok)
-		}
-		if _, ok := Float32ToRank(float32(math.Inf(1)), flags); ok != (flags&FloatInf != 0) {
-			t.Fatalf("f32 +Inf legality mismatch flags=%d: got %v", flags, ok)
-		}
-		if _, ok := Float32ToRank(float32(math.Inf(-1)), flags); ok != (flags&FloatInf != 0) {
-			t.Fatalf("f32 -Inf legality mismatch flags=%d: got %v", flags, ok)
-		}
-		// Non-canonical signaling NaN still maps to the canonical NaN rank when FloatNaN is enabled,
-		// and CanonicalFloat32Bits / Float32Event normalize it directly.
 		sNaN32 := math.Float32frombits(0x7f800001)
 		if CanonicalFloat32Bits(sNaN32) != CanonicalNaN32Bits {
 			t.Fatalf("CanonicalFloat32Bits(sNaN32) = %08x", CanonicalFloat32Bits(sNaN32))
@@ -125,69 +42,7 @@ func TestFloatRankExactCountsAndOrigins(t *testing.T) {
 			t.Fatalf("f32 NaN legality mismatch flags=%d: got (%d,%v)", flags, r, ok)
 		}
 
-		// Float64 exact closed-form counts, origin & top.
-		wantNegZ64 := infOff + norm64Cnt + sub64Cnt
-		wantPosZ64 := wantNegZ64 + 1
-		wantMaxR64 := 2*infOff + 2*norm64Cnt + 2*sub64Cnt + 1 + nanOff
-		if got, ok := FloatNegZeroRank(64, flags); !ok || got != wantNegZ64 {
-			t.Fatalf("f64 flags=%d negZeroRank = (%d,%v), want %d", flags, got, ok, wantNegZ64)
-		}
-		if got, ok := FloatPosZeroRank(64, flags); !ok || got != wantPosZ64 {
-			t.Fatalf("f64 flags=%d posZeroRank = (%d,%v), want %d", flags, got, ok, wantPosZ64)
-		}
-		if got, ok := FloatMaxRank(64, flags); !ok || got != wantMaxR64 {
-			t.Fatalf("f64 flags=%d maxRank = (%d,%v), want %d", flags, got, ok, wantMaxR64)
-		}
-		if flags&FloatSubnormal != 0 {
-			rNegNorm, ok1 := Float64ToRank(-math.Float64frombits(f64MinNormal), flags)
-			rNegSub, ok2 := Float64ToRank(-math.Float64frombits(f64MinNormal-1), flags)
-			rPosSub, ok3 := Float64ToRank(math.Float64frombits(f64MinNormal-1), flags)
-			rPosNorm, ok4 := Float64ToRank(math.Float64frombits(f64MinNormal), flags)
-			if !ok1 || !ok2 || !ok3 || !ok4 || rNegSub != rNegNorm+1 || rPosNorm != rPosSub+1 {
-				t.Fatalf("f64 flags=%d normal/subnormal transition broken: -norm=%d -sub=%d +sub=%d +norm=%d",
-					flags, rNegNorm, rNegSub, rPosSub, rPosNorm)
-			}
-		}
-		r064, ok := RankToFloat64(0, flags)
-		if !ok {
-			t.Fatalf("f64 rank 0 failed flags=%d", flags)
-		}
-		if flags&FloatInf != 0 {
-			if !math.IsInf(r064, -1) {
-				t.Fatalf("f64 flags=%d rank 0 = %v, want -Inf", flags, r064)
-			}
-		} else if r064 != -math.MaxFloat64 {
-			t.Fatalf("f64 flags=%d rank 0 = %v, want -MaxFloat64", flags, r064)
-		}
 		maxR64, _ := FloatMaxRank(64, flags)
-		top64, _ := RankToFloat64(maxR64, flags)
-		switch {
-		case flags&FloatNaN != 0:
-			if math.Float64bits(top64) != CanonicalNaN64Bits {
-				t.Fatalf("f64 flags=%d top bits=%016x want canonical NaN", flags, math.Float64bits(top64))
-			}
-		case flags&FloatInf != 0:
-			if !math.IsInf(top64, +1) {
-				t.Fatalf("f64 flags=%d top=%v want +Inf", flags, top64)
-			}
-		default:
-			if top64 != math.MaxFloat64 {
-				t.Fatalf("f64 flags=%d top=%v want +MaxFloat64", flags, top64)
-			}
-		}
-		sub64 := math.Float64frombits(1)
-		if _, ok := Float64ToRank(sub64, flags); ok != (flags&FloatSubnormal != 0) {
-			t.Fatalf("f64 +subnormal legality mismatch flags=%d", flags)
-		}
-		if _, ok := Float64ToRank(-sub64, flags); ok != (flags&FloatSubnormal != 0) {
-			t.Fatalf("f64 -subnormal legality mismatch flags=%d", flags)
-		}
-		if _, ok := Float64ToRank(math.Inf(1), flags); ok != (flags&FloatInf != 0) {
-			t.Fatalf("f64 +Inf legality mismatch flags=%d", flags)
-		}
-		if _, ok := Float64ToRank(math.Inf(-1), flags); ok != (flags&FloatInf != 0) {
-			t.Fatalf("f64 -Inf legality mismatch flags=%d", flags)
-		}
 		sNaN64 := math.Float64frombits(0xfff0000000000001)
 		if CanonicalFloat64Bits(sNaN64) != CanonicalNaN64Bits {
 			t.Fatalf("CanonicalFloat64Bits(sNaN64) = %016x", CanonicalFloat64Bits(sNaN64))
@@ -640,6 +495,11 @@ func TestRuneTableNormalizationGroundTruth(t *testing.T) {
 			t.Fatalf("unicode.Lower mismatch at %U: got %v want %v", r, alphaLower.Contains(r), unicode.IsLower(r))
 		}
 	}
+
+	rng := rand.New(rand.NewPCG(0x7ab1e001, 0x7ab1e002))
+	for _, ra := range []RuneAlphabet{alpha1, alphaR32, alpha2, alphaNoA, alphaLower} {
+		checkedRuneAlphabetRank(t, ra, 2, rng)
+	}
 }
 
 func TestAlphabetIntersections(t *testing.T) {
@@ -702,6 +562,13 @@ func TestAlphabetIntersections(t *testing.T) {
 	if _, ok := FromRuneTables(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 'a', Hi: 'b', Stride: 1}}}).
 		Intersect(FromRuneTables(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 'x', Hi: 'y', Stride: 1}}})); ok {
 		t.Fatalf("disjoint interval x interval succeeded")
+	}
+
+	rng := rand.New(rand.NewPCG(0x117e25ec, 0x778899aa))
+	checkedByteAlphabetRank(t, inter, 3, rng)
+	checkedByteAlphabetRank(t, interAll, 3, rng)
+	for _, ra := range []RuneAlphabet{ri, rc1, rc2, rcc} {
+		checkedRuneAlphabetRank(t, ra, 2, rng)
 	}
 }
 
@@ -1009,6 +876,8 @@ func TestWireFormatGoldenBytesAndSeedingOracle(t *testing.T) {
 	if !bytes.Equal(tinyRaw, wantTinyRaw) {
 		t.Fatalf("EncodeToken literal bytes:\ngot:  %x\nwant: %x", tinyRaw, wantTinyRaw)
 	}
+	_ = checkedTokenCodec(t, Token{Target: wantTarget, Events: events})
+	_ = checkedTokenCodec(t, tinyTok)
 }
 
 func TestStripClosureSuffixAndRunFlagModels(t *testing.T) {

@@ -63,8 +63,8 @@ Derived from [docs/specs/README.md](../specs/README.md) (`54` requirements acros
 
 ## Chunk 9: Level-1 `internal/ir` — Self-Auditing Bijection & Wire-Codec Harness
 
-- [ ] Build `internal/ir/ir_harness_test.go` (`checkedFloatRank`, `checkedAlphabetRank`, `checkedTokenCodec`) and Level-0 single-fault-injection unit tests (`REQ-harn-stratification`, `REQ-harn-ir-auditors`)
-- [ ] Route `internal/ir` tests through the self-auditing wrappers, verify `~100%` `-coverprofile`, `GOARCH=386` vet/test, `gomutant ephemeral`, and bind `.stipulator/bindings/harn.textproto`
+- [x] Build `internal/ir/ir_harness_test.go` (`checkedFloatRank`, `checkedAlphabetRank`, `checkedTokenCodec`) and Level-0 single-fault-injection unit tests (`REQ-harn-stratification`, `REQ-harn-ir-auditors`)
+- [x] Route `internal/ir` tests through the self-auditing wrappers, verify `~100%` `-coverprofile`, `GOARCH=386` vet/test, `gomutant ephemeral`, and bind `.stipulator/bindings/harn.textproto`
 
 ## Chunk 10: Level-1 `internal/choicetree` — Self-Auditing Walk, Exhaustion & Patricia-Bound Harness
 

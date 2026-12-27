@@ -508,10 +508,7 @@ func TestHelpersAndIdentityContracts(t *testing.T) {
 			{Kind: EvFloat64, UintVal: 0xfff0000000000001},
 		},
 	}
-	dec, err := DecodeToken(EncodeToken(rawNaNTok))
-	if err != nil {
-		t.Fatalf("EncodeToken failed to canonicalize NaN bits: %v", err)
-	}
+	dec := checkedTokenCodec(t, rawNaNTok)
 	if dec.Events[0].UintVal != uint64(CanonicalNaN32Bits) || dec.Events[1].UintVal != CanonicalNaN64Bits {
 		t.Fatalf("decoded NaN bits not canonical: %x %x", dec.Events[0].UintVal, dec.Events[1].UintVal)
 	}
@@ -537,9 +534,8 @@ func TestSpanTreeLinearScaling(t *testing.T) {
 		t.Fatalf("BuildSpanTree scaling: ok=%v len=%d", ok, len(nodes))
 	}
 	tok := Token{Target: MakeTargetID("Scale", "pkg.Scale"), Events: events}
-	dec, err := DecodeToken(EncodeToken(tok))
-	if err != nil || len(dec.Events) != len(events) {
-		t.Fatalf("scaling wire round-trip failed: err=%v len=%d", err, len(dec.Events))
+	if dec := checkedTokenCodec(t, tok); len(dec.Events) != len(events) {
+		t.Fatalf("scaling wire round-trip failed: len=%d", len(dec.Events))
 	}
 
 	// Deep closure/wrapper suffix chains (K = 10,000 segments) must strip in O(N) time.

@@ -5,7 +5,6 @@ import (
 	"compress/flate"
 	"encoding/base64"
 	"encoding/binary"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -51,20 +50,18 @@ func TestDecodeTokenFaultMatrix(t *testing.T) {
 		},
 	}
 	validEncoded := EncodeToken(validTok)
-	if _, err := DecodeToken(validEncoded); err != nil {
-		t.Fatalf("validControl failed: %v", err)
-	}
+	_ = checkedTokenCodec(t, validTok)
 
 	// Paired positive header boundary controls:
 	// 1. Minimal 10-byte token (empty TestName == "", 0 events) MUST succeed.
 	emptyNameTok := Token{Target: MakeTargetID("", "pkg.TestMin")}
-	if dec, err := DecodeToken(EncodeToken(emptyNameTok)); err != nil || dec.Target != emptyNameTok.Target || len(dec.Events) != 0 {
-		t.Fatalf("minimal 10-byte empty-TestName control failed: err=%v dec=%+v", err, dec)
+	if dec := checkedTokenCodec(t, emptyNameTok); dec.Target != emptyNameTok.Target || len(dec.Events) != 0 {
+		t.Fatalf("minimal 10-byte empty-TestName control failed: dec=%+v", dec)
 	}
 	// 2. Multi-byte canonical uvarint TestName length (128 bytes -> [0x80, 0x01]) MUST succeed.
 	longNameTok := Token{Target: MakeTargetID(strings.Repeat("x", 128), "pkg.TestLong")}
-	if dec, err := DecodeToken(EncodeToken(longNameTok)); err != nil || dec.Target != longNameTok.Target {
-		t.Fatalf("128-byte TestName multi-byte uvarint control failed: err=%v dec=%+v", err, dec)
+	if dec := checkedTokenCodec(t, longNameTok); dec.Target != longNameTok.Target {
+		t.Fatalf("128-byte TestName multi-byte uvarint control failed: dec=%+v", dec)
 	}
 
 	// Build a valid deflated stream for trailing-byte and bomb controls.
@@ -477,35 +474,9 @@ func TestDecodeTokenFaultMatrix(t *testing.T) {
 	}
 	hdrLen := len(emptyHdrRaw)
 
-	checkDecodeErr := func(t *testing.T, tokStr string, wantKind DecodeErrorKind, wantOffset int, wantOpcode byte, wantSpan SpanKind, wantDepth int) {
-		t.Helper()
-		_, derr := DecodeToken(tokStr)
-		if derr == nil {
-			t.Fatalf("expected error %v, got nil", wantKind)
-		}
-		if !errors.Is(derr, wantKind) {
-			t.Fatalf("errors.Is(%v, %v) = false", derr, wantKind)
-		}
-		otherKind := ErrBadPrefix
-		if wantKind == ErrBadPrefix {
-			otherKind = ErrUnknownOpcode
-		}
-		if errors.Is(derr, otherKind) {
-			t.Fatalf("errors.Is(%v, %v) = true, want false", derr, otherKind)
-		}
-		var de *DecodeError
-		if !errors.As(derr, &de) {
-			t.Fatalf("error %T is not *DecodeError", derr)
-		}
-		if de.Kind != wantKind || de.Offset != wantOffset || de.Opcode != wantOpcode || de.Span != wantSpan || de.Depth != wantDepth {
-			t.Fatalf("DecodeError = %+v, want Kind=%v Offset=%d Opcode=0x%02x Span=%v Depth=%d",
-				de, wantKind, wantOffset, wantOpcode, wantSpan, wantDepth)
-		}
-	}
-
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			checkDecodeErr(t, tc.token, tc.wantKind, tc.wantOffset, tc.wantOpcode, tc.wantSpan, tc.wantDepth)
+			checkedMalformedTokenRejected(t, tc.token, tc.wantKind, tc.wantOffset, tc.wantOpcode, tc.wantSpan, tc.wantDepth)
 
 			// For every opcode-stream fault (wantOffset >= 0), prepend a 1-byte valid opcode
 			// (opBoolTrue) so non-zero Offset propagation is verified across every emitter.
@@ -516,7 +487,7 @@ func TestDecodeTokenFaultMatrix(t *testing.T) {
 				}
 				shiftedPayload := append([]byte{opBoolTrue}, origRaw[hdrLen:]...)
 				shiftedTok := rawWireToken(0, target, shiftedPayload)
-				checkDecodeErr(t, shiftedTok, tc.wantKind, tc.wantOffset+1, tc.wantOpcode, tc.wantSpan, tc.wantDepth)
+				checkedMalformedTokenRejected(t, shiftedTok, tc.wantKind, tc.wantOffset+1, tc.wantOpcode, tc.wantSpan, tc.wantDepth)
 			}
 		})
 	}
@@ -529,7 +500,8 @@ func TestEncodeTokenFlateGateOver1MiB(t *testing.T) {
 
 	// Exact 1 MiB compressible stream MUST set bit 1 and round-trip cleanly.
 	exactEvents := slices.Repeat([]Event{BoolEvent(true)}, MaxDecompressedBytes)
-	exactEnc := EncodeToken(Token{Target: target, Events: exactEvents})
+	exactTok := Token{Target: target, Events: exactEvents}
+	exactEnc := EncodeToken(exactTok)
 	exactRaw, err := base64.RawURLEncoding.Strict().DecodeString(exactEnc[len(TokenPrefix):])
 	if err != nil {
 		t.Fatalf("exact 1 MiB base64 decode failed: %v", err)
@@ -537,13 +509,14 @@ func TestEncodeTokenFlateGateOver1MiB(t *testing.T) {
 	if exactRaw[0]&flagDeflated == 0 {
 		t.Fatalf("EncodeToken failed to deflate exact 1 MiB compressible payload")
 	}
-	if dec, err := DecodeToken(exactEnc); err != nil || len(dec.Events) != MaxDecompressedBytes {
-		t.Fatalf("DecodeToken rejected exact 1 MiB token: err=%v len=%d", err, len(dec.Events))
+	if dec := checkedTokenCodec(t, exactTok); len(dec.Events) != MaxDecompressedBytes {
+		t.Fatalf("DecodeToken rejected exact 1 MiB token: len=%d", len(dec.Events))
 	}
 
 	// Exact 1 MiB + 1 byte compressible stream MUST NOT set bit 1 so DecodeToken accepts it.
 	overEvents := slices.Repeat([]Event{BoolEvent(true)}, MaxDecompressedBytes+1)
-	overEnc := EncodeToken(Token{Target: target, Events: overEvents})
+	overTok := Token{Target: target, Events: overEvents}
+	overEnc := EncodeToken(overTok)
 	overRaw, err := base64.RawURLEncoding.Strict().DecodeString(overEnc[len(TokenPrefix):])
 	if err != nil {
 		t.Fatalf("1 MiB + 1 base64 decode failed: %v", err)
@@ -551,9 +524,8 @@ func TestEncodeTokenFlateGateOver1MiB(t *testing.T) {
 	if overRaw[0]&flagDeflated != 0 {
 		t.Fatalf("EncodeToken set flagDeflated on 1 MiB + 1 payload")
 	}
-	dec, err := DecodeToken(overEnc)
-	if err != nil || len(dec.Events) != len(overEvents) {
-		t.Fatalf("DecodeToken rejected 1 MiB + 1 uncompressed token: err=%v len=%d", err, len(dec.Events))
+	if dec := checkedTokenCodec(t, overTok); len(dec.Events) != len(overEvents) {
+		t.Fatalf("DecodeToken rejected 1 MiB + 1 uncompressed token: len=%d", len(dec.Events))
 	}
 
 	// Strict `<` compression boundary: construct a payload whose flate.BestCompression
@@ -582,7 +554,8 @@ func TestEncodeTokenFlateGateOver1MiB(t *testing.T) {
 	if tieEvents == nil {
 		t.Fatalf("failed to find equal-length flate tie control")
 	}
-	tieEnc := EncodeToken(Token{Target: target, Events: tieEvents})
+	tieTok := Token{Target: target, Events: tieEvents}
+	tieEnc := EncodeToken(tieTok)
 	tieRaw, err := base64.RawURLEncoding.Strict().DecodeString(tieEnc[len(TokenPrefix):])
 	if err != nil {
 		t.Fatalf("tie base64 decode failed: %v", err)
@@ -590,8 +563,8 @@ func TestEncodeTokenFlateGateOver1MiB(t *testing.T) {
 	if tieRaw[0]&flagDeflated != 0 {
 		t.Fatalf("EncodeToken set flagDeflated when len(compressed) == len(raw) (%d bytes)", len(tiePayload))
 	}
-	if decTie, err := DecodeToken(tieEnc); err != nil || !EqualEvents(decTie.Events, tieEvents) {
-		t.Fatalf("DecodeToken failed on tie control: err=%v", err)
+	if decTie := checkedTokenCodec(t, tieTok); !EqualEvents(decTie.Events, tieEvents) {
+		t.Fatalf("DecodeToken failed on tie control")
 	}
 }
 

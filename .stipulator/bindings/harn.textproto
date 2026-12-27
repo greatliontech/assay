@@ -1,0 +1,141 @@
+# proto-file: proto/stipulator/v1/records.proto
+# proto-message: stipulator.v1.BindingSet
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "6903482f5028f72ca90ed0a5b5627cd0ae7966ae321703866fd14c8798b6d8b8"
+  source_hash: "e11e503dd9178eb05085ad29145f595f58bdfcf0d1a924f91c41d10846fbd2c6"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/ir.TestIRHarnessAuditorsDetectInjectedFaults"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "e15737b955af47ade49eee8117791fe7b6cb27798cdb7080613ded1949da51d8"
+  clause_label: "level-0-root"
+}
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "6903482f5028f72ca90ed0a5b5627cd0ae7966ae321703866fd14c8798b6d8b8"
+  source_hash: "e11e503dd9178eb05085ad29145f595f58bdfcf0d1a924f91c41d10846fbd2c6"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/ir.TestFloatRankBijectionLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "60a7f9a24847615ed539c3fd45e05060f37ce02362951f597f19386f61ea5ca7"
+  clause_label: "level-1-kernels"
+}
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "6903482f5028f72ca90ed0a5b5627cd0ae7966ae321703866fd14c8798b6d8b8"
+  source_hash: "e11e503dd9178eb05085ad29145f595f58bdfcf0d1a924f91c41d10846fbd2c6"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/ir.TestAlphabetMixedRadixBijectionLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "455c82fbed9c50e370506521fa8e1d31df6db8cecfa9f13070c55197287d5d14"
+  clause_label: "level-1-kernels"
+}
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "6903482f5028f72ca90ed0a5b5627cd0ae7966ae321703866fd14c8798b6d8b8"
+  source_hash: "e11e503dd9178eb05085ad29145f595f58bdfcf0d1a924f91c41d10846fbd2c6"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/ir.TestWireRoundTripAndSpanPartitionLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "aa79f6b6dbc1cec7f51442dc1832a7fa869ecc17a757d3598e002b67574354d0"
+  clause_label: "level-1-kernels"
+}
+
+bindings {
+  requirement_id: "REQ-harn-ir-auditors"
+  content_hash: "eaf39e67a80c08946454f66a7f84669b62a9ce97e6ae5eebb756f3f52a40e133"
+  source_hash: "824ca9edbea76857c9d9fe55187c1b04d561cdd10f3e704a61e5515c97a59b9c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/ir.checkedFloatRank"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "0a20e84c1ecaed059e4079489b366bb9cc070d1de8491ed0cfe895bb8ec85144"
+}
+
+bindings {
+  requirement_id: "REQ-harn-ir-auditors"
+  content_hash: "eaf39e67a80c08946454f66a7f84669b62a9ce97e6ae5eebb756f3f52a40e133"
+  source_hash: "824ca9edbea76857c9d9fe55187c1b04d561cdd10f3e704a61e5515c97a59b9c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/ir.checkedAlphabetRank"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "84c1e22302d74e8be99706ce780e8caaef4b64435b8378c77b95065be8ba1900"
+}
+
+bindings {
+  requirement_id: "REQ-harn-ir-auditors"
+  content_hash: "eaf39e67a80c08946454f66a7f84669b62a9ce97e6ae5eebb756f3f52a40e133"
+  source_hash: "824ca9edbea76857c9d9fe55187c1b04d561cdd10f3e704a61e5515c97a59b9c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/ir.checkedTokenCodec"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "1eea17ed853ef860628f89f320be5fc86fe7582d1bfe8eeb62facb70479e2e3c"
+}
+
+bindings {
+  requirement_id: "REQ-harn-ir-auditors"
+  content_hash: "eaf39e67a80c08946454f66a7f84669b62a9ce97e6ae5eebb756f3f52a40e133"
+  source_hash: "824ca9edbea76857c9d9fe55187c1b04d561cdd10f3e704a61e5515c97a59b9c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/ir.checkedMalformedTokenRejected"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "3faaa10c4c4c36cb2d4272a7c3c30ae461fe8547d11999e58a4cc26ad6e41e95"
+}
+
+bindings {
+  requirement_id: "REQ-harn-ir-auditors"
+  content_hash: "eaf39e67a80c08946454f66a7f84669b62a9ce97e6ae5eebb756f3f52a40e133"
+  source_hash: "824ca9edbea76857c9d9fe55187c1b04d561cdd10f3e704a61e5515c97a59b9c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/ir.TestFloatRankBijectionLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "60a7f9a24847615ed539c3fd45e05060f37ce02362951f597f19386f61ea5ca7"
+  clause_label: "rank-and-alphabet-auditor"
+}
+
+bindings {
+  requirement_id: "REQ-harn-ir-auditors"
+  content_hash: "eaf39e67a80c08946454f66a7f84669b62a9ce97e6ae5eebb756f3f52a40e133"
+  source_hash: "824ca9edbea76857c9d9fe55187c1b04d561cdd10f3e704a61e5515c97a59b9c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/ir.TestAlphabetMixedRadixBijectionLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "455c82fbed9c50e370506521fa8e1d31df6db8cecfa9f13070c55197287d5d14"
+  clause_label: "rank-and-alphabet-auditor"
+}
+
+bindings {
+  requirement_id: "REQ-harn-ir-auditors"
+  content_hash: "eaf39e67a80c08946454f66a7f84669b62a9ce97e6ae5eebb756f3f52a40e133"
+  source_hash: "824ca9edbea76857c9d9fe55187c1b04d561cdd10f3e704a61e5515c97a59b9c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/ir.TestWireRoundTripAndSpanPartitionLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "aa79f6b6dbc1cec7f51442dc1832a7fa869ecc17a757d3598e002b67574354d0"
+  clause_label: "wire-codec-auditor"
+}
+
+bindings {
+  requirement_id: "REQ-harn-ir-auditors"
+  content_hash: "eaf39e67a80c08946454f66a7f84669b62a9ce97e6ae5eebb756f3f52a40e133"
+  source_hash: "824ca9edbea76857c9d9fe55187c1b04d561cdd10f3e704a61e5515c97a59b9c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/ir.TestDecodeTokenFaultMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "f6c5390ffd217666c8bf610e5d46461c64d807cc031442c807e803a598a5736e"
+  clause_label: "wire-codec-auditor"
+}
+
+bindings {
+  requirement_id: "REQ-harn-ir-auditors"
+  content_hash: "eaf39e67a80c08946454f66a7f84669b62a9ce97e6ae5eebb756f3f52a40e133"
+  source_hash: "824ca9edbea76857c9d9fe55187c1b04d561cdd10f3e704a61e5515c97a59b9c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/ir.TestIRHarnessAuditorsDetectInjectedFaults"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "e15737b955af47ade49eee8117791fe7b6cb27798cdb7080613ded1949da51d8"
+  clause_label: "fault-detection"
+}
