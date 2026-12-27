@@ -515,6 +515,11 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 		},
 	}
 	resOpenVar := Shrink(openVarAbort, Config{Budget: 100}, func(cand Tape) EvalResult {
+		if len(cand.Events) >= 2 && cand.Events[1].Kind == ir.EvInt {
+			if lv := cand.Events[1].IntVal; lv < 5 || lv > 20 {
+				t.Fatalf("openVarAbort proposed out-of-domain lenEv=%d outside [5, 20]", lv)
+			}
+		}
 		c := NewReplayCursor(cand.Events)
 		c.EnterSpan(ir.SpanCollection, "")
 		nSteps := int(c.Int(5, 20, 5))
@@ -592,6 +597,422 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 	if len(resOpenFix.Best.Events) != 3 || resOpenFix.Best.Events[2].IntVal != 50 {
 		t.Fatalf("open fixed SpanCollection prefix shrink produced %+v, want [Push(Col), Push(Action), Int(50)]",
 			resOpenFix.Best.Events)
+	}
+
+	// (c) Open variable-length SpanCollection aborting BEFORE pushing child #k (lenEv.IntVal > len(elems),
+	//     modeling a Driver Pre(&m) panic at step k < n after k closed SpanActions, including leading
+	//     arm-0 Noise steps that neither Choice shrinking nor Pass 5A can delete):
+	//     [Noise(), Noise(), Accum(25)] with lenEv=4 (min=1, max=8) -> [Accum(10)] with lenEv=2!
+	openPreStepAbort := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanCollection, ""),
+			ir.IntEvent(4),
+			ir.PushSpanEvent(ir.SpanAction, ""),
+			ir.ChoiceEvent(0),
+			ir.PushSpanEvent(ir.SpanBranch, "0"),
+			ir.PopSpanEvent(),
+			ir.PopSpanEvent(),
+			ir.PushSpanEvent(ir.SpanAction, ""),
+			ir.ChoiceEvent(0),
+			ir.PushSpanEvent(ir.SpanBranch, "0"),
+			ir.PopSpanEvent(),
+			ir.PopSpanEvent(),
+			ir.PushSpanEvent(ir.SpanAction, ""),
+			ir.ChoiceEvent(1),
+			ir.PushSpanEvent(ir.SpanBranch, "1"),
+			ir.IntEvent(25),
+			ir.PopSpanEvent(),
+			ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{
+			{},
+			IntMeta(1, 8, 1),
+			{}, ChoiceMeta([]uint32{1, 1}), {}, {}, {},
+			{}, ChoiceMeta([]uint32{1, 1}), {}, {}, {},
+			{}, ChoiceMeta([]uint32{1, 1}), {}, IntMeta(0, 40, 0), {}, {},
+		},
+	}
+	resOpenPreStep := Shrink(openPreStepAbort, Config{Budget: 200}, func(cand Tape) EvalResult {
+		c := NewReplayCursor(cand.Events)
+		c.EnterSpan(ir.SpanCollection, "")
+		nSteps := int(c.Int(1, 8, 1))
+		rec := Tape{
+			Events: []ir.Event{ir.PushSpanEvent(ir.SpanCollection, ""), ir.IntEvent(int64(nSteps))},
+			Meta:   []EventMeta{{}, IntMeta(1, 8, 1)},
+		}
+		state := int64(0)
+		executed := 0
+		for executed < nSteps {
+			if state >= 10 {
+				// Pre(&m) panic before pushing SpanAction leaves SpanCollection open with lenEv == nSteps > executed!
+				return EvalResult{Accepted: true, Recorded: rec}
+			}
+			opIdx, _, hasAct := c.PeekNextActionOp()
+			if !hasAct {
+				break
+			}
+			c.EnterSpan(ir.SpanAction, "")
+			_, _ = c.Choice([]uint32{1, 1})
+			rec.Events = append(rec.Events, ir.PushSpanEvent(ir.SpanAction, ""), ir.ChoiceEvent(opIdx))
+			rec.Meta = append(rec.Meta, EventMeta{}, ChoiceMeta([]uint32{1, 1}))
+			if opIdx == 0 {
+				c.EnterSpan(ir.SpanBranch, "0")
+				c.PopSpan()
+				rec.Events = append(rec.Events, ir.PushSpanEvent(ir.SpanBranch, "0"), ir.PopSpanEvent())
+				rec.Meta = append(rec.Meta, EventMeta{}, EventMeta{})
+			} else {
+				c.EnterSpan(ir.SpanBranch, "1")
+				v := c.Int(0, 40, 0)
+				c.PopSpan()
+				state += v
+				rec.Events = append(rec.Events, ir.PushSpanEvent(ir.SpanBranch, "1"), ir.IntEvent(v), ir.PopSpanEvent())
+				rec.Meta = append(rec.Meta, EventMeta{}, IntMeta(0, 40, 0), EventMeta{})
+			}
+			c.PopSpan()
+			rec.Events = append(rec.Events, ir.PopSpanEvent())
+			rec.Meta = append(rec.Meta, EventMeta{})
+			executed++
+		}
+		return EvalResult{}
+	})
+	// Expected: [Push(Col), Int(2), Push(Action), Choice(1), Push(Branch,"1"), Int(10), Pop, Pop] (len == 8).
+	if len(resOpenPreStep.Best.Events) != 8 ||
+		resOpenPreStep.Best.Events[1].IntVal != 2 ||
+		resOpenPreStep.Best.Events[3].UintVal != 1 ||
+		resOpenPreStep.Best.Events[5].IntVal != 10 {
+		t.Fatalf("open pre-step SpanCollection prefix shrink produced %+v, want single Accum(10) with lenEv=2",
+			resOpenPreStep.Best.Events)
+	}
+
+	// (d) Boundary & safety guards on open-prefix SpanCollection length reduction & open lenEv headers:
+	//     1. Real ReplayCursor open-prefix `len(keep) >= minLen` (`minLen = 1`) preceded by a coupled `SpanDraw`
+	//        header (`col.Start == 3`, `bodyStart == 4 != 1`):
+	//        - When `nSteps == 1` (`step0 == 2`), ReplayCursor trims surplus `step1` and fails to abort early,
+	//          padding out to EXACT equal length `len(rec.Events) == prevLen` (10 events) — BOTH Pass 1B and Pass 4
+	//          (`shrinkIntAt` on open `lenEv`) MUST reject equal-length (`== prevLen`) and bloated (`> prevLen`)
+	//          diverged replays, while Pass 3 (`shrinkCoupledInts`) and Pass 6 (`shrinkPairedDelta`) MUST treat
+	//          open `SpanCollection` `lenEv` as structural (never coupling `hdr=2` with `lenEv=2` or transferring
+	//          delta from `lenEv` into payload `Int(10)`!).
+	openPadGeMin := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanDraw, "hdr"), ir.IntEvent(2), ir.PopSpanEvent(),
+			ir.PushSpanEvent(ir.SpanCollection, ""),
+			ir.IntEvent(2),
+			ir.PushSpanEvent(ir.SpanAction, ""), ir.IntEvent(2), ir.PopSpanEvent(),
+			ir.PushSpanEvent(ir.SpanAction, ""), ir.IntEvent(10), // Open, prevLen == 10!
+		},
+		Meta: []EventMeta{
+			{}, IntMeta(0, 10, 0), {},
+			{}, IntMeta(1, 5, 1),
+			{}, IntMeta(0, 100, 0), {},
+			{}, IntMeta(0, 100, 0),
+		},
+	}
+	resOpenPadGeMin := Shrink(openPadGeMin, Config{Budget: 100}, func(cand Tape) EvalResult {
+		c := NewReplayCursor(cand.Events)
+		c.EnterSpan(ir.SpanDraw, "hdr")
+		hdr := c.Int(0, 10, 0)
+		c.PopSpan()
+		if hdr != 2 {
+			// Pin hdr == 2 so Pass 3 coupling (hdr=2, lenEv=2)->(1,1) would succeed if open lenEv were coupled!
+			return EvalResult{}
+		}
+		c.EnterSpan(ir.SpanCollection, "")
+		nSteps := int(c.Int(1, 5, 1))
+		rec := Tape{
+			Events: []ir.Event{
+				ir.PushSpanEvent(ir.SpanDraw, "hdr"), ir.IntEvent(hdr), ir.PopSpanEvent(),
+				ir.PushSpanEvent(ir.SpanCollection, ""), ir.IntEvent(int64(nSteps)),
+			},
+			Meta: []EventMeta{
+				{}, IntMeta(0, 10, 0), {},
+				{}, IntMeta(1, 5, 1),
+			},
+		}
+		for i := range nSteps {
+			c.EnterSpan(ir.SpanAction, "")
+			v := c.Int(0, 100, 0)
+			rec.Events = append(rec.Events, ir.PushSpanEvent(ir.SpanAction, ""), ir.IntEvent(v))
+			rec.Meta = append(rec.Meta, EventMeta{}, IntMeta(0, 100, 0))
+			if i == 1 && v >= 10 {
+				// Aborts open inside step 1 at exact 10 events!
+				return EvalResult{Accepted: true, Recorded: rec}
+			}
+			c.PopSpan()
+			rec.Events = append(rec.Events, ir.PopSpanEvent())
+			rec.Meta = append(rec.Meta, EventMeta{})
+		}
+		// When nSteps == 1 (Step 1 skipped by Pass 1B subset drop or Pass 4 open-lenEv shrink), closes
+		// SpanCollection and draws a 1-event tail failing at exact equal length `len(rec.Events) == 10 == prevLen`!
+		if nSteps == 1 {
+			c.PopSpan()
+			rec.Events = append(rec.Events, ir.PopSpanEvent(), ir.IntEvent(99))
+			rec.Meta = append(rec.Meta, EventMeta{}, IntMeta(0, 100, 0))
+			return EvalResult{Accepted: true, Recorded: rec}
+		}
+		return EvalResult{}
+	})
+	// step0 shrinks `2 -> 0`, step1 stays `10` (NOT inflated to `11` by Pass 6 paired-delta from `lenEv`!),
+	// and `lenEv` stays `2` (NOT padded to closed 10-event replay by Pass 1B, Pass 3, or Pass 4)!
+	if len(resOpenPadGeMin.Best.Events) != 10 ||
+		resOpenPadGeMin.Best.Events[4].IntVal != 2 ||
+		resOpenPadGeMin.Best.Events[6].IntVal != 0 ||
+		resOpenPadGeMin.Best.Events[9].IntVal != 10 {
+		t.Fatalf("openPadGeMin accepted padded/coupled/delta-corrupted replay: %+v",
+			resOpenPadGeMin.Best.Events)
+	}
+
+	// Also verify Pass 6 paired-delta never transfers `+1` out of open `lenEv` (`3 -> 2`) into payload `Int(9 -> 10)`
+	// under nil-Recorded evaluation!
+	openNilRecDelta := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanCollection, ""),
+			ir.IntEvent(3),
+			ir.PushSpanEvent(ir.SpanAction, ""), ir.IntEvent(9),
+		},
+		Meta: []EventMeta{
+			{}, IntMeta(1, 5, 1),
+			{}, IntMeta(0, 20, 0),
+		},
+	}
+	resNilRecDelta := Shrink(openNilRecDelta, Config{Budget: 40}, func(cand Tape) EvalResult {
+		if len(cand.Events) == 4 && cand.Events[1].IntVal+cand.Events[3].IntVal == 12 && cand.Events[3].IntVal >= 9 {
+			return EvalResult{Accepted: true}
+		}
+		return EvalResult{}
+	})
+	if resNilRecDelta.Best.Events[1].IntVal != 3 || resNilRecDelta.Best.Events[3].IntVal != 9 {
+		t.Fatalf("Pass 6 paired-delta transferred across structural open SpanCollection lenEv: %+v",
+			resNilRecDelta.Best.Events)
+	}
+
+	//     2. `stepPastLen` equal-length (`len(rec.Events) == prevLen`) padding rejection AND non-zero `col.Start > 0`
+	//        (`bodyStart == 4 != 1` via leading `SpanDraw` header)!
+	openStepPastPad := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanCollection, ""),
+			ir.IntEvent(3),
+			ir.PushSpanEvent(ir.SpanAction, ""), ir.IntEvent(1), ir.PopSpanEvent(),
+			ir.PushSpanEvent(ir.SpanAction, ""), ir.IntEvent(2), ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{
+			{}, IntMeta(1, 5, 1),
+			{}, IntMeta(0, 10, 0), {},
+			{}, IntMeta(0, 10, 0), {},
+		},
+	}
+	resStepPastPad := Shrink(openStepPastPad, Config{Budget: 50}, func(cand Tape) EvalResult {
+		if cand.Events[1].IntVal == 2 && len(cand.Events) == 5 {
+			// Diverged replay on stepPastLen=2 pads back out to EXACT equal length 8 == prevLen!
+			bloatedEq := Tape{Events: make([]ir.Event, len(openStepPastPad.Events))}
+			for i := range bloatedEq.Events {
+				bloatedEq.Events[i] = ir.IntEvent(int64(i))
+			}
+			return EvalResult{Accepted: true, Recorded: bloatedEq}
+		}
+		return EvalResult{}
+	})
+	if len(resStepPastPad.Best.Events) != len(openStepPastPad.Events) {
+		t.Fatalf("stepPastLen accepted equal-length padded replay of len %d == %d",
+			len(resStepPastPad.Best.Events), len(openStepPastPad.Events))
+	}
+
+	//     3. Exact `stepPastLen = len(keep) + 1` under tight budget (`Budget: 5` on `[Noise, Accum(10)]` with `lenEv=3`
+	//        and leading `SpanDraw` so `col.Start == 3`, `bodyStart == 4 != 1`), plus strict `col.Open` and
+	//        `lenEv > int64(len(elems))` guards!
+	tightPreStep := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanDraw, "lead"), ir.IntEvent(0), ir.PopSpanEvent(),
+			ir.PushSpanEvent(ir.SpanCollection, ""),
+			ir.IntEvent(3),
+			ir.PushSpanEvent(ir.SpanAction, ""), ir.IntEvent(0), ir.PopSpanEvent(),
+			ir.PushSpanEvent(ir.SpanAction, ""), ir.IntEvent(10), ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{
+			{}, IntMeta(0, 5, 0), {},
+			{}, IntMeta(1, 8, 1),
+			{}, IntMeta(0, 20, 0), {},
+			{}, IntMeta(0, 20, 0), {},
+		},
+	}
+	// Probes: #1 empty `keep=[]`, #2..#3 prefix `keep=[0]` (`lenEv=1,2`), #4..#5 ddmin `keep=[10]` (`lenEv=1,2`) -> ACCEPTED in 5 trials before Pass 4!
+	resTightPreStep := Shrink(tightPreStep, Config{Budget: 5}, func(cand Tape) EvalResult {
+		if len(cand.Events) == 8 && cand.Events[4].IntVal == 2 && cand.Events[6].IntVal == 10 {
+			return EvalResult{Accepted: true, Recorded: cand}
+		}
+		return EvalResult{}
+	})
+	if len(resTightPreStep.Best.Events) != 8 || resTightPreStep.Best.Events[4].IntVal != 2 {
+		t.Fatalf("tight-budget stepPastLen (bodyStart=4) failed to reach lenEv=2 in 5 trials: %+v",
+			resTightPreStep.Best.Events)
+	}
+
+	// Closed `SpanCollection` (`col.Open == false`) with stale `lenEv = 5 > len(elems) = 2` MUST NEVER probe `len(keep)+1`!
+	closedStaleLen := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanCollection, ""),
+			ir.IntEvent(5),
+			ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(0), ir.PopSpanEvent(),
+			ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(10), ir.PopSpanEvent(),
+			ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{
+			{}, IntMeta(1, 8, 1),
+			{}, IntMeta(0, 20, 0), {},
+			{}, IntMeta(0, 20, 0), {},
+			{},
+		},
+	}
+	Shrink(closedStaleLen, Config{Budget: 20}, func(cand Tape) EvalResult {
+		if len(cand.Events) < len(closedStaleLen.Events) {
+			nodes, _ := ir.BuildSpanTree(cand.Events)
+			if len(nodes) >= 2 && cand.Events[1].IntVal != int64(len(nodes[1].Children)) {
+				t.Fatalf("closed SpanCollection proposed desynced stepPastLen=%d for %d children",
+					cand.Events[1].IntVal, len(nodes[1].Children))
+			}
+		}
+		return EvalResult{}
+	})
+
+	// `!ok` guard before `stepPastLen`: when `baseTargetLen` (`len(keep) = 2`) ALREADY succeeds via a shorter
+	// diverged `Recorded` (`len = 8 < prevLen = 11`, with `Recorded.Events[1].IntVal = 3 > 2`), `stepPastLen`
+	// MUST NOT run a second probe that overwrites `ok = false` on stale pre-resync element offsets!
+	divBaseAcceptTape := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanCollection, ""),
+			ir.IntEvent(4),
+			ir.PushSpanEvent(ir.SpanAction, ""), ir.IntEvent(1), ir.PopSpanEvent(),
+			ir.PushSpanEvent(ir.SpanAction, ""), ir.IntEvent(2), ir.PopSpanEvent(),
+			ir.PushSpanEvent(ir.SpanAction, ""), ir.IntEvent(10), ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{
+			{}, IntMeta(1, 8, 1),
+			{}, IntMeta(0, 20, 0), {},
+			{}, IntMeta(0, 20, 0), {},
+			{}, IntMeta(0, 20, 0), {},
+		},
+	}
+	resDivBase := Shrink(divBaseAcceptTape, Config{Budget: 30}, func(cand Tape) EvalResult {
+		// Accept 2-elem `[2, 10]` at `baseTargetLen = 2` with a shorter diverged Recorded (`len = 8 < 11`, `lenEv = 4 > len(elems)=3`),
+		// while rejecting `lenEv == 3` on `[2, 10]` and also accepting 1-elem `[10]` at `lenEv = 2`:
+		if len(cand.Events) == 8 && cand.Events[1].IntVal == 2 && cand.Events[6].IntVal == 10 {
+			rec := cand.Clone()
+			rec.Events[1].IntVal = 4
+			return EvalResult{Accepted: true, Recorded: rec}
+		}
+		if len(cand.Events) == 5 && cand.Events[1].IntVal == 2 && cand.Events[3].IntVal == 10 {
+			return EvalResult{Accepted: true, Recorded: cand}
+		}
+		return EvalResult{}
+	})
+	if len(resDivBase.Best.Events) != 5 || resDivBase.Best.Events[1].IntVal != 2 {
+		t.Fatalf("diverged baseTargetLen acceptance failed to resync and reach 1-elem [10]: %+v",
+			resDivBase.Best.Events)
+	}
+
+	equalLenOpen := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanCollection, ""),
+			ir.IntEvent(2), // lenEv == len(elems) == 2 (abort occurred inside child #1, NOT pre-step #2!)
+			ir.PushSpanEvent(ir.SpanAction, ""), ir.IntEvent(0), ir.PopSpanEvent(),
+			ir.PushSpanEvent(ir.SpanAction, ""), ir.IntEvent(10),
+		},
+		Meta: []EventMeta{
+			{}, IntMeta(1, 8, 1),
+			{}, IntMeta(0, 20, 0), {},
+			{}, IntMeta(0, 20, 0),
+		},
+	}
+	Shrink(equalLenOpen, Config{Budget: 30}, func(cand Tape) EvalResult {
+		if len(cand.Events) == 4 && cand.Events[1].IntVal > 1 {
+			t.Fatalf("equalLenOpen (lenEv==len(elems)) illegitimately probed stepPastLen=%d on 1-elem subset",
+				cand.Events[1].IntVal)
+		}
+		return EvalResult{}
+	})
+
+	//     4. Upper-domain `stepPastLen <= mx` boundary (`stepPastLen == mx` probed vs `stepPastLen > mx` refused)
+	//        plus non-vacuous 4->3->1 dynamic `mx` narrowing (`mx: 8 -> 2`, refusing `stepPastLen=3 > 2` on 2-elem
+	//        subsets AND succeeding with `stepPastLen=2 <= 2` on 1-elem `[10]` across both exact-digest in-place
+	//        resync and diverged-digest `findSpanByOrd` resync!).
+	for _, maxAllow := range []int64{2, 1} {
+		staleLenTape := Tape{
+			Events: []ir.Event{
+				ir.PushSpanEvent(ir.SpanCollection, ""),
+				ir.IntEvent(5), // stale/unclamped > mx
+				ir.PushSpanEvent(ir.SpanAction, ""), ir.IntEvent(0), ir.PopSpanEvent(),
+				ir.PushSpanEvent(ir.SpanAction, ""), ir.IntEvent(10), ir.PopSpanEvent(),
+			},
+			Meta: []EventMeta{
+				{}, IntMeta(1, maxAllow, 1),
+				{}, IntMeta(0, 20, 0), {},
+				{}, IntMeta(0, 20, 0), {},
+			},
+		}
+		resStale := Shrink(staleLenTape, Config{Budget: 20}, func(cand Tape) EvalResult {
+			if len(cand.Events) < len(staleLenTape.Events) && cand.Events[1].IntVal > maxAllow {
+				t.Fatalf("stepPastLen proposed out-of-domain lenEv=%d > mx=%d", cand.Events[1].IntVal, maxAllow)
+			}
+			if cand.Events[1].IntVal == 2 && len(cand.Events) == 5 && cand.Events[3].IntVal == 10 {
+				return EvalResult{Accepted: true, Recorded: cand}
+			}
+			return EvalResult{}
+		})
+		if maxAllow == 2 && (len(resStale.Best.Events) != 5 || resStale.Best.Events[1].IntVal != 2) {
+			t.Fatalf("stepPastLen == mx (2) failed to shrink: %+v", resStale.Best.Events)
+		}
+	}
+
+	for _, divergeOnStep1 := range []bool{false, true} {
+		for _, narrowedMx := range []int64{2, 1} {
+			dynMxTape := Tape{
+				Events: []ir.Event{
+					ir.PushSpanEvent(ir.SpanCollection, ""),
+					ir.IntEvent(5),
+					ir.PushSpanEvent(ir.SpanAction, ""), ir.IntEvent(15), ir.PopSpanEvent(),
+					ir.PushSpanEvent(ir.SpanAction, ""), ir.IntEvent(20), ir.PopSpanEvent(),
+					ir.PushSpanEvent(ir.SpanAction, ""), ir.IntEvent(30), ir.PopSpanEvent(),
+					ir.PushSpanEvent(ir.SpanAction, ""), ir.IntEvent(40), ir.PopSpanEvent(),
+				},
+				Meta: []EventMeta{
+					{}, IntMeta(1, 8, 1),
+					{}, IntMeta(0, 50, 0), {},
+					{}, IntMeta(0, 50, 0), {},
+					{}, IntMeta(0, 50, 0), {},
+					{}, IntMeta(0, 50, 0), {},
+				},
+			}
+			narrowed := false
+			resDynMx := Shrink(dynMxTape, Config{Budget: 5}, func(cand Tape) EvalResult {
+				if narrowed && len(cand.Events) < 8 && cand.Events[1].IntVal > narrowedMx {
+					t.Fatalf("dynamic mx resync (diverge=%v, mx=%d) proposed out-of-domain lenEv=%d",
+						divergeOnStep1, narrowedMx, cand.Events[1].IntVal)
+				}
+				// Stage 2 probe 1 (`mid = 2`): accept `[15, 20]` at `stepPastLen = 3`, narrowing `Meta[1]` to `narrowedMx`:
+				if !narrowed && len(cand.Events) == 8 && cand.Events[1].IntVal == 3 &&
+					cand.Events[3].IntVal == 15 && cand.Events[6].IntVal == 20 {
+					narrowed = true
+					rec := cand.Clone()
+					if divergeOnStep1 {
+						rec.Events[6].IntVal = 21
+					}
+					rec.Meta[1] = IntMeta(1, narrowedMx, 1)
+					return EvalResult{Accepted: true, Recorded: rec}
+				}
+				// Stage 2 probe 2 (`mid = 1`): `[15]` at `stepPastLen = 2` (probed iff `2 <= narrowedMx`!):
+				if narrowed && len(cand.Events) == 5 && cand.Events[1].IntVal == 2 && cand.Events[3].IntVal == 15 {
+					return EvalResult{Accepted: true, Recorded: cand}
+				}
+				return EvalResult{}
+			})
+			if !narrowed {
+				t.Fatalf("dynamic mx resync (diverge=%v, mx=%d) missed 2-elem step", divergeOnStep1, narrowedMx)
+			}
+			if narrowedMx == 2 && (len(resDynMx.Best.Events) != 5 || resDynMx.Best.Events[1].IntVal != 2) {
+				t.Fatalf("dynamic mx resync (diverge=%v, mx=2) failed to reach 1-elem [15] at lenEv=2: %+v",
+					divergeOnStep1, resDynMx.Best.Events)
+			}
+		}
 	}
 
 	// Metadata-aware Pass 5A ordering & dedup regressions:

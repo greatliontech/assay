@@ -40,7 +40,9 @@ func (s *shrinkState) shrinkPrimitives() {
 		case ir.EvChoice:
 			s.shrinkChoiceAt(i)
 		case ir.EvInt:
-			s.shrinkIntAt(i)
+			openColLen := i > 0 && s.best.Events[i-1].Kind == ir.EvPushSpan &&
+				s.best.Events[i-1].SpanKind == ir.SpanCollection && s.getSpanEnds()[i-1] == 0
+			s.shrinkIntAt(i, openColLen)
 		case ir.EvUint:
 			s.shrinkUintAt(i)
 		case ir.EvFloat32:
@@ -77,7 +79,7 @@ func (s *shrinkState) shrinkChoiceAt(idx int) {
 	}
 }
 
-func (s *shrinkState) shrinkIntAt(idx int) {
+func (s *shrinkState) shrinkIntAt(idx int, openColLen bool) {
 	cur := s.best.Events[idx].IntVal
 	minV, maxV, tgt := intDomain(s.best, idx)
 	if cur == tgt {
@@ -85,13 +87,20 @@ func (s *shrinkState) shrinkIntAt(idx int) {
 	}
 	group := [1]int{idx}
 	tryV := func(v int64) bool {
-		return s.proposeScalarGroup(group[:], ir.EvInt, func(i int) (ir.Event, bool) {
+		var acceptRec func(Tape) bool
+		if openColLen {
+			prevLen := len(s.best.Events)
+			acceptRec = func(rec Tape) bool {
+				return len(rec.Events) < prevLen
+			}
+		}
+		return s.proposeScalarGroupCheck(group[:], ir.EvInt, func(i int) (ir.Event, bool) {
 			mn, mx, _ := intDomain(s.best, i)
 			if v < mn || v > mx {
 				return ir.Event{}, false
 			}
 			return ir.IntEvent(v), true
-		})
+		}, acceptRec)
 	}
 	if tryV(tgt) {
 		return

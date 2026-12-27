@@ -107,9 +107,10 @@ func (s *shrinkState) shrinkOneCollectionLength(nodes []ir.SpanNode, col ir.Span
 	}
 
 	mn := int64(0)
+	mx := int64(0)
 	minLen := n
 	if lenIdx >= 0 {
-		mn, _, _ = intDomain(s.best, lenIdx)
+		mn, mx, _ = intDomain(s.best, lenIdx)
 		minLen = int(clampInt64(mn, 0, int64(n)))
 	}
 	effectiveMin := minLen
@@ -138,9 +139,10 @@ func (s *shrinkState) shrinkOneCollectionLength(nodes []ir.SpanNode, col ir.Span
 			if hasMeta {
 				metas = make([]EventMeta, 0, totalEv)
 			}
+			baseTargetLen := max(int64(len(keep)), mn)
 			if lenIdx >= 0 {
 				lenEv := s.best.Events[lenIdx]
-				lenEv.IntVal = max(int64(len(keep)), mn)
+				lenEv.IntVal = baseTargetLen
 				evs = append(evs, lenEv)
 				if hasMeta {
 					metas = append(metas, s.best.Meta[lenIdx])
@@ -153,14 +155,25 @@ func (s *shrinkState) shrinkOneCollectionLength(nodes []ir.SpanNode, col ir.Span
 				}
 			}
 			cand := Splice(s.best, bodyStart, bodyEnd, evs, metas)
+			acceptOpenPrefix := func(rec Tape) bool {
+				return len(rec.Events) < prevLen
+			}
 			var ok bool
-			if col.Open && (lenIdx < 0 || len(keep) < minLen) {
+			if col.Open {
 				// Prevent non-aborting adaptive replay from padding an open prefix back out.
-				ok = s.tryCandCheck(cand, func(rec Tape) bool {
-					return len(rec.Events) < prevLen
-				})
+				ok = s.tryCandCheck(cand, acceptOpenPrefix)
 			} else {
 				ok = s.tryCand(cand)
+			}
+			if !ok && col.Open && lenIdx >= 0 && s.best.Events[lenIdx].IntVal > int64(len(elems)) {
+				// When an open prefix aborted before pushing child #len(elems) (such as a Driver
+				// Pre(&m) panic at step k < n after k closed SpanActions), probe len(keep)+1 so
+				// replay still enters the next step's precondition after deleting setup actions.
+				stepPastLen := int64(len(keep)) + 1
+				if stepPastLen > baseTargetLen && stepPastLen <= mx {
+					cand.Events[bodyStart].IntVal = stepPastLen
+					ok = s.tryCandCheck(cand, acceptOpenPrefix)
+				}
 			}
 			if !ok {
 				return false
@@ -181,7 +194,7 @@ func (s *shrinkState) shrinkOneCollectionLength(nodes []ir.SpanNode, col ir.Span
 				bodyEnd = pos
 				elems = nextElems
 				if lenIdx >= 0 {
-					mn, _, _ = intDomain(s.best, lenIdx)
+					mn, mx, _ = intDomain(s.best, lenIdx)
 					minLen = int(clampInt64(mn, 0, int64(len(elems))))
 				}
 				return true
@@ -199,10 +212,10 @@ func (s *shrinkState) shrinkOneCollectionLength(nodes []ir.SpanNode, col ir.Span
 				lenIdx = bodyStart
 			}
 			elems = s.extractCollectionElems(nodes2, col)
-			mn = 0
+			mn, mx = 0, 0
 			minLen = len(elems)
 			if lenIdx >= 0 {
-				mn, _, _ = intDomain(s.best, lenIdx)
+				mn, mx, _ = intDomain(s.best, lenIdx)
 				minLen = int(clampInt64(mn, 0, int64(len(elems))))
 			}
 			return true

@@ -164,6 +164,10 @@ func (s *shrinkState) getSpanEnds() []int {
 // smaller under compareEvents for every member of group, then evaluates the
 // joint replacement candidate through the visited-digest fixpoint gate.
 func (s *shrinkState) proposeScalarGroup(group []int, kind ir.EventKind, buildEv func(idx int) (ir.Event, bool)) bool {
+	return s.proposeScalarGroupCheck(group, kind, buildEv, nil)
+}
+
+func (s *shrinkState) proposeScalarGroupCheck(group []int, kind ir.EventKind, buildEv func(idx int) (ir.Event, bool), acceptRec func(Tape) bool) bool {
 	if !s.allKind(group, kind) {
 		return false
 	}
@@ -175,7 +179,7 @@ func (s *shrinkState) proposeScalarGroup(group []int, kind ir.EventKind, buildEv
 		}
 		cand.Events[idx] = evCand
 	}
-	return s.tryCand(cand)
+	return s.tryCandCheck(cand, acceptRec)
 }
 
 // --- Metadata accessors with safe fallbacks when Tape.Meta is absent ---
@@ -443,13 +447,13 @@ func closedSpanEnds(events []ir.Event) []int {
 	return ends
 }
 
-func isStructuralLenEvent(t Tape, spanEnds []int, i int) bool {
+func isStructuralLenEvent(t Tape, i int) bool {
 	if i <= 0 || t.Events[i].Kind != ir.EvInt || t.Events[i-1].Kind != ir.EvPushSpan {
 		return false
 	}
 	switch t.Events[i-1].SpanKind {
 	case ir.SpanCollection:
-		return spanEnds[i-1] > 0
+		return true
 	case ir.SpanSubslice:
 		_, _, _, ok := t.MetaAt(i - 1).SubsliceBounds()
 		return ok

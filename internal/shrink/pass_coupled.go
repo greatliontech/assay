@@ -19,11 +19,10 @@ func (s *shrinkState) shrinkCoupledEqual() {
 }
 
 func (s *shrinkState) shrinkCoupledInts() {
-	spanEnds := s.getSpanEnds()
 	byVal := make(map[int64][]int)
 	var keys []int64
 	for i, ev := range s.best.Events {
-		if ev.Kind != ir.EvInt || isStructuralLenEvent(s.best, spanEnds, i) {
+		if ev.Kind != ir.EvInt || isStructuralLenEvent(s.best, i) {
 			continue
 		}
 		if _, ok := byVal[ev.IntVal]; !ok {
@@ -511,13 +510,12 @@ func (s *shrinkState) shrinkCoupledRunes() {
 // --- Pass 6: Window-Capped Acyclic i < j Paired-Delta Transfers ---
 
 func (s *shrinkState) shrinkPairedDelta() {
-	spanEnds := s.getSpanEnds()
 	var intIdxs []int
 	var uintIdxs []int
 	for i, ev := range s.best.Events {
 		switch ev.Kind {
 		case ir.EvInt:
-			if !isStructuralLenEvent(s.best, spanEnds, i) {
+			if !isStructuralLenEvent(s.best, i) {
 				intIdxs = append(intIdxs, i)
 			}
 		case ir.EvUint:
