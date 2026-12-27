@@ -8,3 +8,4 @@ Canonical specifications for `github.com/greatliontech/assay` (environment prefi
 - [generators.md](generators.md) — Complete root generator surface, domains, shrink targets, preconditions, `Fraction`, and the nine-interface compile-time sealed option hierarchy.
 - [law.md](law.md) — `assay/law` comparison seams (`Diff`, `ErrDiff`), codec and prefix-codec laws, differential oracle, and algebraic laws.
 - [state.md](state.md) — Root `assay` typed model-based state-machine driver (`NewDriver`, `Op*` constructors), model isolation, `WithInvariant`, generation-time masking and shrink-time precondition drop, all four execution modes, uniform draw-free/discard-free executor guard, and `DriverStats`.
+- [harness.md](harness.md) — Four-level acyclic verification stratification, Level 0 harness fault-injection self-tests, Level 1 self-auditing kernel wrappers, Level 2 hermetic `TB` spy and compositional meta-property AST oracle, and Level 3 single-axiom law duality.
