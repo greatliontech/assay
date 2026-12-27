@@ -139,3 +139,143 @@ bindings {
   shape_hash: "e15737b955af47ade49eee8117791fe7b6cb27798cdb7080613ded1949da51d8"
   clause_label: "fault-detection"
 }
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "6903482f5028f72ca90ed0a5b5627cd0ae7966ae321703866fd14c8798b6d8b8"
+  source_hash: "e11e503dd9178eb05085ad29145f595f58bdfcf0d1a924f91c41d10846fbd2c6"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/choicetree.TestChoiceTreeHarnessAuditorsDetectInjectedFaults"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "aa8124a5acc0ccb4d0f9b5ad8ba1f7e835567ef07fabae9f9930ac2251745574"
+  clause_label: "level-0-root"
+}
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "6903482f5028f72ca90ed0a5b5627cd0ae7966ae321703866fd14c8798b6d8b8"
+  source_hash: "e11e503dd9178eb05085ad29145f595f58bdfcf0d1a924f91c41d10846fbd2c6"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/choicetree.TestPatriciaNodeBoundAndZeroDuplicatesLaw"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "a2f3405b7ecbc70b4f350e918313216242c63304e4fd487688f7fce6dd9c04c1"
+  clause_label: "level-1-kernels"
+}
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "6903482f5028f72ca90ed0a5b5627cd0ae7966ae321703866fd14c8798b6d8b8"
+  source_hash: "e11e503dd9178eb05085ad29145f595f58bdfcf0d1a924f91c41d10846fbd2c6"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/choicetree.TestGenerativeDependentGrammarExhaustionOracle"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "c283fd15be3364f455b90d5a96c500b880c864ea9ac8c6525b7b9b0c699fe6bd"
+  clause_label: "level-1-kernels"
+}
+
+bindings {
+  requirement_id: "REQ-harn-choicetree-auditors"
+  content_hash: "f3c534ee3abc2c12cca07a0461eeedac8a503985fc1603229f123ec2e4bc28c0"
+  source_hash: "f411f894c996ce1c991ab033e5d77489cd67a21a74b4bb3e237b4587fe0feb3d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/choicetree.newCheckedTree"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "4239206c4e2936e492494255ac0e3fbc4ad78a252e9a14fe978274c8b7c7a8fd"
+}
+
+bindings {
+  requirement_id: "REQ-harn-choicetree-auditors"
+  content_hash: "f3c534ee3abc2c12cca07a0461eeedac8a503985fc1603229f123ec2e4bc28c0"
+  source_hash: "f411f894c996ce1c991ab033e5d77489cd67a21a74b4bb3e237b4587fe0feb3d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/choicetree.enumerateBruteForceTree"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "7135d1399704220831d2cad98261e5f418d99dbd1aa6dc44037fb4eec1c16d88"
+}
+
+bindings {
+  requirement_id: "REQ-harn-choicetree-auditors"
+  content_hash: "f3c534ee3abc2c12cca07a0461eeedac8a503985fc1603229f123ec2e4bc28c0"
+  source_hash: "f411f894c996ce1c991ab033e5d77489cd67a21a74b4bb3e237b4587fe0feb3d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/choicetree.checkedExhaustGrammar"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "e3ddeecf20e867263bca8e4eb010c561407748c174a18f9ddbfe1e267231561a"
+}
+
+bindings {
+  requirement_id: "REQ-harn-choicetree-auditors"
+  content_hash: "f3c534ee3abc2c12cca07a0461eeedac8a503985fc1603229f123ec2e4bc28c0"
+  source_hash: "f411f894c996ce1c991ab033e5d77489cd67a21a74b4bb3e237b4587fe0feb3d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/choicetree.TestGenerativeDependentGrammarExhaustionOracle"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "c283fd15be3364f455b90d5a96c500b880c864ea9ac8c6525b7b9b0c699fe6bd"
+  clause_label: "reference-enumerator"
+}
+
+bindings {
+  requirement_id: "REQ-harn-choicetree-auditors"
+  content_hash: "f3c534ee3abc2c12cca07a0461eeedac8a503985fc1603229f123ec2e4bc28c0"
+  source_hash: "f411f894c996ce1c991ab033e5d77489cd67a21a74b4bb3e237b4587fe0feb3d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/choicetree.TestBruteForceExhaustionOracleDependentTree"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "a0a5099581e05cd5812578a4df8b00207f09f29feb3506b8891d2324edef4c0f"
+  clause_label: "reference-enumerator"
+}
+
+bindings {
+  requirement_id: "REQ-harn-choicetree-auditors"
+  content_hash: "f3c534ee3abc2c12cca07a0461eeedac8a503985fc1603229f123ec2e4bc28c0"
+  source_hash: "f411f894c996ce1c991ab033e5d77489cd67a21a74b4bb3e237b4587fe0feb3d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/choicetree.TestPatriciaNodeBoundAndZeroDuplicatesLaw"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "a2f3405b7ecbc70b4f350e918313216242c63304e4fd487688f7fce6dd9c04c1"
+  clause_label: "step-and-trie-auditor"
+}
+
+bindings {
+  requirement_id: "REQ-harn-choicetree-auditors"
+  content_hash: "f3c534ee3abc2c12cca07a0461eeedac8a503985fc1603229f123ec2e4bc28c0"
+  source_hash: "f411f894c996ce1c991ab033e5d77489cd67a21a74b4bb3e237b4587fe0feb3d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/choicetree.TestSwarmMaskingAndExhaustionFallback"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "18fb9270898c10e9ca843b6f51648488345d5ed4915167d4f58d4761292b2060"
+  clause_label: "step-and-trie-auditor"
+}
+
+bindings {
+  requirement_id: "REQ-harn-choicetree-auditors"
+  content_hash: "f3c534ee3abc2c12cca07a0461eeedac8a503985fc1603229f123ec2e4bc28c0"
+  source_hash: "f411f894c996ce1c991ab033e5d77489cd67a21a74b4bb3e237b4587fe0feb3d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/choicetree.TestFilterMarkRewindRejectAndAbortSoundness"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "b65cbc313a5d009f422e2bd3bb994255dee6f414c8c6ee6bb98ffb1c39f7afe2"
+  clause_label: "step-and-trie-auditor"
+}
+
+bindings {
+  requirement_id: "REQ-harn-choicetree-auditors"
+  content_hash: "f3c534ee3abc2c12cca07a0461eeedac8a503985fc1603229f123ec2e4bc28c0"
+  source_hash: "f411f894c996ce1c991ab033e5d77489cd67a21a74b4bb3e237b4587fe0feb3d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/choicetree.TestGenerativeDependentGrammarExhaustionOracle"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "c283fd15be3364f455b90d5a96c500b880c864ea9ac8c6525b7b9b0c699fe6bd"
+  clause_label: "step-and-trie-auditor"
+}
+
+bindings {
+  requirement_id: "REQ-harn-choicetree-auditors"
+  content_hash: "f3c534ee3abc2c12cca07a0461eeedac8a503985fc1603229f123ec2e4bc28c0"
+  source_hash: "f411f894c996ce1c991ab033e5d77489cd67a21a74b4bb3e237b4587fe0feb3d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/choicetree.TestChoiceTreeHarnessAuditorsDetectInjectedFaults"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "aa8124a5acc0ccb4d0f9b5ad8ba1f7e835567ef07fabae9f9930ac2251745574"
+  clause_label: "fault-detection"
+}

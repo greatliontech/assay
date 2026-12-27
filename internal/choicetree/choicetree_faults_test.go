@@ -37,7 +37,7 @@ func TestMustExhaustRefusalFaultMatrix(t *testing.T) {
 	//    full-domain overflow checked deterministically BEFORE length sampling.
 	t.Run("Int_overflow_MustExhaust_vs_AUTO", func(t *testing.T) {
 		// Positive control: AUTO mode succeeds on full int64 range.
-		autoTree := NewTree()
+		autoTree := newCheckedTree(t)
 		wa := autoTree.StartTrial(rng, 0, 2, false)
 		if _, err := wa.ChooseInt(math.MinInt64, math.MaxInt64, 0, DistBiased); err != nil {
 			t.Fatalf("AUTO full int64 failed: %v", err)
@@ -45,28 +45,28 @@ func TestMustExhaustRefusalFaultMatrix(t *testing.T) {
 		wa.Commit()
 
 		// Positive control: MustExhaust succeeds on [MinInt64+1, MaxInt64] (card == MaxUint64, no overflow).
-		okTree := NewTree()
+		okTree := newCheckedTree(t)
 		wo := okTree.StartTrial(rng, 0, 0, true)
 		if _, err := wo.ChooseInt(math.MinInt64+1, math.MaxInt64, 0, DistUniform); err != nil {
 			t.Fatalf("MustExhaust card==MaxUint64 failed: %v", err)
 		}
 
 		// Fault control: MustExhaust on [MinInt64, MaxInt64] -> ErrCardOverflow.
-		exhTree := NewTree()
+		exhTree := newCheckedTree(t)
 		we := exhTree.StartTrial(rng, 0, 0, true)
 		_, err := we.ChooseInt(math.MinInt64, math.MaxInt64, 0, DistUniform)
 		assertRefusal(t, err, ErrCardOverflow)
 	})
 
 	t.Run("Uint_overflow_MustExhaust_vs_AUTO", func(t *testing.T) {
-		autoTree := NewTree()
+		autoTree := newCheckedTree(t)
 		wa := autoTree.StartTrial(rng, 0, 2, false)
 		if _, err := wa.ChooseUint(0, math.MaxUint64, 0, DistUniform); err != nil {
 			t.Fatalf("AUTO full uint64 failed: %v", err)
 		}
 		wa.Commit()
 
-		exhTree := NewTree()
+		exhTree := newCheckedTree(t)
 		we := exhTree.StartTrial(rng, 0, 0, true)
 		_, err := we.ChooseUint(0, math.MaxUint64, 0, DistUniform)
 		assertRefusal(t, err, ErrCardOverflow)
@@ -77,19 +77,19 @@ func TestMustExhaustRefusalFaultMatrix(t *testing.T) {
 		// Even though minBytes == 0 is small, MustExhaust MUST refuse deterministically
 		// before sampling length (on trial 0, regardless of RNG).
 		full := ir.FullByteAlphabet()
-		autoTree := NewTree()
+		autoTree := newCheckedTree(t)
 		wa := autoTree.StartTrial(rng, 0, 2, false)
 		if _, err := wa.ChooseBytes(0, 8, LenSmall, full); err != nil {
 			t.Fatalf("AUTO Bytes(0,8) failed: %v", err)
 		}
 
-		okTree := NewTree()
+		okTree := newCheckedTree(t)
 		wo := okTree.StartTrial(rng, 0, 0, true)
 		if _, err := wo.ChooseBytes(0, 7, LenSmall, full); err != nil {
 			t.Fatalf("MustExhaust Bytes(0,7) (fits uint64) failed: %v", err)
 		}
 
-		exhTree := NewTree()
+		exhTree := newCheckedTree(t)
 		we := exhTree.StartTrial(rng, 0, 0, true)
 		_, err := we.ChooseBytes(0, 8, LenSmall, full)
 		assertRefusal(t, err, ErrCardOverflow)
@@ -98,19 +98,19 @@ func TestMustExhaustRefusalFaultMatrix(t *testing.T) {
 	t.Run("Runes_full_domain_overflow_before_length_sampling", func(t *testing.T) {
 		// UTF8 over [0, 4]: 1112064^4 overflows uint64; [0, 3] fits.
 		u8 := ir.UTF8Alphabet()
-		autoTree := NewTree()
+		autoTree := newCheckedTree(t)
 		wa := autoTree.StartTrial(rng, 0, 2, false)
 		if _, err := wa.ChooseRunes(0, 4, LenSmall, u8); err != nil {
 			t.Fatalf("AUTO Runes(0,4) failed: %v", err)
 		}
 
-		okTree := NewTree()
+		okTree := newCheckedTree(t)
 		wo := okTree.StartTrial(rng, 0, 0, true)
 		if _, err := wo.ChooseRunes(0, 3, LenSmall, u8); err != nil {
 			t.Fatalf("MustExhaust Runes(0,3) (fits uint64) failed: %v", err)
 		}
 
-		exhTree := NewTree()
+		exhTree := newCheckedTree(t)
 		we := exhTree.StartTrial(rng, 0, 0, true)
 		_, err := we.ChooseRunes(0, 4, LenSmall, u8)
 		assertRefusal(t, err, ErrCardOverflow)
@@ -120,7 +120,7 @@ func TestMustExhaustRefusalFaultMatrix(t *testing.T) {
 	//    while singleton succeeds under MustExhaust and non-singleton succeeds under AUTO.
 	t.Run("Float_non_singleton_MustExhaust_vs_AUTO", func(t *testing.T) {
 		lo, hi, _ := ir.Float64RangeBounds(0.0, 1.0, 0)
-		autoTree := NewTree()
+		autoTree := newCheckedTree(t)
 		wa := autoTree.StartTrial(rng, 0, 2, false)
 		if _, err := wa.ChooseFloatRank(64, 0, lo, hi, DistBiased); err != nil {
 			t.Fatalf("AUTO FloatRank failed: %v", err)
@@ -129,7 +129,7 @@ func TestMustExhaustRefusalFaultMatrix(t *testing.T) {
 			t.Fatalf("AUTO uniform FloatRank failed: %v", err)
 		}
 
-		exhTree := NewTree()
+		exhTree := newCheckedTree(t)
 		we := exhTree.StartTrial(rng, 0, 0, true)
 		if r, err := we.ChooseFloatRank(64, 0, lo, lo, DistBiased); err != nil || r != lo {
 			t.Fatalf("MustExhaust singleton FloatRank = (%d,%v)", r, err)
@@ -144,7 +144,7 @@ func TestMustExhaustRefusalFaultMatrix(t *testing.T) {
 	// 3. ErrDomainExhausted across every draw method on exhausted or invalid domains.
 	t.Run("ErrDomainExhausted_all_methods", func(t *testing.T) {
 		// Exhaust a 2-value Bool domain, then draw once more without resetting.
-		bTree := NewTree()
+		bTree := newCheckedTree(t)
 		for i := range 2 {
 			w := bTree.StartTrial(rng, i, 0, true)
 			if _, err := w.ChooseBool(0.5); err != nil {
@@ -157,7 +157,7 @@ func TestMustExhaustRefusalFaultMatrix(t *testing.T) {
 		assertRefusal(t, err, ErrDomainExhausted)
 
 		// Exhaust a 2-arm Choice domain, then draw once more + empty/all-zero weights.
-		cTree := NewTree()
+		cTree := newCheckedTree(t)
 		for i := range 2 {
 			w := cTree.StartTrial(rng, i, 0, true)
 			if _, err := w.ChooseChoice([]uint32{1, 1}, nil, 0); err != nil {
@@ -172,7 +172,7 @@ func TestMustExhaustRefusalFaultMatrix(t *testing.T) {
 		assertRefusal(t, err, ErrDomainExhausted)
 
 		// Exhaust a 2-value small U64 domain & biased U64 domain & large (>256) domain.
-		uTree := NewTree()
+		uTree := newCheckedTree(t)
 		for i := range 2 {
 			w := uTree.StartTrial(rng, i, 0, true)
 			if _, err := w.ChooseU64(5, 6, nil, nil); err != nil {
@@ -189,7 +189,7 @@ func TestMustExhaustRefusalFaultMatrix(t *testing.T) {
 		assertRefusal(t, err, ErrDomainExhausted)
 
 		// Exhaust a large (>256) domain [0, 300] so Step 5 NearestUnexhausted returns ErrDomainExhausted.
-		bigTree := NewTree()
+		bigTree := newCheckedTree(t)
 		for i := range 301 {
 			w := bigTree.StartTrial(rng, i, 0, true)
 			if _, err := w.ChooseU64(0, 300, nil, nil); err != nil {
@@ -202,7 +202,7 @@ func TestMustExhaustRefusalFaultMatrix(t *testing.T) {
 		assertRefusal(t, err, ErrDomainExhausted)
 
 		// Invalid/empty bounds across all typed Choose* entrypoints.
-		emptyTree := NewTree()
+		emptyTree := newCheckedTree(t)
 		we := emptyTree.StartTrial(rng, 0, 0, false)
 		_, err = we.ChooseU64(10, 5, nil, nil)
 		assertRefusal(t, err, ErrDomainExhausted)

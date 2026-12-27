@@ -110,7 +110,7 @@ func TestPatriciaNodeBoundAndZeroDuplicatesLaw(t *testing.T) {
 	// Recording N distinct trials of arbitrary depth MUST produce <= N-1 internal nodes
 	// and ZERO duplicate trial paths.
 	rng := rand.New(rand.NewPCG(0xabcdef01, 0x23456789))
-	tree := NewTree()
+	tree := newCheckedTree(t)
 	seen := make(map[[32]byte]bool)
 
 	const trials = 300

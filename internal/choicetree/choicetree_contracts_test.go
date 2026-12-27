@@ -16,7 +16,7 @@ import (
 func TestSmallEdgePromotionAndBranchUpdates(t *testing.T) {
 	// Exceed smallEdgeCap (8) at a single branch node to exercise promotion from
 	// smallEdges slice to bigEdges map, plus lookups/exhaustion on both paths.
-	tree := NewTree()
+	tree := newCheckedTree(t)
 	rng := rand.New(rand.NewPCG(123, 456))
 	const fanout = 20
 	got := make(map[uint64]bool)
@@ -32,14 +32,14 @@ func TestSmallEdgePromotionAndBranchUpdates(t *testing.T) {
 		w.Commit()
 		got[v] = true
 		if trial >= 1 && trial <= smallEdgeCap-1 {
-			nd := &tree.nodes[tree.root]
+			nd := &tree.raw.nodes[tree.raw.root]
 			if nd.bigEdges != nil || len(nd.smallEdges) != trial+1 {
 				t.Fatalf("trial %d: expected smallEdges len=%d bigEdges=nil, got len=%d bigEdges=%v",
 					trial, trial+1, len(nd.smallEdges), nd.bigEdges != nil)
 			}
 		}
 		if trial == smallEdgeCap {
-			nd := &tree.nodes[tree.root]
+			nd := &tree.raw.nodes[tree.raw.root]
 			if nd.smallEdges != nil || len(nd.bigEdges) != smallEdgeCap+1 {
 				t.Fatalf("trial %d: expected promotion to bigEdges len=%d smallEdges=nil, got small=%d big=%d",
 					trial, smallEdgeCap+1, len(nd.smallEdges), len(nd.bigEdges))
@@ -58,7 +58,7 @@ func TestPrefixExtensionShortToLongAndLongToShort(t *testing.T) {
 	rng := rand.New(rand.NewPCG(222, 333))
 
 	// 1. Shorter committed leaf followed by longer extending path (leaf -> branch conversion).
-	tree := NewTree()
+	tree := newCheckedTree(t)
 	w1 := tree.StartTrial(rng, 0, 0, false)
 	if _, err := w1.ChooseBool(0.5); err != nil {
 		t.Fatal(err)
@@ -68,7 +68,7 @@ func TestPrefixExtensionShortToLongAndLongToShort(t *testing.T) {
 	// Manually force a longer path sharing prefix[0] to exercise leaf-to-branch conversion
 	// and resyncFromRoot hitting nd.isLeaf, and verify child b2 is marked exhausted (allSing).
 	w2 := tree.StartTrial(rng, 1, 0, false)
-	k0 := tree.prefixSlab[0].key
+	k0 := tree.raw.prefixSlab[0].key
 	w2.advance(prefixStep{key: k0, domLo: 0, domHi: 1, finite: true})
 	// Now w2 is at leaf end; advancing again triggers nd.isLeaf -> diverged=true.
 	b2, err := w2.ChooseBool(0.5)
@@ -88,12 +88,12 @@ func TestPrefixExtensionShortToLongAndLongToShort(t *testing.T) {
 		t.Fatalf("after leaf->branch extension, expected !%v under k0, got (%v,%v)", b2, b2Alt, err)
 	}
 	w2b.Commit()
-	if !tree.nodes[tree.root].branchExh {
+	if !tree.raw.nodes[tree.raw.root].branchExh {
 		t.Fatalf("leaf->branch node did not become branchExh after committing both bool children")
 	}
 
 	// 2. Longer committed leaf followed by shorter path ending mid-prefix (splitAtPrefix idx == len(path)).
-	tree2 := NewTree()
+	tree2 := newCheckedTree(t)
 	w3 := tree2.StartTrial(rng, 0, 0, false)
 	b0, _ := w3.ChooseBool(0.5)
 	_, _ = w3.ChooseBool(0.5)
@@ -123,7 +123,7 @@ func TestPrefixExtensionShortToLongAndLongToShort(t *testing.T) {
 
 	// 2b. Re-committing exact prefix of an unexhausted internal node hits insert's
 	//     matchLen == prefixLen && idx == len(path) -> marks branchExh = true.
-	tree2b := NewTree()
+	tree2b := newCheckedTree(t)
 	ws0 := tree2b.StartTrial(rng, 0, 0, false)
 	sb0, _ := ws0.ChooseBool(0.5)
 	_, _ = ws0.ChooseUint(0, 2, 0, DistUniform)
@@ -152,7 +152,7 @@ func TestPrefixExtensionShortToLongAndLongToShort(t *testing.T) {
 	// 3. splitAtPrefix must read branchStep's zero-weight arms from t.zeroSlab, NOT the
 	//    current trial's zeroScratch. Advance t.zeroSlab across multiple committed trials so
 	//    branchStep.zeroOff exceeds cap(zeroScratch), then split that later leaf's prefix!
-	treeZero := NewTree()
+	treeZero := newCheckedTree(t)
 	for trial := range 8 {
 		wz := treeZero.StartTrial(rng, trial, 0, true)
 		_, _ = wz.ChooseUint(0, 15, 0, DistUniform)
@@ -175,15 +175,15 @@ func TestPrefixExtensionShortToLongAndLongToShort(t *testing.T) {
 	wzSplit.advance(prefixStep{key: ChoiceKey(otherC), domLo: 0, domHi: 3, finite: true})
 	wzSplit.Commit()
 	// Verify the split child under uLeaf exhausted completely (arms 0,1 from t.zeroSlab + cLeaf + otherC).
-	uChildID := treeZero.nodes[treeZero.root].getChild(ChoiceKey(uLeaf))
-	if uChildID == noNode || !treeZero.nodes[uChildID].exhausted {
+	uChildID := treeZero.raw.nodes[treeZero.raw.root].getChild(ChoiceKey(uLeaf))
+	if uChildID == noNode || !treeZero.raw.nodes[uChildID].exhausted {
 		t.Fatalf("treeZero split child under %d did not exhaust via t.zeroSlab", uLeaf)
 	}
 
 	// 4. splitAtPrefix with non-empty remaining suffix (prefixLen=3 split at matchLen=1):
 	//    use distinct keys (0, 0, 1) so prefixSlab[0].key != prefixSlab[2].key, verifying
 	//    moved.prefixOff = oldNode.prefixOff + matchLen + 1 preserves suffix key c=1.
-	treeSuff := NewTree()
+	treeSuff := newCheckedTree(t)
 	wf0 := treeSuff.StartTrial(rng, 0, 0, false)
 	wf0.advance(prefixStep{key: 0, domLo: 0, domHi: 1, finite: true})
 	wf0.advance(prefixStep{key: 0, domLo: 0, domHi: 1, finite: true})
@@ -206,7 +206,7 @@ func TestPrefixExtensionShortToLongAndLongToShort(t *testing.T) {
 	// 5. WalkCursor.advance divergence isolation: stepping onto an unrecorded key at a 1-step leaf
 	//    prefix (where blockedSuffixExh==true) or at an internal branch with exhausted child 0
 	//    MUST set w.diverged = true so subsequent draws do not inherit old-node exhaustion.
-	divLeaf := NewTree()
+	divLeaf := newCheckedTree(t)
 	wd0 := divLeaf.StartTrial(rng, 0, 0, false)
 	wd0.advance(prefixStep{key: 0, domLo: 0, domHi: 10, finite: true})
 	wd0.Commit() // 1-step exhausted leaf [0]: prefIdx=0 has blockedSingle=0, blockedSuffixExh=true!
@@ -308,7 +308,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 		t.Fatalf("SampleLen(5,2,LenUniform) = %d, want 0", got)
 	}
 	// Negative trialIdx must not enter boundary phase or panic on slice indexing.
-	negTree := NewTree()
+	negTree := newCheckedTree(t)
 	wNeg := negTree.StartTrial(rng, -1, 5, false)
 	if _, err := wNeg.ChooseBool(0.5); err != nil {
 		t.Fatalf("negative trialIdx ChooseBool failed: %v", err)
@@ -335,7 +335,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 	// Mixed-radix ChooseBytes at card == 3 ('a'..'c') must produce deduplicated 3-element
 	// boundary table [0, 2, 1] -> ["a", "c", "b"] (NOT 4-element [0, 2, 1, 1]), so a 2-draw
 	// sequence hits diagonal ("a","a"), ("c","c"), ("b","b") and off-diagonal trial 3 ("c","b").
-	b3Tree := NewTree()
+	b3Tree := newCheckedTree(t)
 	b3Alpha := ir.ByteRangeAlphabet('a', 'c')
 	wantB3 := [][2]string{
 		{"a", "a"},
@@ -398,7 +398,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 	// Single-value collision stepping on hasBlockedSingle for both cand < domHi and cand == domHi,
 	// non-colliding passthrough, and MustExhaust ignoring custom sampleFn.
 	for _, tc := range []struct{ pinned, wantStep uint64 }{{0, 1}, {500, 499}} {
-		tr := NewTree()
+		tr := newCheckedTree(t)
 		w0 := tr.StartTrial(rng, 0, 0, false)
 		_, _ = w0.ChooseU64(0, 500, func(*rand.Rand) uint64 { return tc.pinned }, nil)
 		w0.Commit() // root is leaf with blockedSingle == tc.pinned
@@ -431,7 +431,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 	// MustExhaust MUST ignore sampleFn (sampling uniformly over unexhausted instead of pinning 0).
 	mustZeroHits := 0
 	for range 100 {
-		v, err := NewTree().StartTrial(rng, 0, 0, true).ChooseU64(0, 1_000_000_000, func(*rand.Rand) uint64 { return 0 }, nil)
+		v, err := newCheckedTree(t).StartTrial(rng, 0, 0, true).ChooseU64(0, 1_000_000_000, func(*rand.Rand) uint64 { return 0 }, nil)
 		if err != nil {
 			t.Fatalf("MustExhaust ChooseU64: %v", err)
 		}
@@ -444,7 +444,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 	}
 
 	// Out-of-range caller-supplied boundaries MUST be skipped by ChooseU64 (never escaping [domLo, domHi]).
-	oobTree := NewTree()
+	oobTree := newCheckedTree(t)
 	if v, err := oobTree.StartTrial(rng, 0, 5, false).ChooseU64(10, 500, nil, []uint64{0, 250}); err != nil || v != 250 {
 		t.Fatalf("ChooseU64 out-of-range low boundary: got (%d,%v), want (250,nil)", v, err)
 	}
@@ -457,7 +457,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 
 	// Large-domain uniform Step 5 single-leaf collision (hasBlockedSingle == true, sampleFn == nil):
 	// cloned PCG guarantees trial 1 proposes the exact committed leaf value v5a and must step to its exact neighbor.
-	step5Tree := NewTree()
+	step5Tree := newCheckedTree(t)
 	w5a := step5Tree.StartTrial(rand.New(rand.NewPCG(777, 888)), 0, 0, false)
 	v5a, err := w5a.ChooseU64(0, 500, nil, nil)
 	if err != nil {
@@ -475,7 +475,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 	}
 
 	// Linear scaling: 2,000 trials x 16 draws completes fast with <= 1,999 internal nodes.
-	scaleTree := NewTree()
+	scaleTree := newCheckedTree(t)
 	for trial := range 2000 {
 		w := scaleTree.StartTrial(rng, trial, 500, false)
 		for range 16 {
@@ -490,7 +490,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 	}
 
 	// Direct singleton ChooseU64 emits zero ChoiceTree steps and exhausts in 1 trial.
-	singU := NewTree()
+	singU := newCheckedTree(t)
 	ws := singU.StartTrial(rng, 0, 0, true)
 	if v, err := ws.ChooseU64(7, 7, nil, nil); err != nil || v != 7 {
 		t.Fatalf("ChooseU64(7,7) = (%d,%v)", v, err)
@@ -501,7 +501,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 	}
 
 	// Exercise ChooseBytes mixed-radix boundary phase (AUTO mode, card==2 and card>2).
-	autoBytes := NewTree()
+	autoBytes := newCheckedTree(t)
 	bAB := ir.ByteRangeAlphabet('a', 'b')
 	for trial := range 6 {
 		w := autoBytes.StartTrial(rng, trial, 6, false)
@@ -513,7 +513,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 
 	// Exercise ChooseUint(DistBiased), ChooseFloatRank(DistBiased), and ChooseInt error propagation
 	// outside the boundary phase (trialIdx >= boundCap) plus fixed-length exhausted Bytes/Runes.
-	biasedTree := NewTree()
+	biasedTree := newCheckedTree(t)
 	loF, hiF, _ := ir.Float64RangeBounds(-10.0, 10.0, 0)
 	for trial := range 6 {
 		w := biasedTree.StartTrial(rng, trial, 2, false)
@@ -530,7 +530,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 
 	// Exhaust fixed-length Bytes(1,1) and Runes(1,1) directly on their element rank node,
 	// plus exhausted ChooseInt and ChooseLen.
-	exhFixB := NewTree()
+	exhFixB := newCheckedTree(t)
 	bAlpha := ir.ByteRangeAlphabet('a', 'b')
 	for i := range 2 {
 		w := exhFixB.StartTrial(rng, i, 0, true)
@@ -543,7 +543,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 		t.Fatalf("expected ErrDomainExhausted on exhausted fixed Bytes, got %v", err)
 	}
 
-	exhFixR := NewTree()
+	exhFixR := newCheckedTree(t)
 	rAlpha := ir.CustomRuneAlphabet("ab")
 	for i := range 2 {
 		w := exhFixR.StartTrial(rng, i, 0, true)
@@ -556,7 +556,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 		t.Fatalf("expected ErrDomainExhausted on exhausted fixed Runes, got %v", err)
 	}
 
-	exhInt := NewTree()
+	exhInt := newCheckedTree(t)
 	for i := range 2 {
 		w := exhInt.StartTrial(rng, i, 0, true)
 		if _, err := w.ChooseInt(0, 1, 0, DistUniform); err != nil {
@@ -569,7 +569,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 	}
 
 	// Verify ChooseBytes/ChooseRunes/ChooseRune propagate ErrDomainExhausted on exhausted length/element nodes.
-	exhLenTree := NewTree()
+	exhLenTree := newCheckedTree(t)
 	for i := range 3 {
 		w := exhLenTree.StartTrial(rng, i, 0, true)
 		if _, err := w.ChooseBytes(0, 1, LenSmall, bAlpha); err != nil {
@@ -582,7 +582,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 		t.Fatalf("expected ErrDomainExhausted on exhausted Bytes, got %v", err)
 	}
 	// Same for Runes and Rune.
-	exhRTree := NewTree()
+	exhRTree := newCheckedTree(t)
 	for i := range 3 {
 		w := exhRTree.StartTrial(rng, i, 0, true)
 		if _, err := w.ChooseRunes(0, 1, LenSmall, rAlpha); err != nil {
@@ -594,7 +594,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 	if _, err := wRExh.ChooseRunes(0, 1, LenSmall, rAlpha); err != ErrDomainExhausted {
 		t.Fatalf("expected ErrDomainExhausted on exhausted Runes, got %v", err)
 	}
-	exhSingleR := NewTree()
+	exhSingleR := newCheckedTree(t)
 	for i := range 2 {
 		w := exhSingleR.StartTrial(rng, i, 0, true)
 		if _, err := w.ChooseRune(rAlpha); err != nil {
@@ -611,7 +611,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 	// nodes when a non-deterministic property diverges at an existing prefix or internal branch node:
 	// 1. isValue leaf & branch followed by !isValue ChooseUint(1, 2) + RewindReject + Commit (must not
 	//    treat intern IDs 1, 2 as exhausted uints or panic on Uint64N(0)).
-	nsTree1 := NewTree()
+	nsTree1 := newCheckedTree(t)
 	wns0 := nsTree1.StartTrial(rng, 0, 2, false)
 	if _, err := wns0.ChooseBytes(300, 300, LenSmall, ir.FullByteAlphabet()); err != nil {
 		t.Fatal(err)
@@ -641,7 +641,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 
 	// Diverge against isValue internal branch with ChooseUint(1, 2) and ChooseUint(3, 4)
 	// (must NOT panic on Uint64N(0) or allocate bogus !isValue children under an isValue branch!):
-	wantNodes1 := len(nsTree1.nodes)
+	wantNodes1 := len(nsTree1.raw.nodes)
 	wns2 := nsTree1.StartTrial(rng, 2, 2, false)
 	if u, err := wns2.ChooseUint(1, 2, 1, DistUniform); err != nil || (u != 1 && u != 2) {
 		t.Fatalf("isValue branch -> ChooseUint(1,2) = (%d,%v)", u, err)
@@ -652,15 +652,15 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 		t.Fatalf("isValue branch -> ChooseUint(3,4) = (%d,%v)", u, err)
 	}
 	wns3.Commit()
-	if len(nsTree1.nodes) != wantNodes1 {
-		t.Fatalf("diverged !isValue commits allocated nodes under isValue branch: got %d, want %d", len(nsTree1.nodes), wantNodes1)
+	if len(nsTree1.raw.nodes) != wantNodes1 {
+		t.Fatalf("diverged !isValue commits allocated nodes under isValue branch: got %d, want %d", len(nsTree1.raw.nodes), wantNodes1)
 	}
 
 	// 2. !isValue finite branch [0, 1] with child 0 exhausted and child 1 having Bool=false exhausted
 	//    followed by divergent isValue ChooseBytes(300, 300) (ChoiceKey(1)):
 	//    (a) stepCursor must diverge (so boundary trial 0 Bool still picks false);
 	//    (b) committing [ChoiceKey(1), Bool=true] or 1-step [ChoiceKey(1)] must NOT touch !isValue child 1!
-	nsTree2 := NewTree()
+	nsTree2 := newCheckedTree(t)
 	wnu0 := nsTree2.StartTrial(rng, 0, 0, false)
 	_, _ = wnu0.ChooseU64(0, 1, func(*rand.Rand) uint64 { return 0 }, nil)
 	wnu0.Commit() // child 0 exhausted (1-step leaf)
@@ -696,7 +696,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 
 	// Also cover !isValue branch [0, 2] where children 0 and 2 are exhausted and child 1 is noNode:
 	// a 1-step isValue ChooseBytes(300, 300) (ChoiceKey(1)) must NOT create child 1 or exhaust [0, 2]!
-	nsTree2b := NewTree()
+	nsTree2b := newCheckedTree(t)
 	for _, k := range []uint64{0, 2} {
 		wk := nsTree2b.StartTrial(rng, 0, 0, false)
 		_, _ = wk.ChooseU64(0, 2, func(*rand.Rand) uint64 { return k }, nil)
@@ -717,7 +717,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 	// 3a. 1-step !isValue prefix leaf [key=1] on [1, 2] -> hinted isValue ChoiceKey(1) must return wantBytes
 	//     (nodeState !ps.isValue && wantValue) and 1-step !isValue [key=0] on [0, 1] -> 1-step isValue ChoiceKey(1)
 	//     commit must not splitAtPrefix or exhaust (insert !prefixSlab.isValue && path.isValue).
-	nsOneU := NewTree()
+	nsOneU := newCheckedTree(t)
 	w1u := nsOneU.StartTrial(rng, 0, 0, false)
 	_, _ = w1u.ChooseU64(1, 2, func(*rand.Rand) uint64 { return 1 }, nil)
 	w1u.Commit()
@@ -731,7 +731,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 		t.Fatalf("1-step !isValue leaf corrupted by isValue commit: internal=%d exh=%v", nsOneU.InternalNodes(), nsOneU.Exhausted())
 	}
 
-	nsOneU0 := NewTree()
+	nsOneU0 := newCheckedTree(t)
 	w1u0 := nsOneU0.StartTrial(rng, 0, 0, false)
 	_, _ = w1u0.ChooseU64(0, 1, func(*rand.Rand) uint64 { return 0 }, nil)
 	w1u0.Commit()
@@ -745,7 +745,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 	}
 
 	// 3b. 2-step !isValue prefix leaf [1, false] & !isValue branch with exhausted child 1 -> isValue ChoiceKey(1).
-	nsTree3 := NewTree()
+	nsTree3 := newCheckedTree(t)
 	wnp0 := nsTree3.StartTrial(rng, 0, 10, false)
 	_, _ = wnp0.ChooseU64(1, 2, func(*rand.Rand) uint64 { return 1 }, nil)
 	_, _ = wnp0.ChooseBool(0.5) // boundary trial 0 -> false (0)
@@ -792,7 +792,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 
 	// 3c. Reverse 2-step isValue prefix leaf [Bytes#1, false] & isValue internal branch
 	//     {[Bytes#1, false], [Bytes#2, false]} -> !isValue [key=1, Bool] (stepCursor & insert).
-	nsRevV := NewTree()
+	nsRevV := newCheckedTree(t)
 	wrv0 := nsRevV.StartTrial(rng, 0, 10, false)
 	_, _ = wrv0.ChooseBytes(300, 300, LenSmall, ir.FullByteAlphabet()) // ChoiceKey(1), isValue=true
 	_, _ = wrv0.ChooseBool(0.5)                                        // false
@@ -829,7 +829,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 
 	// 3d. Exhausted !isValue branch root (prefixLen == 0, branchExh == true) followed by divergent
 	//     isValue step + Mark + RewindReject must return localExhausted == false (isCurrentSubtreeExhausted w.diverged).
-	nsExhRoot := NewTree()
+	nsExhRoot := newCheckedTree(t)
 	for _, k := range []uint64{0, 1} {
 		we := nsExhRoot.StartTrial(rng, 0, 0, false)
 		_, _ = we.ChooseU64(0, 1, func(*rand.Rand) uint64 { return k }, nil)

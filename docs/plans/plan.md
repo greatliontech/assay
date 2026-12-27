@@ -68,8 +68,8 @@ Derived from [docs/specs/README.md](../specs/README.md) (`54` requirements acros
 
 ## Chunk 10: Level-1 `internal/choicetree` — Self-Auditing Walk, Exhaustion & Patricia-Bound Harness
 
-- [ ] Build `internal/choicetree/choicetree_harness_test.go` (`BruteForceTree`, `checkedTree`) and Level-0 single-fault-injection unit tests (`REQ-harn-stratification`, `REQ-harn-choicetree-auditors`)
-- [ ] Route `internal/choicetree` tests through `checkedTree`, verify `~100%` `-coverprofile`, `GOARCH=386` vet/test, `gomutant ephemeral`, and bind `.stipulator/bindings/harn.textproto`
+- [x] Build `internal/choicetree/choicetree_harness_test.go` (`BruteForceTree`, `checkedTree`) and Level-0 single-fault-injection unit tests (`REQ-harn-stratification`, `REQ-harn-choicetree-auditors`)
+- [x] Route `internal/choicetree` tests through `checkedTree`, verify `~100%` `-coverprofile`, `GOARCH=386` vet/test, `gomutant ephemeral`, and bind `.stipulator/bindings/harn.textproto`
 
 ## Chunk 11: Level-1 `internal/shrink` — Metadata-Aligned Stateless Shrink Comparator & Universal `checkedShrink` Harness
 
