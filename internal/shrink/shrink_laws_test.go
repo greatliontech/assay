@@ -183,8 +183,10 @@ func TestTapeSpliceCloneAndOrderingLaws(t *testing.T) {
 		t.Fatalf("ReplaceSpan failed to balance open src or preserve Meta: events=%+v meta=%+v", lifted.Events, lifted.Meta)
 	}
 
-	// compareEventSlices strict total-order laws for every fixed destination slot metadata
-	// across all EventKinds, nil-Meta, ShrinkTo targets, float domains, and custom alphabets.
+	// compareShrinkTapes strict total-order laws for every fixed destination slot metadata
+	// across all EventKinds, zero-Meta, ShrinkTo targets, float domains, custom alphabets,
+	// and all four comparator tiers (SpanRecursive count, logical complexity, shared-prefix
+	// target/subtree order with PopSpan < PushSpan and shortlex tags, and raw length).
 	revByteA := ir.CustomByteAlphabet([]byte{'z', 'y', 'x'})
 	revRuneA := ir.CustomRuneAlphabet("zyx")
 	azByteA := ir.ByteRangeAlphabet('a', 'z')
@@ -194,10 +196,14 @@ func TestTapeSpliceCloneAndOrderingLaws(t *testing.T) {
 	max32All, _ := ir.FloatMaxRank(32, ir.FloatSubnormal|ir.FloatInf|ir.FloatNaN)
 	samples := [][]ir.Event{
 		nil,
+		{ir.PopSpanEvent()},
 		{ir.PushSpanEvent(ir.SpanDraw, "a")},
 		{ir.PushSpanEvent(ir.SpanDraw, "b")},
 		{ir.PushSpanEvent(ir.SpanBranch, "0")},
-		{ir.PopSpanEvent()},
+		{ir.PushSpanEvent(ir.SpanBranch, "2")},
+		{ir.PushSpanEvent(ir.SpanBranch, "10")},
+		{ir.PushSpanEvent(ir.SpanRecursive, "R"), ir.PopSpanEvent()},
+		{ir.PushSpanEvent(ir.SpanDraw, "0"), ir.PopSpanEvent()},
 		{ir.BoolEvent(false)},
 		{ir.BoolEvent(true)},
 		{ir.IntEvent(0)},
@@ -211,6 +217,7 @@ func TestTapeSpliceCloneAndOrderingLaws(t *testing.T) {
 		{ir.UintEvent(500)},
 		{ir.UintEvent(399)},
 		{ir.Float32Event(0)},
+		{{Kind: ir.EvFloat32, UintVal: uint64(1) << 32}},
 		{ir.Float32Event(-1.0)},
 		{ir.Float32Event(float32(math.NaN()))},
 		{ir.Float64Event(0)},
@@ -242,6 +249,8 @@ func TestTapeSpliceCloneAndOrderingLaws(t *testing.T) {
 		{ir.RunesEvent("z")},
 		{ir.RunesEvent("x")},
 		{ir.RunesEvent("?")},
+		{{Kind: ir.EvRunes, StrVal: "\xfe"}},
+		{{Kind: ir.EvRunes, StrVal: "\xff"}},
 		{{Kind: ir.EventKind(99)}},
 		{ir.IntEvent(1), ir.IntEvent(2)},
 	}
@@ -258,46 +267,434 @@ func TestTapeSpliceCloneAndOrderingLaws(t *testing.T) {
 		{RunesMeta(1, 1, &revRuneA)},
 		{RunesMeta(3, 5, &azRuneA)},
 	}
+	tapeWithFixedMeta := func(evs []ir.Event, dm []EventMeta) Tape {
+		meta := make([]EventMeta, len(evs))
+		copy(meta, dm)
+		return Tape{Events: evs, Meta: meta}
+	}
 	for mIdx, dm := range dstMetas {
 		for i, a := range samples {
-			if c := compareEventSlices(a, a, dm); c != 0 {
+			ta := tapeWithFixedMeta(a, dm)
+			if c := compareShrinkTapes(ta, ta); c != 0 {
 				t.Fatalf("irreflexivity failed (meta=%d idx=%d): %d", mIdx, i, c)
 			}
 			for j, b := range samples {
-				cab := compareEventSlices(a, b, dm)
-				cba := compareEventSlices(b, a, dm)
+				tb := tapeWithFixedMeta(b, dm)
+				cab := compareShrinkTapes(ta, tb)
+				cba := compareShrinkTapes(tb, ta)
 				if cab != -cba {
 					t.Fatalf("antisymmetry failed (meta=%d %d,%d): %d vs %d", mIdx, i, j, cab, cba)
+				}
+				if (cab == 0) != ir.EqualEvents(a, b) {
+					t.Fatalf("equality correspondence failed (meta=%d %d,%d): cmp=%d equal=%v",
+						mIdx, i, j, cab, ir.EqualEvents(a, b))
 				}
 			}
 		}
 		for i, a := range samples {
+			ta := tapeWithFixedMeta(a, dm)
 			for j, b := range samples {
-				if compareEventSlices(a, b, dm) >= 0 {
+				tb := tapeWithFixedMeta(b, dm)
+				if compareShrinkTapes(ta, tb) >= 0 {
 					continue
 				}
 				for k, c := range samples {
-					if compareEventSlices(b, c, dm) < 0 && compareEventSlices(a, c, dm) >= 0 {
+					tc := tapeWithFixedMeta(c, dm)
+					if compareShrinkTapes(tb, tc) < 0 && compareShrinkTapes(ta, tc) >= 0 {
 						t.Fatalf("transitivity failed (meta=%d %d,%d,%d)", mIdx, i, j, k)
 					}
 				}
 			}
 		}
 	}
-	// Explicit destination-metadata shrink-target order checks.
-	if compareEventSlices([]ir.Event{ir.Float64Event(-1.0)}, []ir.Event{ir.Float64Event(1000.0)}, nil) >= 0 {
+	// Explicit four-tier & destination-metadata shrink-target order checks.
+	if compareShrinkTapes(
+		bareAlignedTape(ir.PopSpanEvent(), ir.PushSpanEvent(ir.SpanDraw, "a")),
+		bareAlignedTape(ir.PushSpanEvent(ir.SpanDraw, "a"), ir.PopSpanEvent()),
+	) >= 0 {
+		t.Fatalf("expected PopSpan < PushSpan at equal logical complexity")
+	}
+	if compareShrinkTapes(
+		bareAlignedTape(ir.PushSpanEvent(ir.SpanBranch, "2"), ir.PopSpanEvent()),
+		bareAlignedTape(ir.PushSpanEvent(ir.SpanBranch, "10"), ir.PopSpanEvent()),
+	) >= 0 {
+		t.Fatalf("expected shortlex SpanBranch \"2\" < \"10\"")
+	}
+	// Tier 1: fewer SpanRecursive spans wins even with more primitive events.
+	tRec1 := Tape{
+		Events: []ir.Event{ir.PushSpanEvent(ir.SpanRecursive, "R"), ir.IntEvent(1), ir.IntEvent(2), ir.IntEvent(3), ir.PopSpanEvent()},
+		Meta:   make([]EventMeta, 5),
+	}
+	tRec2 := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanRecursive, "R"),
+			ir.PushSpanEvent(ir.SpanRecursive, "R"),
+			ir.PopSpanEvent(),
+			ir.PopSpanEvent(),
+		},
+		Meta: make([]EventMeta, 4),
+	}
+	if compareShrinkTapes(tRec1, tRec2) >= 0 {
+		t.Fatalf("expected 1-SpanRecursive tape < 2-SpanRecursive tape")
+	}
+	// Tier 2: EvChoice immediately before PushSpan(SpanBranch) adds 0 complexity,
+	// whereas EvChoice before non-SpanBranch PushSpan is NOT absorbed (complexity 2),
+	// and metadata-owned SpanSubslice has complexity 1 regardless of Knuth-S coin count
+	// (both at top level and nested inside an enclosing SpanDraw).
+	branchChoicePair := bareAlignedTape(ir.ChoiceEvent(0), ir.PushSpanEvent(ir.SpanBranch, "0"), ir.PopSpanEvent())
+	nonBranchChoicePair := bareAlignedTape(ir.ChoiceEvent(0), ir.PushSpanEvent(ir.SpanDraw, "0"), ir.PopSpanEvent())
+	if got := computeTapeMetrics(branchChoicePair).logicalComp; got != 1 {
+		t.Fatalf("EvChoice + PushSpan(SpanBranch) got logicalComp=%d, want 1", got)
+	}
+	if got := computeTapeMetrics(nonBranchChoicePair).logicalComp; got != 2 {
+		t.Fatalf("EvChoice + PushSpan(SpanDraw) got logicalComp=%d, want 2", got)
+	}
+	if compareShrinkTapes(branchChoicePair, bareAlignedTape(ir.IntEvent(0), ir.IntEvent(0))) >= 0 ||
+		compareShrinkTapes(branchChoicePair, nonBranchChoicePair) >= 0 {
+		t.Fatalf("expected EvChoice+SpanBranch (logicalComp=1) < 2-event non-SpanBranch tapes")
+	}
+	// Nested non-branch EvChoice inside PushSpan increments parent subtree logicalComp,
+	// and EOF open-stack unwind propagates unclosed child SpanRecursive count to parent PushSpan.
+	nestedChoiceSmallLeft := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(99), ir.PopSpanEvent(),
+			ir.PushSpanEvent(ir.SpanElement, ""), ir.BoolEvent(true), ir.ChoiceEvent(0), ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{{}, IntMeta(0, 100, 0), {}, {}, {}, ChoiceMeta([]uint32{1, 1}), {}},
+	}
+	nestedChoiceBigLeft := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanElement, ""), ir.BoolEvent(true), ir.ChoiceEvent(0), ir.PopSpanEvent(),
+			ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(99), ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{{}, {}, ChoiceMeta([]uint32{1, 1}), {}, {}, IntMeta(0, 100, 0), {}},
+	}
+	if compareShrinkTapes(nestedChoiceSmallLeft, nestedChoiceBigLeft) >= 0 {
+		t.Fatalf("expected nested non-branch EvChoice to increment enclosing PushSpan logicalComp")
+	}
+	closedRecSubtree := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanDraw, "x"),
+			ir.PushSpanEvent(ir.SpanRecursive, "R"), ir.PopSpanEvent(),
+			ir.PopSpanEvent(),
+			ir.IntEvent(0),
+		},
+		Meta: []EventMeta{{}, RecursiveMeta(1), {}, {}, IntMeta(0, 10, 0)},
+	}
+	openRecSubtree := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanDraw, "x"),
+			ir.IntEvent(0),
+			ir.PushSpanEvent(ir.SpanRecursive, "R"),
+		},
+		Meta: []EventMeta{{}, IntMeta(0, 10, 0), RecursiveMeta(1)},
+	}
+	if compareShrinkTapes(closedRecSubtree, openRecSubtree) >= 0 {
+		t.Fatalf("expected closed SpanDraw(rec=1, comp=2) < open SpanDraw(rec=1, comp=3) via EOF recCount unwind")
+	}
+	sub10Meta := SubsliceMeta(10, 3, 3)
+	evSubLeft, meSubLeft := EncodeSubsliceSpan("", sub10Meta, []int{0, 1, 8}, true)   // 11 raw events
+	evSubRight, meSubRight := EncodeSubsliceSpan("", sub10Meta, []int{7, 8, 9}, true) // 9 raw events
+	if compareShrinkTapes(Tape{Events: evSubLeft, Meta: meSubLeft}, Tape{Events: evSubRight, Meta: meSubRight}) >= 0 {
+		t.Fatalf("expected SpanSubslice [0,1,8] (11 raw events) < [7,8,9] (9 raw events)")
+	}
+	wrapSubDraw := func(ev []ir.Event, me []EventMeta) Tape {
+		outEv := append([]ir.Event{ir.PushSpanEvent(ir.SpanDraw, "sub")}, ev...)
+		outEv = append(outEv, ir.PopSpanEvent())
+		outMe := append([]EventMeta{{}}, me...)
+		outMe = append(outMe, EventMeta{})
+		return Tape{Events: outEv, Meta: outMe}
+	}
+	if compareShrinkTapes(wrapSubDraw(evSubLeft, meSubLeft), wrapSubDraw(evSubRight, meSubRight)) >= 0 {
+		t.Fatalf("expected SpanDraw-wrapped SpanSubslice [0,1,8] < [7,8,9]")
+	}
+	// Asymmetric enclosing-span logicalComp contribution of metadata-owned SpanSubslice:
+	// SpanDraw("a"){Int(99)} (subtree logicalComp=2) < SpanDraw("a"){OwnedSubslice + Int(0)} (subtree logicalComp=3)
+	// at equal total tape logicalComp=5 (whereas omitting parent logicalComp++ on OwnedSubslice ties 2==2 and flips sign on Int(99) > PushSpan).
+	subAsymSmallLeft := Tape{
+		Events: slices.Concat(
+			[]ir.Event{ir.PushSpanEvent(ir.SpanDraw, "a"), ir.IntEvent(99), ir.PopSpanEvent()},
+			[]ir.Event{ir.PushSpanEvent(ir.SpanDraw, "b")}, evSubRight, []ir.Event{ir.IntEvent(0), ir.PopSpanEvent()},
+		),
+		Meta: slices.Concat(
+			[]EventMeta{{}, IntMeta(0, 100, 0), {}},
+			[]EventMeta{{}}, meSubRight, []EventMeta{IntMeta(0, 100, 0), {}},
+		),
+	}
+	subAsymBigLeft := Tape{
+		Events: slices.Concat(
+			[]ir.Event{ir.PushSpanEvent(ir.SpanDraw, "a")}, evSubRight, []ir.Event{ir.IntEvent(0), ir.PopSpanEvent()},
+			[]ir.Event{ir.PushSpanEvent(ir.SpanDraw, "b"), ir.IntEvent(99), ir.PopSpanEvent()},
+		),
+		Meta: slices.Concat(
+			[]EventMeta{{}}, meSubRight, []EventMeta{IntMeta(0, 100, 0), {}},
+			[]EventMeta{{}, IntMeta(0, 100, 0), {}},
+		),
+	}
+	if compareShrinkTapes(subAsymSmallLeft, subAsymBigLeft) >= 0 || compareShrinkTapes(subAsymBigLeft, subAsymSmallLeft) <= 0 {
+		t.Fatalf("expected SpanDraw{Int(99)} (comp=2) < SpanDraw{OwnedSubslice, Int(0)} (comp=3)")
+	}
+	// Metadata-owned SpanSubslice with exact subN Bool skip-coins (<= 1 leading Int + subN Bools)
+	// IS absorbed as logical complexity 1, while subN+1 Bool coins is NOT absorbed.
+	exactNSub := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanSubslice, ""),
+			ir.IntEvent(1),
+			ir.BoolEvent(true), ir.BoolEvent(false),
+			ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{SubsliceMeta(2, 1, 2), IntMeta(1, 2, 1), {}, {}, {}},
+	}
+	if m := computeTapeMetrics(exactNSub); m.logicalComp != 1 {
+		t.Fatalf("metadata-owned SpanSubslice with exact subN=2 coins got complexity %d, want 1", m.logicalComp)
+	}
+	// Malformed SpanSubslice exceeding subN coins is NOT absorbed as complexity 1.
+	malSub := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanSubslice, ""),
+			ir.BoolEvent(false), ir.BoolEvent(false), ir.BoolEvent(false),
+			ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{SubsliceMeta(2, 1, 2), {}, {}, {}, {}},
+	}
+	if m := computeTapeMetrics(malSub); m.logicalComp <= 1 {
+		t.Fatalf("malformed SpanSubslice with >subN coins absorbed as complexity %d", m.logicalComp)
+	}
+	// Malformed SpanSubslice containing nested child spans or non-Bool events (even with <= subN body events)
+	// MUST NOT be absorbed as complexity 1.
+	nestedSpanSub := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanSubslice, ""),
+			ir.PushSpanEvent(ir.SpanDraw, "x"), ir.PopSpanEvent(),
+			ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{SubsliceMeta(5, 0, 2), {}, {}, {}},
+	}
+	if m := computeTapeMetrics(nestedSpanSub); m.logicalComp <= 1 {
+		t.Fatalf("malformed SpanSubslice with nested SpanDraw absorbed as complexity %d", m.logicalComp)
+	}
+	nonBoolSub := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanSubslice, ""),
+			ir.BoolEvent(false), ir.UintEvent(0),
+			ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{SubsliceMeta(5, 1, 1), {}, {}, {}},
+	}
+	if m := computeTapeMetrics(nonBoolSub); m.logicalComp <= 1 {
+		t.Fatalf("malformed SpanSubslice with non-Bool body event absorbed as complexity %d", m.logicalComp)
+	}
+	// Tier 3 matching PushSpan subtree metrics (colChildren) & Tier 4 raw-length tie-break.
+	col1Elem := buildSliceTape(0, 5, []int64{10}, 0, 20)
+	col2Empty := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanCollection, ""),
+			ir.IntEvent(0),
+			ir.PushSpanEvent(ir.SpanElement, ""), ir.PopSpanEvent(),
+			ir.PushSpanEvent(ir.SpanElement, ""), ir.PopSpanEvent(),
+			ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{{}, IntMeta(0, 5, 0), {}, {}, {}, {}, {}},
+	}
+	// Wrap both inside SpanDraw so matching PushSpan(SpanDraw) compares equal (recCount=0, logicalComp=5),
+	// then matching PushSpan(SpanCollection) compares (recCount=0, logicalComp=4) and breaks tie via colChildren (1 < 2)!
+	wrapDraw := func(inner Tape) Tape {
+		evs := append([]ir.Event{ir.PushSpanEvent(ir.SpanDraw, "c")}, inner.Events...)
+		evs = append(evs, ir.PopSpanEvent())
+		me := append([]EventMeta{{}}, inner.Meta...)
+		me = append(me, EventMeta{})
+		return Tape{Events: evs, Meta: me}
+	}
+	if compareShrinkTapes(wrapDraw(col1Elem), wrapDraw(col2Empty)) >= 0 {
+		t.Fatalf("expected 1-child SpanCollection < 2-child SpanCollection at equal logical complexity")
+	}
+	// Tier 3 matching PushSpan subtree recCount tie-breaker: equal total (recCount=1, logicalComp=4),
+	// first SpanDraw("a") ties on (SpanKind, Tag, logicalComp=2) and breaks tie via subtree recCount (0 < 1).
+	sibRecRight := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanDraw, "a"), ir.IntEvent(1), ir.PopSpanEvent(),
+			ir.PushSpanEvent(ir.SpanDraw, "b"), ir.PushSpanEvent(ir.SpanRecursive, "R"), ir.PopSpanEvent(), ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{{}, IntMeta(0, 10, 0), {}, {}, RecursiveMeta(1), {}, {}},
+	}
+	sibRecLeft := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanDraw, "a"), ir.PushSpanEvent(ir.SpanRecursive, "R"), ir.PopSpanEvent(), ir.PopSpanEvent(),
+			ir.PushSpanEvent(ir.SpanDraw, "b"), ir.IntEvent(1), ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{{}, RecursiveMeta(1), {}, {}, {}, IntMeta(0, 10, 0), {}},
+	}
+	if compareShrinkTapes(sibRecRight, sibRecLeft) >= 0 || compareShrinkTapes(sibRecLeft, sibRecRight) <= 0 {
+		t.Fatalf("expected sibling with earlier 0-recursive SpanDraw < sibling with earlier 1-recursive SpanDraw")
+	}
+	// Tier 3 matching PushSpan subtree logicalComp tie-breaker (equal total recCount=0, logicalComp=5;
+	// Int(99) > Int(1) ensures event-1 order would flip sign if subtree logicalComp were omitted).
+	sibCompSmallLeft := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanDraw, "a"), ir.IntEvent(99), ir.PopSpanEvent(),
+			ir.PushSpanEvent(ir.SpanDraw, "b"), ir.IntEvent(1), ir.IntEvent(1), ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{{}, IntMeta(0, 100, 0), {}, {}, IntMeta(0, 100, 0), IntMeta(0, 100, 0), {}},
+	}
+	sibCompBigLeft := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanDraw, "a"), ir.IntEvent(1), ir.IntEvent(1), ir.PopSpanEvent(),
+			ir.PushSpanEvent(ir.SpanDraw, "b"), ir.IntEvent(99), ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{{}, IntMeta(0, 100, 0), IntMeta(0, 100, 0), {}, {}, IntMeta(0, 100, 0), {}},
+	}
+	if compareShrinkTapes(sibCompSmallLeft, sibCompBigLeft) >= 0 || compareShrinkTapes(sibCompBigLeft, sibCompSmallLeft) <= 0 {
+		t.Fatalf("expected earlier smaller-logicalComp SpanDraw < earlier larger-logicalComp SpanDraw")
+	}
+	// Tier 3 PushSpan (SpanKind, len(Tag), Tag) precedence & full 10-kind event order chain
+	// at identical (recCount=0, logicalComp=1, len=2).
+	if compareShrinkTapes(
+		bareAlignedTape(ir.PushSpanEvent(ir.SpanDraw, "zz"), ir.PopSpanEvent()),
+		bareAlignedTape(ir.PushSpanEvent(ir.SpanBranch, "a"), ir.PopSpanEvent()),
+	) >= 0 {
+		t.Fatalf("expected PushSpan SpanKind precedence (SpanDraw < SpanBranch) over len(Tag)")
+	}
+	if compareShrinkTapes(
+		bareAlignedTape(ir.PushSpanEvent(ir.SpanDraw, "z"), ir.PopSpanEvent()),
+		bareAlignedTape(ir.PushSpanEvent(ir.SpanDraw, "aa"), ir.PopSpanEvent()),
+	) >= 0 {
+		t.Fatalf("expected PushSpan shortlex len(Tag) precedence (\"z\" < \"aa\")")
+	}
+	if compareShrinkTapes(
+		bareAlignedTape(ir.PushSpanEvent(ir.SpanDraw, "ab"), ir.PopSpanEvent()),
+		bareAlignedTape(ir.PushSpanEvent(ir.SpanDraw, "ac"), ir.PopSpanEvent()),
+	) >= 0 {
+		t.Fatalf("expected PushSpan lexicographic Tag tie-break (\"ab\" < \"ac\")")
+	}
+	kindChain := []Tape{
+		bareAlignedTape(ir.PopSpanEvent(), ir.PushSpanEvent(ir.SpanDraw, "z")),
+		bareAlignedTape(ir.PushSpanEvent(ir.SpanDraw, "z"), ir.PopSpanEvent()),
+		bareAlignedTape(ir.BoolEvent(true), ir.PopSpanEvent()),
+		bareAlignedTape(ir.IntEvent(9), ir.PopSpanEvent()),
+		bareAlignedTape(ir.UintEvent(9), ir.PopSpanEvent()),
+		bareAlignedTape(ir.Float32Event(9), ir.PopSpanEvent()),
+		bareAlignedTape(ir.Float64Event(9), ir.PopSpanEvent()),
+		bareAlignedTape(ir.ChoiceEvent(9), ir.PopSpanEvent()),
+		bareAlignedTape(ir.BytesEvent([]byte("z")), ir.PopSpanEvent()),
+		bareAlignedTape(ir.RunesEvent("z"), ir.PopSpanEvent()),
+	}
+	for k := 0; k+1 < len(kindChain); k++ {
+		if compareShrinkTapes(kindChain[k], kindChain[k+1]) >= 0 {
+			t.Fatalf("10-kind event rank chain violated at %d (%v) vs %d (%v)",
+				k, kindChain[k].Events[0].Kind, k+1, kindChain[k+1].Events[0].Kind)
+		}
+	}
+	// Positive-side (>= target) tie-breakers for UintMeta & FloatMeta, plus disallowed non-NaN float class==2.
+	if compareShrinkTapes(
+		Tape{Events: []ir.Event{ir.UintEvent(510)}, Meta: []EventMeta{UintMeta(0, 1000, 500)}},
+		Tape{Events: []ir.Event{ir.UintEvent(490)}, Meta: []EventMeta{UintMeta(0, 1000, 500)}},
+	) >= 0 {
+		t.Fatalf("expected Uint 510 (tgt+10) < 490 (tgt-10) under UintMeta(0, 1000, 500)")
+	}
+	minNorm64 := math.Float64frombits(uint64(1) << 52)
+	if compareShrinkTapes(
+		Tape{Events: []ir.Event{ir.Float64Event(minNorm64)}, Meta: []EventMeta{FloatMeta(0, 0, max64Fin)}},
+		Tape{Events: []ir.Event{ir.Float64Event(math.Copysign(0, -1))}, Meta: []EventMeta{FloatMeta(0, 0, max64Fin)}},
+	) >= 0 {
+		t.Fatalf("expected +minNormal (tgtR+1) < -0.0 (tgtR-1) under FloatMeta(0, 0, max64Fin)")
+	}
+	subnorm64 := math.Float64frombits(1)
+	if compareShrinkTapes(
+		Tape{Events: []ir.Event{ir.Float64Event(1000.0)}, Meta: []EventMeta{FloatMeta(0, 0, max64Fin)}},
+		Tape{Events: []ir.Event{ir.Float64Event(subnorm64)}, Meta: []EventMeta{FloatMeta(0, 0, max64Fin)}},
+	) >= 0 {
+		t.Fatalf("expected legal 1000.0 < disallowed subnormal under FloatMeta(0, 0, max64Fin)")
+	}
+	// Legal NaN (class 1 when FloatNaN is enabled) < disallowed subnormal (class 2 when FloatSubnormal is disabled),
+	// whereas disallowed subnormal (class 2) < disallowed NaN (class 2, larger mag) when FloatNaN is disabled,
+	// and bare Meta orders -Inf < NaN.
+	max64NaNNoSub, _ := ir.FloatMaxRank(64, ir.FloatInf|ir.FloatNaN)
+	if compareShrinkTapes(
+		Tape{Events: []ir.Event{ir.Float64Event(math.NaN())}, Meta: []EventMeta{FloatMeta(ir.FloatInf|ir.FloatNaN, 0, max64NaNNoSub)}},
+		Tape{Events: []ir.Event{ir.Float64Event(subnorm64)}, Meta: []EventMeta{FloatMeta(ir.FloatInf|ir.FloatNaN, 0, max64NaNNoSub)}},
+	) >= 0 {
+		t.Fatalf("expected legal NaN (class 1) < disallowed subnormal (class 2) under FloatMeta(FloatInf|FloatNaN)")
+	}
+	if compareShrinkTapes(
+		Tape{Events: []ir.Event{ir.Float64Event(subnorm64)}, Meta: []EventMeta{FloatMeta(0, 0, max64Fin)}},
+		Tape{Events: []ir.Event{ir.Float64Event(math.NaN())}, Meta: []EventMeta{FloatMeta(0, 0, max64Fin)}},
+	) >= 0 {
+		t.Fatalf("expected disallowed subnormal < disallowed NaN under FloatMeta(0, 0, max64Fin)")
+	}
+	if compareShrinkTapes(
+		bareAlignedTape(ir.Float64Event(math.Inf(-1))),
+		bareAlignedTape(ir.Float64Event(math.NaN())),
+	) >= 0 {
+		t.Fatalf("expected -Inf < NaN under bare EventMeta{}")
+	}
+	// IEEE-754 +-Inf vs NaN magnitude boundary (32-bit 0x7f800000 and 64-bit 0x7ff0000000000000):
+	// legal +Inf stays in class 0 (rank distance N+1, side 0 < -MaxFloat at rank distance N+1, side 1).
+	if compareShrinkTapes(
+		Tape{Events: []ir.Event{ir.Float32Event(float32(math.Inf(+1)))}, Meta: []EventMeta{FloatMeta(ir.FloatSubnormal|ir.FloatInf|ir.FloatNaN, 0, max32All)}},
+		Tape{Events: []ir.Event{ir.Float32Event(-math.MaxFloat32)}, Meta: []EventMeta{FloatMeta(ir.FloatSubnormal|ir.FloatInf|ir.FloatNaN, 0, max32All)}},
+	) >= 0 {
+		t.Fatalf("expected legal Float32 +Inf < -MaxFloat32 under full-domain FloatMeta")
+	}
+	if compareShrinkTapes(
+		Tape{Events: []ir.Event{ir.Float64Event(math.Inf(+1))}, Meta: []EventMeta{FloatMeta(ir.FloatSubnormal|ir.FloatInf|ir.FloatNaN, 0, max64All)}},
+		Tape{Events: []ir.Event{ir.Float64Event(-math.MaxFloat64)}, Meta: []EventMeta{FloatMeta(ir.FloatSubnormal|ir.FloatInf|ir.FloatNaN, 0, max64All)}},
+	) >= 0 {
+		t.Fatalf("expected legal Float64 +Inf < -MaxFloat64 under full-domain FloatMeta")
+	}
+	// EvBytes & EvRunes short-below-minLen penalty ("aaa" < "a" under minLen=3) and
+	// out-of-alphabet penalty (in-alphabet target "z" [idx 0] < out-of-alphabet "\x00" under custom "zyx").
+	if compareShrinkTapes(
+		Tape{Events: []ir.Event{ir.BytesEvent([]byte("aaa"))}, Meta: []EventMeta{BytesMeta(3, 5, &azByteA)}},
+		Tape{Events: []ir.Event{ir.BytesEvent([]byte("a"))}, Meta: []EventMeta{BytesMeta(3, 5, &azByteA)}},
+	) >= 0 {
+		t.Fatalf("expected legal minLen=3 Bytes \"aaa\" < short out-of-bounds \"a\"")
+	}
+	if compareShrinkTapes(
+		Tape{Events: []ir.Event{ir.RunesEvent("aaa")}, Meta: []EventMeta{RunesMeta(3, 5, &azRuneA)}},
+		Tape{Events: []ir.Event{ir.RunesEvent("a")}, Meta: []EventMeta{RunesMeta(3, 5, &azRuneA)}},
+	) >= 0 {
+		t.Fatalf("expected legal minLen=3 Runes \"aaa\" < short out-of-bounds \"a\"")
+	}
+	if compareShrinkTapes(
+		Tape{Events: []ir.Event{ir.BytesEvent([]byte("z"))}, Meta: []EventMeta{BytesMeta(1, 1, &revByteA)}},
+		Tape{Events: []ir.Event{ir.BytesEvent([]byte{0})}, Meta: []EventMeta{BytesMeta(1, 1, &revByteA)}},
+	) >= 0 {
+		t.Fatalf("expected in-alphabet target Bytes \"z\" < out-of-alphabet \"\\x00\" under CustomByteAlphabet(\"zyx\")")
+	}
+	if compareShrinkTapes(
+		Tape{Events: []ir.Event{ir.RunesEvent("z")}, Meta: []EventMeta{RunesMeta(1, 1, &revRuneA)}},
+		Tape{Events: []ir.Event{ir.RunesEvent("\x00")}, Meta: []EventMeta{RunesMeta(1, 1, &revRuneA)}},
+	) >= 0 {
+		t.Fatalf("expected in-alphabet target Runes \"z\" < out-of-alphabet \"\\x00\" under CustomRuneAlphabet(\"zyx\")")
+	}
+	if compareShrinkTapes(
+		bareAlignedTape(ir.PushSpanEvent(ir.SpanDraw, "x")),
+		bareAlignedTape(ir.PushSpanEvent(ir.SpanDraw, "x"), ir.PopSpanEvent()),
+	) >= 0 {
+		t.Fatalf("expected shorter raw event length to win Tier 4 tie")
+	}
+	if compareShrinkTapes(bareAlignedTape(ir.Float64Event(-1.0)), bareAlignedTape(ir.Float64Event(1000.0))) >= 0 {
 		t.Fatalf("expected -1.0 < 1000.0")
 	}
-	if compareEventSlices([]ir.Event{ir.Float64Event(math.Inf(-1))}, []ir.Event{ir.Float64Event(math.NaN())}, []EventMeta{FloatMeta(ir.FloatSubnormal|ir.FloatInf|ir.FloatNaN, 0, max64All)}) >= 0 {
+	if compareShrinkTapes(
+		Tape{Events: []ir.Event{ir.Float64Event(math.Inf(-1))}, Meta: []EventMeta{FloatMeta(ir.FloatSubnormal|ir.FloatInf|ir.FloatNaN, 0, max64All)}},
+		Tape{Events: []ir.Event{ir.Float64Event(math.NaN())}, Meta: []EventMeta{FloatMeta(ir.FloatSubnormal|ir.FloatInf|ir.FloatNaN, 0, max64All)}},
+	) >= 0 {
 		t.Fatalf("expected -Inf < NaN")
 	}
-	if compareEventSlices([]ir.Event{ir.RunesEvent("a")}, []ir.Event{ir.RunesEvent("\x00")}, nil) >= 0 {
+	if compareShrinkTapes(bareAlignedTape(ir.RunesEvent("a")), bareAlignedTape(ir.RunesEvent("\x00"))) >= 0 {
 		t.Fatalf("expected \"a\" < \"\\x00\" under default UTF8Alphabet")
 	}
-	if compareEventSlices([]ir.Event{ir.IntEvent(500)}, []ir.Event{ir.IntEvent(399)}, []EventMeta{IntMeta(0, 1000, 500)}) >= 0 {
+	if compareShrinkTapes(
+		Tape{Events: []ir.Event{ir.IntEvent(500)}, Meta: []EventMeta{IntMeta(0, 1000, 500)}},
+		Tape{Events: []ir.Event{ir.IntEvent(399)}, Meta: []EventMeta{IntMeta(0, 1000, 500)}},
+	) >= 0 {
 		t.Fatalf("expected 500 < 399 under ShrinkTo(500)")
 	}
-	if compareEventSlices([]ir.Event{ir.IntEvent(15)}, []ir.Event{ir.IntEvent(10)}, []EventMeta{IntMeta(0, 100, 0)}) <= 0 {
+	if compareShrinkTapes(
+		Tape{Events: []ir.Event{ir.IntEvent(15)}, Meta: []EventMeta{IntMeta(0, 100, 0)}},
+		Tape{Events: []ir.Event{ir.IntEvent(10)}, Meta: []EventMeta{IntMeta(0, 100, 0)}},
+	) <= 0 {
 		t.Fatalf("expected 15 > 10 under IntMeta(0, 100, 0)")
 	}
 }
@@ -561,9 +958,9 @@ func TestShrinkVisitedCacheDeterminismAndIdempotencyLaw(t *testing.T) {
 	}
 
 	seen1 := make(map[[sha256.Size]byte]int)
-	res1 := Shrink(initial, Config{Budget: 500}, makeEval(seen1))
+	res1 := checkedShrinkOpts(t, initial, Config{Budget: 500}, shrinkAuditOpts{nonCausalOrStateful: true}, makeEval(seen1))
 	seen2 := make(map[[sha256.Size]byte]int)
-	res2 := Shrink(initial, Config{Budget: 500}, makeEval(seen2))
+	res2 := checkedShrinkOpts(t, initial, Config{Budget: 500}, shrinkAuditOpts{nonCausalOrStateful: true}, makeEval(seen2))
 
 	if res1.Trials != res2.Trials || res1.Best.Digest() != res2.Best.Digest() {
 		t.Fatalf("Shrink non-deterministic: (%d,%x) vs (%d,%x)", res1.Trials, res1.Best.Digest(), res2.Trials, res2.Best.Digest())
@@ -576,16 +973,31 @@ func TestShrinkVisitedCacheDeterminismAndIdempotencyLaw(t *testing.T) {
 			res1.Best.Events[0].IntVal, res1.Best.Events[1].IntVal, res1.Best.Events[2].BoolVal)
 	}
 
-	// Fixpoint idempotency.
-	seen3 := make(map[[sha256.Size]byte]int)
-	res3 := Shrink(res1.Best, Config{Budget: 500}, makeEval(seen3))
+	// Fixpoint idempotency via full stateless checkedShrink.
+	statelessEval := func(cand Tape) EvalResult {
+		c := NewReplayCursor(cand.Events)
+		a := c.Int(0, 2000, 0)
+		b := c.Int(0, 2000, 0)
+		flag := c.Bool()
+		if a+b >= 150 && flag {
+			return EvalResult{
+				Accepted: true,
+				Recorded: Tape{
+					Events: []ir.Event{ir.IntEvent(a), ir.IntEvent(b), ir.BoolEvent(flag)},
+					Meta:   slices.Clone(initial.Meta),
+				},
+			}
+		}
+		return EvalResult{}
+	}
+	res3 := checkedShrink(t, res1.Best, Config{Budget: 500}, statelessEval)
 	if res3.Best.Digest() != res1.Best.Digest() {
 		t.Fatalf("fixpoint not idempotent: %v -> %v", res1.Best.Events, res3.Best.Events)
 	}
 
 	// Tight budget stops strictly at Budget.
 	seenTight := make(map[[sha256.Size]byte]int)
-	resTight := Shrink(initial, Config{Budget: 3}, makeEval(seenTight))
+	resTight := checkedShrinkOpts(t, initial, Config{Budget: 3}, shrinkAuditOpts{nonCausalOrStateful: true}, makeEval(seenTight))
 	if resTight.Trials != 3 {
 		t.Fatalf("tight budget Trials=%d, want 3", resTight.Trials)
 	}
@@ -593,12 +1005,13 @@ func TestShrinkVisitedCacheDeterminismAndIdempotencyLaw(t *testing.T) {
 	// Canonical re-record snap-back law: if eval accepts cand=[0,true] but snaps Recorded back
 	// to best=[10,true], tryCand MUST return false so shrinkIntAt(0) immediately continues binary
 	// search to [5,true] on trial 2 rather than falsely exiting early and burning trial 2 on Bool!
-	snapRes := Shrink(
+	snapRes := checkedShrinkOpts(t,
 		Tape{
 			Events: []ir.Event{ir.IntEvent(10), ir.BoolEvent(true)},
 			Meta:   []EventMeta{IntMeta(0, 20, 0), {}},
 		},
 		Config{Budget: 2},
+		shrinkAuditOpts{nonCausalOrStateful: true},
 		func(cand Tape) EvalResult {
 			a, b := cand.Events[0].IntVal, cand.Events[1].BoolVal
 			if a == 0 && b {
@@ -627,14 +1040,15 @@ func TestShrinkVisitedCacheDeterminismAndIdempotencyLaw(t *testing.T) {
 	}
 
 	// Replay-cycle rejection law: after advancing 10 -> 5, if a later candidate replays
-	// to an earlier superseded tape (10) already in s.visited, tryCand MUST reject it
+	// to an earlier superseded tape (10) already in acceptedIncumbents, tryCand MUST reject it
 	// so shrinking never oscillates or regresses back to a superseded state.
-	cycRes := Shrink(
+	cycRes := checkedShrinkOpts(t,
 		Tape{
 			Events: []ir.Event{ir.IntEvent(10)},
 			Meta:   []EventMeta{IntMeta(0, 20, 0)},
 		},
 		Config{Budget: 20},
+		shrinkAuditOpts{nonCausalOrStateful: true},
 		func(cand Tape) EvalResult {
 			v := cand.Events[0].IntVal
 			if v == 5 {
@@ -644,7 +1058,6 @@ func TestShrinkVisitedCacheDeterminismAndIdempotencyLaw(t *testing.T) {
 				}
 			}
 			if v == 2 {
-				// Normalized replay attempts to cycle back to superseded initial tape [10]!
 				return EvalResult{
 					Accepted: true,
 					Recorded: Tape{Events: []ir.Event{ir.IntEvent(10)}, Meta: []EventMeta{IntMeta(0, 20, 0)}},
@@ -657,14 +1070,15 @@ func TestShrinkVisitedCacheDeterminismAndIdempotencyLaw(t *testing.T) {
 		t.Fatalf("replay-cycle regressed best from 5 to %d", cycRes.Best.Events[0].IntVal)
 	}
 
-	// Normalized Recorded-digest visited cache: once cand=5 replays to Recorded=7 (recorded into
-	// s.visited) and later advances to 4, another candidate replaying back to 7 MUST be rejected!
-	recCycRes := Shrink(
+	// Normalized Recorded-digest cycle cache: once cand=5 replays to Recorded=7 and later advances
+	// to 4, another candidate replaying back to 7 MUST be rejected!
+	recCycRes := checkedShrinkOpts(t,
 		Tape{
 			Events: []ir.Event{ir.IntEvent(10)},
 			Meta:   []EventMeta{IntMeta(0, 20, 0)},
 		},
 		Config{Budget: 20},
+		shrinkAuditOpts{nonCausalOrStateful: true},
 		func(cand Tape) EvalResult {
 			v := cand.Events[0].IntVal
 			switch v {
@@ -682,6 +1096,93 @@ func TestShrinkVisitedCacheDeterminismAndIdempotencyLaw(t *testing.T) {
 		t.Fatalf("Recorded-digest visited cache regressed best from 4 to %d", recCycRes.Best.Events[0].IntVal)
 	}
 
+	// Memoized visited-cache later-incumbent promotion law:
+	// Against B0=[6, 7] (targets [4, 5]), cand C=[5, 7] is evaluated once, returning Recorded R=[1, 7]
+	// (dist(1, 4)=3 > dist(6, 4)=2 -> rejected against B0, memoized in s.visited). Later B1=[6, 6]
+	// commits with targets [0, 7], and paired-delta re-proposes C=[5, 7] (< B1 under target 0), promoting
+	// R=[1, 7] directly from the memoized cache with ZERO duplicate eval invocations!
+	eval57Calls := 0
+	memoRes := checkedShrinkOpts(t,
+		Tape{
+			Events: []ir.Event{ir.IntEvent(6), ir.IntEvent(7)},
+			Meta:   []EventMeta{IntMeta(0, 20, 4), IntMeta(0, 20, 5)},
+		},
+		Config{Budget: 40},
+		shrinkAuditOpts{nonCausalOrStateful: true},
+		func(cand Tape) EvalResult {
+			a, b := cand.Events[0].IntVal, cand.Events[1].IntVal
+			if a == 5 && b == 7 {
+				eval57Calls++
+				return EvalResult{
+					Accepted: true,
+					Recorded: Tape{
+						Events: []ir.Event{ir.IntEvent(1), ir.IntEvent(7)},
+						Meta:   []EventMeta{IntMeta(0, 20, 0), IntMeta(0, 20, 7)},
+					},
+				}
+			}
+			if a == 6 && b == 6 {
+				return EvalResult{
+					Accepted: true,
+					Recorded: Tape{
+						Events: []ir.Event{ir.IntEvent(6), ir.IntEvent(6)},
+						Meta:   []EventMeta{IntMeta(0, 20, 0), IntMeta(0, 20, 7)},
+					},
+				}
+			}
+			return EvalResult{}
+		},
+	)
+	if eval57Calls != 1 || memoRes.Best.Events[0].IntVal != 1 || memoRes.Best.Events[1].IntVal != 7 {
+		t.Fatalf("memoized visited-cache promotion: calls(5,7)=%d best=(%d,%d), want calls=1 best=(1,7)",
+			eval57Calls, memoRes.Best.Events[0].IntVal, memoRes.Best.Events[1].IntVal)
+	}
+
+	// Discard-taint non-regression & permanent tightening law:
+	// 1) Mismatched taint ("filter@b") is rejected while discard-tainted ("filter@a").
+	// 2) A non-discarded evaluation whose diverged Recorded fails compareShrinkTapes MUST NOT
+	//    prematurely tighten s.discarded (so subsequent matching-taint shrinks still commit!).
+	// 3) Once a valid non-discarded candidate commits, s.discarded tightens permanently to false
+	//    and all subsequent discard-tainted candidates are rejected.
+	discRes := checkedShrink(t,
+		Tape{
+			Events: []ir.Event{ir.IntEvent(20)},
+			Meta:   []EventMeta{IntMeta(0, 30, 0)},
+		},
+		Config{
+			Budget:              40,
+			InitialDiscarded:    true,
+			InitialDiscardTaint: "filter@a:10",
+		},
+		func(cand Tape) EvalResult {
+			v := cand.Events[0].IntVal
+			switch {
+			case v == 0:
+				// Non-discarded, but diverged Recorded [25] > incumbent [20] -> rejected!
+				return EvalResult{
+					Accepted:  true,
+					Discarded: false,
+					Recorded:  Tape{Events: []ir.Event{ir.IntEvent(25)}, Meta: []EventMeta{IntMeta(0, 30, 0)}},
+				}
+			case v >= 17:
+				return EvalResult{Accepted: true, Recorded: cand, Discarded: true, DiscardTaint: "filter@a:10"}
+			case v == 15:
+				return EvalResult{Accepted: true, Recorded: cand, Discarded: true, DiscardTaint: "filter@b:99"}
+			case v == 16:
+				return EvalResult{Accepted: true, Recorded: cand, Discarded: false}
+			case v == 13:
+				// Discard-tainted below 16 MUST be rejected once tightened at 16!
+				return EvalResult{Accepted: true, Recorded: cand, Discarded: true, DiscardTaint: "filter@a:10"}
+			default:
+				return EvalResult{}
+			}
+		},
+	)
+	if discRes.Discarded || discRes.DiscardTaint != "" || discRes.Best.Events[0].IntVal != 16 {
+		t.Fatalf("discard-taint tightening law got (disc=%v, taint=%q, val=%d), want (false, \"\", 16)",
+			discRes.Discarded, discRes.DiscardTaint, discRes.Best.Events[0].IntVal)
+	}
+
 	// bestDigest update skips redundant pairwise fallback after a 3-element equal group already shrunk
 	// (members spaced beyond pairedDeltaWindow so only pairwise fallback can propose (0, 0, 1)).
 	evs3 := make([]ir.Event, 17)
@@ -691,7 +1192,7 @@ func TestShrinkVisitedCacheDeterminismAndIdempotencyLaw(t *testing.T) {
 		meta3[i] = IntMeta(0, 10, 0)
 	}
 	evs3[0], evs3[8], evs3[16] = ir.IntEvent(2), ir.IntEvent(2), ir.IntEvent(2)
-	res3Eq := Shrink(
+	res3Eq := checkedShrink(t,
 		Tape{Events: evs3, Meta: meta3},
 		Config{Budget: 3},
 		func(cand Tape) EvalResult {
@@ -704,6 +1205,145 @@ func TestShrinkVisitedCacheDeterminismAndIdempotencyLaw(t *testing.T) {
 	)
 	if res3Eq.Best.Events[0].IntVal != 1 {
 		t.Fatalf("3-way equal group got %d, want 1", res3Eq.Best.Events[0].IntVal)
+	}
+
+	// Non-discarded taint normalization law (Config.InitialDiscarded == false and EvalResult.Discarded == false
+	// MUST normalize Result.DiscardTaint to "") + direct exported Shrink verification.
+	staleZero := Shrink(
+		Tape{Events: []ir.Event{ir.IntEvent(9)}, Meta: []EventMeta{IntMeta(0, 10, 0)}},
+		Config{Budget: 0, InitialDiscarded: false, InitialDiscardTaint: "stale@zero"},
+		nil,
+	)
+	if staleZero.Discarded || staleZero.DiscardTaint != "" || len(staleZero.Best.Events) != 1 || staleZero.Best.Events[0].IntVal != 9 {
+		t.Fatalf("Shrink(Budget=0, !InitialDiscarded) = %+v, want clean Best=9 with empty taint", staleZero)
+	}
+	stalePos := Shrink(
+		Tape{Events: []ir.Event{ir.IntEvent(9)}, Meta: []EventMeta{IntMeta(0, 10, 0)}},
+		Config{Budget: 10, InitialDiscarded: false, InitialDiscardTaint: "stale@pos"},
+		func(Tape) EvalResult { return EvalResult{} },
+	)
+	if stalePos.Discarded || stalePos.DiscardTaint != "" || stalePos.Best.Events[0].IntVal != 9 {
+		t.Fatalf("Shrink(Budget=10, !InitialDiscarded) = %+v, want clean Best=9 with empty taint", stalePos)
+	}
+	staleCommit := checkedShrink(t,
+		Tape{Events: []ir.Event{ir.IntEvent(9)}, Meta: []EventMeta{IntMeta(0, 10, 0)}},
+		Config{Budget: 10, InitialDiscarded: true, InitialDiscardTaint: "filter@a:1"},
+		func(cand Tape) EvalResult {
+			if cand.Events[0].IntVal >= 5 {
+				return EvalResult{
+					Accepted:     true,
+					Recorded:     cand,
+					Discarded:    false,
+					DiscardTaint: "stale-on-nondiscarded",
+				}
+			}
+			return EvalResult{}
+		},
+	)
+	if staleCommit.Discarded || staleCommit.DiscardTaint != "" || staleCommit.Best.Events[0].IntVal != 5 {
+		t.Fatalf("non-discarded commit retained stale taint: %+v", staleCommit)
+	}
+
+	// Deep-copy ownership isolation law across initial, eval(cand), omitted Recorded, memoized
+	// visited[dig].Recorded cache hits, and Result.Best:
+	// 1) Mutating initial after Shrink starts, mutating cand inside eval (when omitting Recorded),
+	//    and mutating a shared scratch Recorded buffer after evaluation MUST NOT corrupt incumbents
+	//    or memoized visited-cache promotions.
+	azB := ir.ByteRangeAlphabet('a', 'z')
+	ownInit := Tape{
+		Events: []ir.Event{ir.IntEvent(6), ir.IntEvent(7), ir.BytesEvent([]byte("zz"))},
+		Meta:   []EventMeta{IntMeta(0, 20, 4), IntMeta(0, 20, 5), BytesMeta(2, 2, &azB)},
+	}
+	scratchBytes := []byte("aa")
+	scratchRec := Tape{
+		Events: []ir.Event{ir.IntEvent(1), ir.IntEvent(7), ir.BytesEvent(scratchBytes)},
+		Meta:   []EventMeta{IntMeta(0, 20, 0), IntMeta(0, 20, 7), BytesMeta(2, 2, &azB)},
+	}
+	ownRes := Shrink(ownInit, Config{Budget: 60}, func(cand Tape) EvalResult {
+		a, b := cand.Events[0].IntVal, cand.Events[1].IntVal
+		s := string(cand.Events[2].BytesVal)
+		// Aggressively mutate cand in place across every evaluation.
+		cand.Events[0].IntVal = 99
+		if len(cand.Events[2].BytesVal) > 0 {
+			cand.Events[2].BytesVal[0] = 'X'
+		}
+		cand.Meta[0] = IntMeta(0, 99, 99)
+		if a == 5 && b == 7 && s == "zz" {
+			// Memoized before B1=[6,6,"aa"] commits; later scratchRec is mutated in place!
+			scratchBytes[0], scratchBytes[1] = 'a', 'a'
+			scratchRec.Events[0] = ir.IntEvent(1)
+			scratchRec.Events[1] = ir.IntEvent(7)
+			scratchRec.Events[2] = ir.Event{Kind: ir.EvBytes, BytesVal: scratchBytes}
+			scratchRec.Meta[0] = IntMeta(0, 20, 0)
+			scratchRec.Meta[1] = IntMeta(0, 20, 7)
+			return EvalResult{Accepted: true, Recorded: scratchRec}
+		}
+		if a == 6 && b == 7 && s == "aa" {
+			// Accept with OMITTED Recorded right after mutating cand in place!
+			return EvalResult{Accepted: true}
+		}
+		if a == 6 && b == 6 && s == "aa" {
+			// Corrupt scratchRec backing arrays BEFORE returning B1 so a later cache hit on (5,7)
+			// would see corrupted [18, 19, "QQ"] if visited[dig].Recorded aliased scratchRec!
+			scratchBytes[0], scratchBytes[1] = 'Q', 'Q'
+			scratchRec.Events[0].IntVal = 18
+			scratchRec.Events[1].IntVal = 19
+			scratchRec.Meta[0] = IntMeta(18, 20, 18)
+			return EvalResult{
+				Accepted: true,
+				Recorded: Tape{
+					Events: []ir.Event{ir.IntEvent(6), ir.IntEvent(6), ir.BytesEvent([]byte("aa"))},
+					Meta:   []EventMeta{IntMeta(0, 20, 0), IntMeta(0, 20, 7), BytesMeta(2, 2, &azB)},
+				},
+			}
+		}
+		return EvalResult{}
+	})
+	ownInit.Events[0].IntVal = 88
+	ownInit.Events[2].BytesVal[0] = 'Y'
+	if ownRes.Best.Events[0].IntVal != 6 && ownRes.Best.Events[0].IntVal != 1 {
+		t.Fatalf("ownership isolation corrupted Best[0]=%d", ownRes.Best.Events[0].IntVal)
+	}
+	if string(ownRes.Best.Events[2].BytesVal) != "aa" {
+		t.Fatalf("ownership isolation corrupted Best[2]=%q, want \"aa\"", ownRes.Best.Events[2].BytesVal)
+	}
+	// Direct cache-hit check without extra byte draw so (5,7) is both evaluated once and promoted from cache:
+	scratchRec2 := Tape{
+		Events: []ir.Event{ir.IntEvent(1), ir.IntEvent(7)},
+		Meta:   []EventMeta{IntMeta(0, 20, 0), IntMeta(0, 20, 7)},
+	}
+	ownCacheRes := Shrink(
+		Tape{
+			Events: []ir.Event{ir.IntEvent(6), ir.IntEvent(7)},
+			Meta:   []EventMeta{IntMeta(0, 20, 4), IntMeta(0, 20, 5)},
+		},
+		Config{Budget: 40},
+		func(cand Tape) EvalResult {
+			a, b := cand.Events[0].IntVal, cand.Events[1].IntVal
+			cand.Events[0].IntVal = 19
+			if a == 5 && b == 7 {
+				scratchRec2.Events[0].IntVal = 1
+				scratchRec2.Events[1].IntVal = 7
+				return EvalResult{Accepted: true, Recorded: scratchRec2}
+			}
+			if a == 6 && b == 6 {
+				// Mutate scratchRec2 backing slices AFTER (5,7) was memoized and BEFORE (5,7) is promoted!
+				scratchRec2.Events[0].IntVal = 18
+				scratchRec2.Events[1].IntVal = 19
+				return EvalResult{
+					Accepted: true,
+					Recorded: Tape{
+						Events: []ir.Event{ir.IntEvent(6), ir.IntEvent(6)},
+						Meta:   []EventMeta{IntMeta(0, 20, 0), IntMeta(0, 20, 7)},
+					},
+				}
+			}
+			return EvalResult{}
+		},
+	)
+	if ownCacheRes.Best.Events[0].IntVal != 1 || ownCacheRes.Best.Events[1].IntVal != 7 {
+		t.Fatalf("visited-cache ownership leak corrupted promoted Best=(%d,%d), want (1,7)",
+			ownCacheRes.Best.Events[0].IntVal, ownCacheRes.Best.Events[1].IntVal)
 	}
 }
 

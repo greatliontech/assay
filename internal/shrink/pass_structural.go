@@ -39,11 +39,8 @@ func (s *shrinkState) shrinkRecursiveLifting() {
 				cGenID := s.best.MetaAt(child.Start).GenID()
 				matched := (tier1 && cGenID == pGenID) || (!tier1 && child.Tag == parent.Tag && (pGenID == 0 || cGenID != pGenID))
 				if matched {
-					prevLen := len(s.best.Events)
 					cand := ReplaceSpan(s.best, parent, child)
-					if len(cand.Events) < prevLen && s.tryCandCheck(cand, func(rec Tape) bool {
-						return len(rec.Events) < prevLen
-					}) {
+					if s.tryCandKind(cand, propRecursiveLift) {
 						return true
 					}
 				}
@@ -125,8 +122,6 @@ func (s *shrinkState) shrinkOneCollectionLength(nodes []ir.SpanNode, col ir.Span
 			if !col.Open && (lenIdx < 0 || len(keep) < minLen) {
 				return false
 			}
-			hasMeta := s.best.HasMeta()
-			prevLen := len(s.best.Events)
 			totalEv := 0
 			if lenIdx >= 0 {
 				totalEv = 1
@@ -135,36 +130,25 @@ func (s *shrinkState) shrinkOneCollectionLength(nodes []ir.SpanNode, col ir.Span
 				totalEv += el.End - el.Start
 			}
 			evs := make([]ir.Event, 0, totalEv)
-			var metas []EventMeta
-			if hasMeta {
-				metas = make([]EventMeta, 0, totalEv)
-			}
+			metas := make([]EventMeta, 0, totalEv)
 			baseTargetLen := max(int64(len(keep)), mn)
 			if lenIdx >= 0 {
 				lenEv := s.best.Events[lenIdx]
 				lenEv.IntVal = baseTargetLen
 				evs = append(evs, lenEv)
-				if hasMeta {
-					metas = append(metas, s.best.Meta[lenIdx])
-				}
+				metas = append(metas, s.best.Meta[lenIdx])
 			}
 			for _, el := range keep {
 				evs = append(evs, s.best.Events[el.Start:el.End]...)
-				if hasMeta {
-					metas = append(metas, s.best.Meta[el.Start:el.End]...)
-				}
+				metas = append(metas, s.best.Meta[el.Start:el.End]...)
 			}
 			cand := Splice(s.best, bodyStart, bodyEnd, evs, metas)
-			acceptOpenPrefix := func(rec Tape) bool {
-				return len(rec.Events) < prevLen
-			}
-			var ok bool
+			propKind := propDefault
 			if col.Open {
 				// Prevent non-aborting adaptive replay from padding an open prefix back out.
-				ok = s.tryCandCheck(cand, acceptOpenPrefix)
-			} else {
-				ok = s.tryCand(cand)
+				propKind = propOpenColSubset
 			}
+			ok := s.tryCandKind(cand, propKind)
 			if !ok && col.Open && lenIdx >= 0 && s.best.Events[lenIdx].IntVal > int64(len(elems)) {
 				// When an open prefix aborted before pushing child #len(elems) (such as a Driver
 				// Pre(&m) panic at step k < n after k closed SpanActions), probe len(keep)+1 so
@@ -172,7 +156,7 @@ func (s *shrinkState) shrinkOneCollectionLength(nodes []ir.SpanNode, col ir.Span
 				stepPastLen := int64(len(keep)) + 1
 				if stepPastLen > baseTargetLen && stepPastLen <= mx {
 					cand.Events[bodyStart].IntVal = stepPastLen
-					ok = s.tryCandCheck(cand, acceptOpenPrefix)
+					ok = s.tryCandKind(cand, propOpenColSubset)
 				}
 			}
 			if !ok {
@@ -224,76 +208,45 @@ func (s *shrinkState) shrinkOneCollectionLength(nodes []ir.SpanNode, col ir.Span
 	}
 }
 
-// acceptCollectionOrder verifies post-replay monotonicity for Pass 5A
-// deduplication and adjacent swap moves whenever adaptive replay diverges
-// (recDig != dig), ensuring padding/clamping/truncation never commits a
-// regressed or equal-destination element.
-func (s *shrinkState) acceptCollectionOrder(ord, dstIdx int, prevBest Tape, prevElems []ir.SpanNode) func(Tape) bool {
-	return func(rec Tape) bool {
-		recNodes, idx, ok := findSpanInEventsByOrd(rec.Events, ir.SpanCollection, ord)
-		if !ok {
-			return len(rec.Events) < len(prevBest.Events)
-		}
-		recElems := s.extractCollectionElems(recNodes, recNodes[idx])
-		if len(recElems) != len(prevElems) {
-			return len(recElems) < len(prevElems)
-		}
-		for k := 0; k <= dstIdx; k++ {
-			recEv, _ := balanceSpanSlice(rec, recElems[k], true)
-			prevEv, prevMeta := balanceSpanSlice(prevBest, prevElems[k], true)
-			if c := compareEventSlices(recEv, prevEv, prevMeta); c != 0 {
-				return c < 0
-			}
-		}
-		return false
-	}
-}
-
 func (s *shrinkState) shrinkOneCollectionOrder(nodes []ir.SpanNode, col ir.SpanNode, ord int) {
 	elems := s.extractCollectionElems(nodes, col)
 	if len(elems) < 2 {
 		return
 	}
 
-	// 1. Monotonic element deduplication (replace destination element only when
-	//    the incoming element is strictly smaller under the destination slot's
-	//    own metadata AND post-replay Recorded strictly improves the slot).
+	// 1. Monotonic element deduplication evaluated against destination slot metadata
+	//    via compareShrinkTapes (never synthetically force-closing an open truncated
+	//    source element into a closed earlier slot).
 	for i := 0; i < len(elems) && s.used < s.budget; i++ {
-		ei, mi := balanceSpanSlice(s.best, elems[i], true)
+		subI := Tape{Events: s.best.Events[elems[i].Start:elems[i].End], Meta: s.best.Meta[elems[i].Start:elems[i].End]}
 		for j := i + 1; i < len(elems) && j < min(len(elems), i+1+dedupElemWindow) && s.used < s.budget; j++ {
-			ej, mj := balanceSpanSlice(s.best, elems[j], true)
-			replaced := compareEventSlices(ei, ej, mj) < 0 &&
-				s.tryCandCheck(ReplaceSpan(s.best, elems[j], elems[i]), s.acceptCollectionOrder(ord, j, s.best, elems))
-			if !replaced && s.used < s.budget && compareEventSlices(ej, ei, mi) < 0 {
-				replaced = s.tryCandCheck(ReplaceSpan(s.best, elems[i], elems[j]), s.acceptCollectionOrder(ord, i, s.best, elems))
+			subJ := Tape{Events: s.best.Events[elems[j].Start:elems[j].End], Meta: s.best.Meta[elems[j].Start:elems[j].End]}
+			replaced := compareShrinkTapes(subI, subJ) < 0 &&
+				s.tryCand(ReplaceSpan(s.best, elems[j], elems[i]))
+			if !replaced && s.used < s.budget && !elems[j].Open && compareShrinkTapes(subJ, subI) < 0 {
+				replaced = s.tryCand(ReplaceSpan(s.best, elems[i], elems[j]))
 			}
 			if replaced {
 				elems = s.resyncCollectionElems(ord)
 				if i < len(elems) {
-					ei, mi = balanceSpanSlice(s.best, elems[i], true)
+					subI = Tape{Events: s.best.Events[elems[i].Start:elems[i].End], Meta: s.best.Meta[elems[i].Start:elems[i].End]}
 				}
 			}
 		}
 	}
 
 	// 2. Monotonic adjacent element swaps moving a strictly smaller element
-	//    under the left slot's metadata leftward (strictly decreasing the
-	//    lexicographic slot-target key post-replay; never swap an Open trailing element).
+	//    under the left slot's metadata leftward (never swap an Open trailing element).
 	for s.used < s.budget {
 		swapped := false
 		for i := 0; i+1 < len(elems) && s.used < s.budget; i++ {
 			if elems[i].Open || elems[i+1].Open {
 				continue
 			}
-			ei := s.best.Events[elems[i].Start:elems[i].End]
-			ej := s.best.Events[elems[i+1].Start:elems[i+1].End]
-			var mi []EventMeta
-			if s.best.HasMeta() {
-				mi = s.best.Meta[elems[i].Start:elems[i].End]
-			}
-			if compareEventSlices(ej, ei, mi) < 0 {
-				if s.tryCandCheck(SwapRanges(s.best, elems[i].Start, elems[i].End, elems[i+1].Start, elems[i+1].End),
-					s.acceptCollectionOrder(ord, i, s.best, elems)) {
+			subI := Tape{Events: s.best.Events[elems[i].Start:elems[i].End], Meta: s.best.Meta[elems[i].Start:elems[i].End]}
+			subNext := Tape{Events: s.best.Events[elems[i+1].Start:elems[i+1].End], Meta: s.best.Meta[elems[i+1].Start:elems[i+1].End]}
+			if compareShrinkTapes(subNext, subI) < 0 {
+				if s.tryCand(SwapRanges(s.best, elems[i].Start, elems[i].End, elems[i+1].Start, elems[i+1].End)) {
 					swapped = true
 					if s.bestDigest == s.lastCandDigest {
 						lenA := elems[i].End - elems[i].Start
@@ -489,7 +442,7 @@ func (s *shrinkState) shrinkOneSubslice(sp ir.SpanNode, ord int) {
 		if !validSubsliceIndices(sub, meta) {
 			return false
 		}
-		evs, metas := EncodeSubsliceSpan(sp.Tag, meta, sub, s.best.HasMeta())
+		evs, metas := EncodeSubsliceSpan(sp.Tag, meta, sub, true)
 		cand := Splice(s.best, sp.Start, sp.End, evs, metas)
 		if !s.tryCand(cand) {
 			return false
@@ -654,7 +607,7 @@ func (s *shrinkState) nextPermRange(from int) (start, end int) {
 func (s *shrinkState) shrinkPermGroups(fn func(start, end int)) {
 	ord := 0
 	scanPos := 0
-	for s.used < s.budget && s.best.HasMeta() {
+	for s.used < s.budget {
 		start, end := s.nextPermRange(scanPos)
 		if start < 0 {
 			return
@@ -665,9 +618,6 @@ func (s *shrinkState) shrinkPermGroups(fn func(start, end int)) {
 		if s.bestDigest == before {
 			scanPos = end
 			continue
-		}
-		if !s.best.HasMeta() {
-			return
 		}
 		scanPos = len(s.best.Events)
 		pos := 0
@@ -686,7 +636,7 @@ func (s *shrinkState) shrinkPermGroups(fn func(start, end int)) {
 }
 
 func (s *shrinkState) syncPermDigits(start, end int, digits []int) (firstActive, activeLen int, ok bool) {
-	if !s.best.HasMeta() || end > len(s.best.Events) {
+	if end > len(s.best.Events) {
 		return 0, 0, false
 	}
 	gid := s.best.Meta[start].aux

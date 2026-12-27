@@ -12,24 +12,13 @@ import (
 
 func (s *shrinkState) shrinkPrimitives() {
 	for i := 0; i < len(s.best.Events) && s.used < s.budget; i++ {
+		before := s.bestDigest
 		ev := s.best.Events[i]
 		switch ev.Kind {
 		case ir.EvPushSpan:
-			if ev.SpanKind == ir.SpanSubslice {
-				if _, _, _, ok := s.best.MetaAt(i).SubsliceBounds(); ok {
-					// Pass 1C (shrinkSubslices) already owns length & Knuth-S skip-coins.
-					if endIdx := s.getSpanEnds()[i]; endIdx > 0 {
-						i = endIdx
-					} else {
-						i = len(s.best.Events) - 1
-					}
-				}
-			} else if ev.SpanKind == ir.SpanCollection && i+1 < len(s.best.Events) && s.best.Events[i+1].Kind == ir.EvInt {
-				if s.getSpanEnds()[i] > 0 {
-					// Pass 1B (shrinkCollectionLengths) already owns closed collection length headers.
-					// Open prefix collections fall through so shrinkIntAt can canonicalize lenEv.
-					i++
-				}
+			if skipTo, ok := s.ownedSubsliceEndAt(i); ok {
+				// Pass 1C (shrinkSubslices) already owns length & Knuth-S skip-coins.
+				i = skipTo
 			}
 		case ir.EvBool:
 			if ev.BoolVal {
@@ -40,9 +29,7 @@ func (s *shrinkState) shrinkPrimitives() {
 		case ir.EvChoice:
 			s.shrinkChoiceAt(i)
 		case ir.EvInt:
-			openColLen := i > 0 && s.best.Events[i-1].Kind == ir.EvPushSpan &&
-				s.best.Events[i-1].SpanKind == ir.SpanCollection && s.getSpanEnds()[i-1] == 0
-			s.shrinkIntAt(i, openColLen)
+			s.shrinkIntAt(i)
 		case ir.EvUint:
 			s.shrinkUintAt(i)
 		case ir.EvFloat32:
@@ -53,6 +40,11 @@ func (s *shrinkState) shrinkPrimitives() {
 			s.shrinkBytesAt(i)
 		case ir.EvRunes:
 			s.shrinkRunesAt(i)
+		}
+		if s.bestDigest != before && i < len(s.best.Events) {
+			if skipTo, ok := s.enclosingOwnedSubsliceEnd(i); ok {
+				i = skipTo
+			}
 		}
 	}
 }
@@ -79,7 +71,10 @@ func (s *shrinkState) shrinkChoiceAt(idx int) {
 	}
 }
 
-func (s *shrinkState) shrinkIntAt(idx int, openColLen bool) {
+func (s *shrinkState) shrinkIntAt(idx int) {
+	if canShrink, _ := s.classifyPrimitiveIntAt(idx); !canShrink {
+		return
+	}
 	cur := s.best.Events[idx].IntVal
 	minV, maxV, tgt := intDomain(s.best, idx)
 	if cur == tgt {
@@ -87,20 +82,18 @@ func (s *shrinkState) shrinkIntAt(idx int, openColLen bool) {
 	}
 	group := [1]int{idx}
 	tryV := func(v int64) bool {
-		var acceptRec func(Tape) bool
+		_, openColLen := s.classifyPrimitiveIntAt(idx)
+		propKind := propDefault
 		if openColLen {
-			prevLen := len(s.best.Events)
-			acceptRec = func(rec Tape) bool {
-				return len(rec.Events) < prevLen
-			}
+			propKind = propOpenColLen
 		}
-		return s.proposeScalarGroupCheck(group[:], ir.EvInt, func(i int) (ir.Event, bool) {
+		return s.proposeScalarGroupKind(group[:], ir.EvInt, propKind, func(i int) (ir.Event, bool) {
 			mn, mx, _ := intDomain(s.best, i)
 			if v < mn || v > mx {
 				return ir.Event{}, false
 			}
 			return ir.IntEvent(v), true
-		}, acceptRec)
+		})
 	}
 	if tryV(tgt) {
 		return
@@ -112,6 +105,9 @@ func (s *shrinkState) shrinkIntAt(idx int, openColLen bool) {
 	}
 	lo, hi := tgt, cur
 	for s.used < s.budget {
+		if canShrink, _ := s.classifyPrimitiveIntAt(idx); !canShrink {
+			return
+		}
 		mid := midpointInt64(lo, hi)
 		if mid == lo || mid == hi {
 			break

@@ -84,6 +84,9 @@ func (s *shrinkState) shrinkIntGroup(group []int) {
 	tryAll := func(v int64) bool {
 		evV := ir.IntEvent(v)
 		return s.proposeScalarGroup(group, ir.EvInt, func(idx int) (ir.Event, bool) {
+			if isStructuralLenEvent(s.best, idx) {
+				return ir.Event{}, false
+			}
 			mn, mx, _ := intDomain(s.best, idx)
 			if v < mn || v > mx {
 				return ir.Event{}, false
@@ -361,25 +364,26 @@ func (s *shrinkState) coupledBytesDomain(group []int) (minL int, shared ir.ByteA
 	return minL, shared, true
 }
 
-func (s *shrinkState) coupledRunesDomain(group []int) (minL int, shared ir.RuneAlphabet, ok bool) {
+func (s *shrinkState) coupledRunesDomain(group []int) (minL int, alpha0, shared ir.RuneAlphabet, ok bool) {
 	if !s.allKind(group, ir.EvRunes) {
-		return 0, ir.RuneAlphabet{}, false
+		return 0, ir.RuneAlphabet{}, ir.RuneAlphabet{}, false
 	}
 	first := s.best.Events[group[0]].StrVal
-	minL, _, shared = runesDomain(s.best, group[0])
+	minL, _, alpha0 = runesDomain(s.best, group[0])
+	shared = alpha0
 	for _, idx := range group[1:] {
 		if s.best.Events[idx].StrVal != first {
-			return 0, ir.RuneAlphabet{}, false
+			return 0, ir.RuneAlphabet{}, ir.RuneAlphabet{}, false
 		}
 		mn, _, alpha := runesDomain(s.best, idx)
 		minL = max(minL, mn)
 		var okInter bool
 		shared, okInter = shared.Intersect(alpha)
 		if !okInter {
-			return 0, ir.RuneAlphabet{}, false
+			return 0, ir.RuneAlphabet{}, ir.RuneAlphabet{}, false
 		}
 	}
-	return minL, shared, true
+	return minL, alpha0, shared, true
 }
 
 func (s *shrinkState) shrinkCoupledBytes() {
@@ -462,7 +466,7 @@ func (s *shrinkState) shrinkCoupledRunes() {
 		if len(group) < 2 || s.used >= s.budget {
 			continue
 		}
-		minL, shared, ok := s.coupledRunesDomain(group)
+		minL, alpha0, shared, ok := s.coupledRunesDomain(group)
 		if !ok || s.best.Events[group[0]].StrVal != key {
 			continue
 		}
@@ -477,7 +481,7 @@ func (s *shrinkState) shrinkCoupledRunes() {
 				cand.Events[idx] = ir.RunesEvent(str)
 			}
 			if s.tryCand(cand) {
-				minL, shared, ok = s.coupledRunesDomain(group)
+				minL, alpha0, shared, ok = s.coupledRunesDomain(group)
 				if ok {
 					rs = []rune(s.best.Events[group[0]].StrVal)
 				} else {
@@ -490,7 +494,7 @@ func (s *shrinkState) shrinkCoupledRunes() {
 		shrinkSliceLen(s, &rs, minL, tryAll)
 		for i := 0; i < len(rs) && s.used < s.budget; i++ {
 			pos := i
-			s.binarySearchRuneInAlpha(&shared,
+			s.binarySearchRuneInSharedAlpha(&alpha0, &shared,
 				func() (rune, bool) {
 					if pos >= len(rs) {
 						return 0, false
@@ -537,7 +541,7 @@ func (s *shrinkState) shrinkPairedDelta() {
 }
 
 func (s *shrinkState) readOrderedU64(idx int, kind ir.EventKind) (val, mn, mx, tgt uint64, ok bool) {
-	if !s.isKind(idx, kind) {
+	if !s.isKind(idx, kind) || (kind == ir.EvInt && isStructuralLenEvent(s.best, idx)) {
 		return 0, 0, 0, 0, false
 	}
 	if kind == ir.EvInt {
@@ -613,24 +617,7 @@ func (s *shrinkState) shrinkPairDelta(ia, ib int, kind ir.EventKind, signB int64
 			cand.Events[ia].UintVal = newA
 			cand.Events[ib].UintVal = newB
 		}
-		prevLen := len(s.best.Events)
-		// Reject committing a diverged Recorded tape that expanded or failed to
-		// strictly reduce dist(recA, curATgt) while shifting ib.
-		return s.tryCandCheck(cand, func(rec Tape) bool {
-			if len(rec.Events) < prevLen {
-				return true
-			}
-			if len(rec.Events) > prevLen || ia >= len(rec.Events) || rec.Events[ia].Kind != kind {
-				return false
-			}
-			var recA uint64
-			if kind == ir.EvInt {
-				recA = int64ToU64(rec.Events[ia].IntVal)
-			} else {
-				recA = rec.Events[ia].UintVal
-			}
-			return absDiffU64(recA, curATgt) < prevDistA
-		})
+		return s.tryCand(cand)
 	}
 
 	if tryMag(maxMag) {

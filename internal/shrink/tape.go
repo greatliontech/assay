@@ -230,6 +230,13 @@ func (t Tape) HasMeta() bool {
 	return len(t.Meta) == len(t.Events) && len(t.Meta) > 0
 }
 
+// isAlignedShrinkTape reports whether t carries 1-to-1 per-event slot metadata
+// alignment (either a zero Tape{} with both slices nil, or non-nil Events and
+// Meta slices of identical length).
+func isAlignedShrinkTape(t Tape) bool {
+	return len(t.Meta) == len(t.Events) && (t.Events == nil) == (t.Meta == nil)
+}
+
 // MetaAt returns the EventMeta at index i, or a zero EventMeta if t.Meta is
 // absent or out of range.
 func (t Tape) MetaAt(i int) EventMeta {
@@ -431,38 +438,197 @@ func appendClonedEvents(dst, src []ir.Event) []ir.Event {
 	return dst
 }
 
-func metaSliceAt(meta []EventMeta, i int) EventMeta {
-	if i < len(meta) {
-		return meta[i]
-	}
-	return EventMeta{}
+type spanMetric struct {
+	recCount    int
+	logicalComp int
+	colChildren int
 }
 
-// compareEventSlices defines a strict, deterministic total order over Choice-IR
-// event sequences evaluated against the destination slot's metadata dstMeta.
-// Evaluating both candidates against the destination slot ensures Pass 5A
-// element deduplication and adjacent swaps strictly decrease the lexicographic
-// slot-target key aligned with Pass 4 and Pass 6, preventing regression and
-// oscillation on heterogeneous collections (such as DepSlice).
-func compareEventSlices(a, b []ir.Event, dstMeta []EventMeta) int {
-	if c := cmp.Compare(len(a), len(b)); c != 0 {
-		return c
+type tapeMetrics struct {
+	recCount    int
+	logicalComp int
+	spans       []spanMetric
+}
+
+func isBranchChoice(events []ir.Event, i int) bool {
+	return events[i].Kind == ir.EvChoice &&
+		i+1 < len(events) &&
+		events[i+1].Kind == ir.EvPushSpan &&
+		events[i+1].SpanKind == ir.SpanBranch
+}
+
+func isOwnedSubsliceSpan(t Tape, i, bodyEnd int) bool {
+	if t.Events[i].Kind != ir.EvPushSpan || t.Events[i].SpanKind != ir.SpanSubslice {
+		return false
 	}
-	for i := range a {
-		if c := compareEvents(a[i], b[i], metaSliceAt(dstMeta, i)); c != 0 {
-			return c
+	_, _, subN, ok := t.MetaAt(i).SubsliceBounds()
+	if !ok {
+		return false
+	}
+	pos := i + 1
+	if pos < bodyEnd && t.Events[pos].Kind == ir.EvInt {
+		pos++
+	}
+	coins := 0
+	for pos < bodyEnd && t.Events[pos].Kind == ir.EvBool && coins < subN {
+		coins++
+		pos++
+	}
+	return pos == bodyEnd
+}
+
+func computeTapeMetrics(t Tape) tapeMetrics {
+	return computeTapeMetricsInto(t, nil, nil)
+}
+
+func computeTapeMetricsInto(t Tape, closeBuf []int, spanBuf []spanMetric) tapeMetrics {
+	n := len(t.Events)
+	if n == 0 {
+		return tapeMetrics{}
+	}
+	closeAt, _ := indexSpanCloses(closeBuf, t.Events)
+	var spans []spanMetric
+	if cap(spanBuf) >= n {
+		spans = spanBuf[:n]
+		clear(spans)
+	} else {
+		spans = make([]spanMetric, n)
+	}
+	var stackBuf [16]int
+	stack := stackBuf[:0]
+	var totalRec, totalComp int
+
+	for i := 0; i < n; i++ {
+		ev := t.Events[i]
+		switch ev.Kind {
+		case ir.EvPushSpan:
+			if len(stack) > 0 {
+				parentIdx := stack[len(stack)-1]
+				if t.Events[parentIdx].SpanKind == ir.SpanCollection {
+					spans[parentIdx].colChildren++
+				}
+			}
+			bodyEnd := n
+			spanEnd := n
+			if closeAt[i] > 0 {
+				bodyEnd = closeAt[i]
+				spanEnd = closeAt[i] + 1
+			}
+			if isOwnedSubsliceSpan(t, i, bodyEnd) {
+				spans[i] = spanMetric{logicalComp: 1}
+				totalComp++
+				if len(stack) > 0 {
+					spans[stack[len(stack)-1]].logicalComp++
+				}
+				i = spanEnd - 1
+				continue
+			}
+			rec := 0
+			if ev.SpanKind == ir.SpanRecursive {
+				rec = 1
+			}
+			spans[i] = spanMetric{recCount: rec, logicalComp: 1}
+			totalRec += rec
+			totalComp++
+			stack = append(stack, i)
+		case ir.EvPopSpan:
+			if len(stack) > 0 {
+				childIdx := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				if len(stack) > 0 {
+					parentIdx := stack[len(stack)-1]
+					spans[parentIdx].recCount += spans[childIdx].recCount
+					spans[parentIdx].logicalComp += spans[childIdx].logicalComp
+				}
+			}
+		default:
+			if ev.Kind == ir.EvChoice && isBranchChoice(t.Events, i) {
+				continue
+			}
+			totalComp++
+			if len(stack) > 0 {
+				spans[stack[len(stack)-1]].logicalComp++
+			}
 		}
 	}
-	return 0
+	for len(stack) > 1 {
+		childIdx := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		parentIdx := stack[len(stack)-1]
+		spans[parentIdx].recCount += spans[childIdx].recCount
+		spans[parentIdx].logicalComp += spans[childIdx].logicalComp
+	}
+	return tapeMetrics{
+		recCount:    totalRec,
+		logicalComp: totalComp,
+		spans:       spans,
+	}
+}
+
+func eventKindOrderRank(k ir.EventKind) uint8 {
+	switch k {
+	case ir.EvPopSpan:
+		return 1
+	case ir.EvPushSpan:
+		return 2
+	default:
+		return uint8(k)
+	}
+}
+
+// compareShrinkTapes evaluates the canonical stateless four-tier shrink order
+// of candidate a against incumbent b (evaluated against b's slot metadata):
+//  1. Total SpanRecursive count.
+//  2. Logical choice-tape complexity (non-PopSpan events, treating EvChoice
+//     immediately preceding PushSpan(SpanBranch) as 0 added complexity and each
+//     metadata-owned SpanSubslice subtree as 1).
+//  3. Left-to-right shared-prefix event and subtree order under incumbent b.Meta
+//     (PopSpan < PushSpan < Bool < Int < Uint < Float32 < Float64 < Choice < Bytes < Runes,
+//     shortlex (SpanKind, len(Tag), Tag) PushSpan tags, and matching PushSpan
+//     nodes ordered by subtree SpanRecursive count, subtree logical complexity,
+//     and SpanCollection direct child count).
+//  4. Raw event length on ties.
+func compareShrinkTapes(a, b Tape) int {
+	var closeA, closeB [32]int
+	var spansA, spansB [32]spanMetric
+	mA := computeTapeMetricsInto(a, closeA[:0], spansA[:0])
+	mB := computeTapeMetricsInto(b, closeB[:0], spansB[:0])
+	if c := cmp.Or(
+		cmp.Compare(mA.recCount, mB.recCount),
+		cmp.Compare(mA.logicalComp, mB.logicalComp),
+	); c != 0 {
+		return c
+	}
+	limit := min(len(a.Events), len(b.Events))
+	for i := range limit {
+		if c := compareEvents(a.Events[i], b.Events[i], b.MetaAt(i)); c != 0 {
+			return c
+		}
+		if a.Events[i].Kind == ir.EvPushSpan {
+			sA, sB := mA.spans[i], mB.spans[i]
+			if c := cmp.Or(
+				cmp.Compare(sA.recCount, sB.recCount),
+				cmp.Compare(sA.logicalComp, sB.logicalComp),
+				cmp.Compare(sA.colChildren, sB.colChildren),
+			); c != 0 {
+				return c
+			}
+		}
+	}
+	return cmp.Compare(len(a.Events), len(b.Events))
 }
 
 func compareEvents(a, b ir.Event, dstMeta EventMeta) int {
-	if c := cmp.Compare(a.Kind, b.Kind); c != 0 {
+	if c := cmp.Compare(eventKindOrderRank(a.Kind), eventKindOrderRank(b.Kind)); c != 0 {
 		return c
 	}
 	switch a.Kind {
 	case ir.EvPushSpan:
-		return cmp.Or(cmp.Compare(a.SpanKind, b.SpanKind), strings.Compare(a.Tag, b.Tag))
+		return cmp.Or(
+			cmp.Compare(a.SpanKind, b.SpanKind),
+			cmp.Compare(len(a.Tag), len(b.Tag)),
+			strings.Compare(a.Tag, b.Tag),
+		)
 	case ir.EvPopSpan:
 		return 0
 	case ir.EvBool:
@@ -523,7 +689,7 @@ func compareEvents(a, b ir.Event, dstMeta EventMeta) int {
 		if len(b.BytesVal) < minL {
 			shortB = 1
 		}
-		return cmp.Or(cmp.Compare(shortA, shortB), cmp.Compare(len(a.BytesVal), len(b.BytesVal)), slices.Compare(a.BytesVal, b.BytesVal))
+		return cmp.Or(cmp.Compare(shortA, shortB), cmp.Compare(len(a.BytesVal), len(b.BytesVal)))
 	case ir.EvRunes:
 		minL := 0
 		if mn, _, ok := seqLengthBounds(dstMeta, metaRunes); ok {
@@ -588,7 +754,9 @@ func uintOrderKey(v uint64, m EventMeta) (dist uint64, side int) {
 	return absDiffU64(v, tgt), side
 }
 
-func floatOrderKey(bits uint8, raw uint64, m EventMeta) (class uint8, dist uint64, side uint8, mag uint64, sign uint8) {
+func floatOrderKey(bits uint8, raw uint64, m EventMeta) (class uint8, dist uint64, side uint8) {
+	var mag uint64
+	var sign uint8
 	var isNaN bool
 	if bits == 32 {
 		u := uint32(raw)
@@ -600,31 +768,30 @@ func floatOrderKey(bits uint8, raw uint64, m EventMeta) (class uint8, dist uint6
 		sign = uint8(raw >> 63)
 		isNaN = mag > 0x7ff0000000000000
 	}
-	if isNaN {
-		return 1, mag, sign, mag, sign
-	}
 	if fl, mnR, mxR, ok := floatMetaBounds(m, bits); ok {
-		tgtR, _ := ir.FloatShrinkTargetRank(bits, fl, mnR, mxR)
 		if r, okR := rawBitsToRank(bits, fl, raw); okR {
+			if isNaN {
+				return 1, mag, sign
+			}
+			tgtR, _ := ir.FloatShrinkTargetRank(bits, fl, mnR, mxR)
 			if r < tgtR {
 				side = 1
 			}
-			return 0, absDiffU64(r, tgtR), side, mag, sign
+			return 0, absDiffU64(r, tgtR), side
 		}
-		return 2, mag, sign, mag, sign
+		return 2, mag, sign
 	}
-	return 0, mag, sign, mag, sign
+	return 0, mag, sign
 }
 
 func compareFloatEvents(bits uint8, rawA, rawB uint64, dstMeta EventMeta) int {
-	cA, dA, sA, mA, sgA := floatOrderKey(bits, rawA, dstMeta)
-	cB, dB, sB, mB, sgB := floatOrderKey(bits, rawB, dstMeta)
+	cA, dA, sA := floatOrderKey(bits, rawA, dstMeta)
+	cB, dB, sB := floatOrderKey(bits, rawB, dstMeta)
 	return cmp.Or(
 		cmp.Compare(cA, cB),
 		cmp.Compare(dA, dB),
 		cmp.Compare(sA, sB),
-		cmp.Compare(mA, mB),
-		cmp.Compare(sgA, sgB),
+		cmp.Compare(rawA, rawB),
 	)
 }
 

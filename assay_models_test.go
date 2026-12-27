@@ -663,12 +663,12 @@ func TestVerdictIdentityInliningAndShrinkingModels(t *testing.T) {
 			x := testIntGen(0, 100, 0).Draw(at, "x")
 			if x >= 10 {
 				at.Errorf("bad-x=%d", x)
-				if x == 10 {
-					_ = Custom(func(inner *T) int64 {
+				_ = Custom(func(inner *T) int64 {
+					if x == 10 {
 						inner.Fatalf("minimal-mid-draw-abort")
-						return 0
-					}).Draw(at, "unclosed_tail")
-				}
+					}
+					return 0
+				}).Draw(at, "unclosed_tail")
 			}
 		}, WithChecks(20), WithSeed(7), envOpt)
 	}

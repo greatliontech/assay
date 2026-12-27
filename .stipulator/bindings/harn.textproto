@@ -279,3 +279,164 @@ bindings {
   shape_hash: "aa8124a5acc0ccb4d0f9b5ad8ba1f7e835567ef07fabae9f9930ac2251745574"
   clause_label: "fault-detection"
 }
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "6903482f5028f72ca90ed0a5b5627cd0ae7966ae321703866fd14c8798b6d8b8"
+  source_hash: "e11e503dd9178eb05085ad29145f595f58bdfcf0d1a924f91c41d10846fbd2c6"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.TestShrinkHarnessAuditorDetectsInjectedFaults"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "48fee3eda31793f00404bd9bf2aca114967e45d923209cbcf23ea3f40df02d09"
+  clause_label: "level-0-root"
+}
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "6903482f5028f72ca90ed0a5b5627cd0ae7966ae321703866fd14c8798b6d8b8"
+  source_hash: "e11e503dd9178eb05085ad29145f595f58bdfcf0d1a924f91c41d10846fbd2c6"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.TestShrinkVisitedCacheDeterminismAndIdempotencyLaw"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "4d4bab880d0a53e3ac82c007c5107936ce9fade5bf3913ce4720e40afca9c50a"
+  clause_label: "level-1-kernels"
+}
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "6903482f5028f72ca90ed0a5b5627cd0ae7966ae321703866fd14c8798b6d8b8"
+  source_hash: "e11e503dd9178eb05085ad29145f595f58bdfcf0d1a924f91c41d10846fbd2c6"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.TestGenerativeClosedLoopShrinkReplayOracle"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "f3e7d6dc64457279281d9959644850ac8ea95a4fb991284bb4ce50143728a897"
+  clause_label: "level-1-kernels"
+}
+
+bindings {
+  requirement_id: "REQ-harn-shrink-auditors"
+  content_hash: "fa235fad2c27e33137fb8ceb5cf5b02e874a2eab23993e049bc4fe7b3cca9811"
+  source_hash: "1eaaa0cec1379f6112e6bd6d4b5adb284ffe2a87895dd98be80fb2a09f2d7a2b"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.checkedShrink"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "9153b24f3c9263a138cbbf41c562102715368cd7b7524716c2a675abaa4766ed"
+}
+
+bindings {
+  requirement_id: "REQ-harn-shrink-auditors"
+  content_hash: "fa235fad2c27e33137fb8ceb5cf5b02e874a2eab23993e049bc4fe7b3cca9811"
+  source_hash: "1eaaa0cec1379f6112e6bd6d4b5adb284ffe2a87895dd98be80fb2a09f2d7a2b"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.checkedShrinkOpts"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "4547a2ae81a5d93f5dd760df7aa4fd28fdbc1e012eb96226c579c81ca2dcc21f"
+}
+
+bindings {
+  requirement_id: "REQ-harn-shrink-auditors"
+  content_hash: "fa235fad2c27e33137fb8ceb5cf5b02e874a2eab23993e049bc4fe7b3cca9811"
+  source_hash: "1eaaa0cec1379f6112e6bd6d4b5adb284ffe2a87895dd98be80fb2a09f2d7a2b"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.auditShrink"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "0ba36338650d614e7a2de6121e75b0dde1dcf13d0f3951996cc15c39e1f90625"
+}
+
+bindings {
+  requirement_id: "REQ-harn-shrink-auditors"
+  content_hash: "fa235fad2c27e33137fb8ceb5cf5b02e874a2eab23993e049bc4fe7b3cca9811"
+  source_hash: "1eaaa0cec1379f6112e6bd6d4b5adb284ffe2a87895dd98be80fb2a09f2d7a2b"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.auditTape"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "1db9083b22d445e35bb34d088ad2715a401e2d678487fcf0fd83122f784cbc4d"
+}
+
+bindings {
+  requirement_id: "REQ-harn-shrink-auditors"
+  content_hash: "fa235fad2c27e33137fb8ceb5cf5b02e874a2eab23993e049bc4fe7b3cca9811"
+  source_hash: "1eaaa0cec1379f6112e6bd6d4b5adb284ffe2a87895dd98be80fb2a09f2d7a2b"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.TestTapeSpliceCloneAndOrderingLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "918ee5b41f5e4cfaec66eb132342f5d01a262504dd7013610ad8466bfd8e37fd"
+  clause_label: "candidate-and-span-auditor"
+}
+
+bindings {
+  requirement_id: "REQ-harn-shrink-auditors"
+  content_hash: "fa235fad2c27e33137fb8ceb5cf5b02e874a2eab23993e049bc4fe7b3cca9811"
+  source_hash: "1eaaa0cec1379f6112e6bd6d4b5adb284ffe2a87895dd98be80fb2a09f2d7a2b"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.TestShrinkSpanCollectionPasses"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "e0cfe353c4087569b8b6b07b8e55fc4264b13fb0c95a87a579c54229ccef71c5"
+  clause_label: "candidate-and-span-auditor"
+}
+
+bindings {
+  requirement_id: "REQ-harn-shrink-auditors"
+  content_hash: "fa235fad2c27e33137fb8ceb5cf5b02e874a2eab23993e049bc4fe7b3cca9811"
+  source_hash: "1eaaa0cec1379f6112e6bd6d4b5adb284ffe2a87895dd98be80fb2a09f2d7a2b"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.TestShrinkSpanSubslicePasses"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "8b1487db1ac3f6845ee96f7ac5cca16b0428ed2c26ad18795a26db17204443ee"
+  clause_label: "candidate-and-span-auditor"
+}
+
+bindings {
+  requirement_id: "REQ-harn-shrink-auditors"
+  content_hash: "fa235fad2c27e33137fb8ceb5cf5b02e874a2eab23993e049bc4fe7b3cca9811"
+  source_hash: "1eaaa0cec1379f6112e6bd6d4b5adb284ffe2a87895dd98be80fb2a09f2d7a2b"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.TestShrinkCoupledDrawsPasses"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "c60de79e2fe0372c2c8db5becd3f763a951bd0b63cd6490f8911d3c2662044f1"
+  clause_label: "candidate-and-span-auditor"
+}
+
+bindings {
+  requirement_id: "REQ-harn-shrink-auditors"
+  content_hash: "fa235fad2c27e33137fb8ceb5cf5b02e874a2eab23993e049bc4fe7b3cca9811"
+  source_hash: "1eaaa0cec1379f6112e6bd6d4b5adb284ffe2a87895dd98be80fb2a09f2d7a2b"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.TestGenerativeClosedLoopShrinkReplayOracle"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "f3e7d6dc64457279281d9959644850ac8ea95a4fb991284bb4ce50143728a897"
+  clause_label: "candidate-and-span-auditor"
+}
+
+bindings {
+  requirement_id: "REQ-harn-shrink-auditors"
+  content_hash: "fa235fad2c27e33137fb8ceb5cf5b02e874a2eab23993e049bc4fe7b3cca9811"
+  source_hash: "1eaaa0cec1379f6112e6bd6d4b5adb284ffe2a87895dd98be80fb2a09f2d7a2b"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.TestShrinkVisitedCacheDeterminismAndIdempotencyLaw"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "4d4bab880d0a53e3ac82c007c5107936ce9fade5bf3913ce4720e40afca9c50a"
+  clause_label: "fixpoint-and-budget-auditor"
+}
+
+bindings {
+  requirement_id: "REQ-harn-shrink-auditors"
+  content_hash: "fa235fad2c27e33137fb8ceb5cf5b02e874a2eab23993e049bc4fe7b3cca9811"
+  source_hash: "1eaaa0cec1379f6112e6bd6d4b5adb284ffe2a87895dd98be80fb2a09f2d7a2b"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.TestGenerativeClosedLoopShrinkReplayOracle"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "f3e7d6dc64457279281d9959644850ac8ea95a4fb991284bb4ce50143728a897"
+  clause_label: "fixpoint-and-budget-auditor"
+}
+
+bindings {
+  requirement_id: "REQ-harn-shrink-auditors"
+  content_hash: "fa235fad2c27e33137fb8ceb5cf5b02e874a2eab23993e049bc4fe7b3cca9811"
+  source_hash: "1eaaa0cec1379f6112e6bd6d4b5adb284ffe2a87895dd98be80fb2a09f2d7a2b"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.TestShrinkHarnessAuditorDetectsInjectedFaults"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "48fee3eda31793f00404bd9bf2aca114967e45d923209cbcf23ea3f40df02d09"
+  clause_label: "fault-detection"
+}

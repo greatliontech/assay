@@ -1,8 +1,10 @@
 package shrink
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"math"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/greatliontech/assay/internal/ir"
@@ -16,12 +18,17 @@ const (
 // EvalResult reports the outcome of evaluating one shrink candidate tape.
 type EvalResult struct {
 	// Accepted is true iff the candidate reproduced the failure with the exact
-	// latched verdict identity and was not discarded.
+	// latched verdict identity.
 	Accepted bool
 	// Recorded holds the canonical re-recorded tape produced by adaptive replay
-	// of the candidate when Accepted is true. If Recorded.Events is nil, the
-	// shrinker adopts the candidate tape directly.
+	// of the candidate when Accepted is true. If both Recorded.Events and
+	// Recorded.Meta are nil, the shrinker adopts the candidate tape directly.
 	Recorded Tape
+	// Discarded reports whether the failing replay exited via t.Discard after
+	// recording a non-fatal failure.
+	Discarded bool
+	// DiscardTaint identifies the discard source and reason when Discarded is true.
+	DiscardTaint string
 }
 
 // Config configures the deterministic fixpoint shrinker.
@@ -29,43 +36,107 @@ type Config struct {
 	// Budget is the maximum number of distinct candidate evaluations permitted.
 	// Zero or negative disables shrinking cleanly.
 	Budget int
+	// InitialDiscarded reports whether the initial failing witness exited via
+	// t.Discard after recording a non-fatal failure.
+	InitialDiscarded bool
+	// InitialDiscardTaint identifies the initial witness's discard source and
+	// reason when InitialDiscarded is true.
+	InitialDiscardTaint string
 }
 
-// Result reports the minimized counterexample tape and exact distinct candidate
-// evaluations consumed.
+// Result reports the minimized counterexample tape, exact distinct candidate
+// evaluations consumed, and final discard state of Best.
 type Result struct {
-	Best   Tape
-	Trials int
+	Best         Tape
+	Trials       int
+	Discarded    bool
+	DiscardTaint string
+}
+
+type proposalKind uint8
+
+const (
+	propDefault proposalKind = iota
+	propRecursiveLift
+	propOpenColSubset
+	propOpenColLen
+)
+
+type shrinkTransition struct {
+	prev          Tape
+	cand          Tape
+	next          Tape
+	kind          proposalKind
+	diverged      bool
+	cached        bool
+	prevDiscarded bool
+	prevTaint     string
+	nextDiscarded bool
+	nextTaint     string
 }
 
 type shrinkState struct {
-	best           Tape
-	bestDigest     [sha256.Size]byte
-	lastCandDigest [sha256.Size]byte
-	recDiverge     uint64
-	spanEnds       []int
-	budget         int
-	used           int
-	visited        map[[sha256.Size]byte]struct{}
-	eval           func(Tape) EvalResult
-	improved       bool
+	best               Tape
+	bestDigest         [sha256.Size]byte
+	lastCandDigest     [sha256.Size]byte
+	discarded          bool
+	discardTaint       string
+	spanEnds           []int
+	budget             int
+	used               int
+	visited            map[[sha256.Size]byte]EvalResult
+	acceptedIncumbents map[[sha256.Size]byte]struct{}
+	eval               func(Tape) EvalResult
+	onCommit           func(shrinkTransition)
+	improved           bool
 }
 
 // Shrink minimizes initial using a deterministic step-budget fixpoint loop
-// backed by a visited-candidate SHA-256 digest cache. Duplicate candidate tapes
-// never consume Budget.
+// backed by a memoizing visited-candidate SHA-256 digest cache and canonical
+// four-tier shrink comparator. Duplicate candidate tapes never consume Budget.
+//
+// Panics if initial or any accepted replay supplying an explicit Recorded tape
+// violates 1-to-1 per-event slot metadata alignment.
 func Shrink(initial Tape, cfg Config, eval func(Tape) EvalResult) Result {
+	return shrinkWithObserver(initial, cfg, eval, nil)
+}
+
+func shrinkWithObserver(initial Tape, cfg Config, eval func(Tape) EvalResult, onCommit func(shrinkTransition)) Result {
+	if !isAlignedShrinkTape(initial) {
+		panic("shrink: Shrink initial Tape Meta must align 1-to-1 with Events")
+	}
 	best := initial.Clone()
+	initDisc := cfg.InitialDiscarded
+	initTaint := ""
+	if initDisc {
+		initTaint = cfg.InitialDiscardTaint
+	}
 	if cfg.Budget <= 0 || eval == nil {
-		return Result{Best: best, Trials: 0}
+		return Result{
+			Best:         best,
+			Trials:       0,
+			Discarded:    initDisc,
+			DiscardTaint: initTaint,
+		}
 	}
 	dig := best.Digest()
 	st := &shrinkState{
-		best:       best,
-		bestDigest: dig,
-		budget:     cfg.Budget,
-		visited:    map[[sha256.Size]byte]struct{}{dig: {}},
-		eval:       eval,
+		best:         best,
+		bestDigest:   dig,
+		discarded:    initDisc,
+		discardTaint: initTaint,
+		budget:       cfg.Budget,
+		visited: map[[sha256.Size]byte]EvalResult{
+			dig: {
+				Accepted:     true,
+				Recorded:     best.Clone(),
+				Discarded:    initDisc,
+				DiscardTaint: initTaint,
+			},
+		},
+		acceptedIncumbents: map[[sha256.Size]byte]struct{}{dig: {}},
+		eval:               eval,
+		onCommit:           onCommit,
 	}
 
 	for st.used < st.budget {
@@ -97,56 +168,123 @@ func Shrink(initial Tape, cfg Config, eval func(Tape) EvalResult) Result {
 		}
 	}
 	return Result{
-		Best:   st.best,
-		Trials: st.used,
+		Best:         st.best.Clone(),
+		Trials:       st.used,
+		Discarded:    st.discarded,
+		DiscardTaint: st.discardTaint,
 	}
 }
 
 func (s *shrinkState) tryCand(cand Tape) bool {
-	return s.tryCandCheck(cand, nil)
+	return s.tryCandKind(cand, propDefault)
 }
 
-// tryCandCheck evaluates cand if unseen and commits next. Because callers
-// verify cand's strict monotonicity before proposing it, acceptRec is invoked
-// strictly when adaptive replay diverges (recDig != dig), avoiding span-tree
-// overhead on exact matches while blocking post-replay clamping/padding
-// regressions.
-func (s *shrinkState) tryCandCheck(cand Tape, acceptRec func(rec Tape) bool) bool {
-	if s.used >= s.budget {
+func (s *shrinkState) acceptDiscardState(res EvalResult) bool {
+	if !res.Discarded {
+		return true
+	}
+	return s.discarded && res.DiscardTaint == s.discardTaint
+}
+
+// tryCandKind enforces the canonical stateless four-tier shrink comparator and
+// pass-scoped post-replay invariants on both candidate proposal and post-replay
+// acceptance, memoizes evaluated EvalResults so duplicate candidates never
+// re-invoke eval or consume Budget while still allowing later-incumbent
+// promotion, blocks snap-back and replay cycles across all prior accepted
+// incumbents, and permanently tightens discard-tainted state upon committing
+// any non-discarded candidate.
+func (s *shrinkState) tryCandKind(cand Tape, kind proposalKind) bool {
+	if compareShrinkTapes(cand, s.best) >= 0 {
 		return false
 	}
 	dig := ir.TapeDigest(cand.Events)
-	if _, seen := s.visited[dig]; seen {
-		return false
+	res, cached := s.visited[dig]
+	if !cached {
+		if s.used >= s.budget {
+			return false
+		}
+		s.used++
+		res = s.eval(cand.Clone())
+		if res.Accepted {
+			if res.Recorded.Events != nil || res.Recorded.Meta != nil {
+				if !isAlignedShrinkTape(res.Recorded) {
+					panic("shrink: EvalResult.Recorded Meta must align 1-to-1 with Events")
+				}
+				res.Recorded = res.Recorded.Clone()
+			}
+		} else {
+			res.Recorded = Tape{}
+		}
+		s.visited[dig] = res
 	}
-	s.visited[dig] = struct{}{}
 	s.lastCandDigest = dig
-	s.used++
-
-	res := s.eval(cand)
-	if !res.Accepted {
+	if !res.Accepted || !s.acceptDiscardState(res) {
 		return false
 	}
-	next := cand
-	if res.Recorded.Events != nil {
+	hasRecorded := res.Recorded.Events != nil || res.Recorded.Meta != nil
+	var next Tape
+	if hasRecorded {
 		next = res.Recorded.Clone()
+	} else {
+		next = cand.Clone()
 	}
 	recDig := ir.TapeDigest(next.Events)
-	if recDig != dig {
-		// Reject snap-back to current best OR cycles back to any earlier superseded tape.
-		if _, seen := s.visited[recDig]; seen {
+	if _, seen := s.acceptedIncumbents[recDig]; seen {
+		return false
+	}
+	if hasRecorded && compareShrinkTapes(next, s.best) >= 0 {
+		return false
+	}
+	diverged := recDig != dig
+	switch kind {
+	case propRecursiveLift:
+		var closePrev, closeNext [32]int
+		var spansPrev, spansNext [32]spanMetric
+		prevM := computeTapeMetricsInto(s.best, closePrev[:0], spansPrev[:0])
+		nextM := computeTapeMetricsInto(next, closeNext[:0], spansNext[:0])
+		if nextM.recCount >= prevM.recCount || nextM.logicalComp > prevM.logicalComp {
 			return false
 		}
-		if acceptRec != nil && !acceptRec(next) {
+	case propOpenColSubset:
+		if len(next.Events) >= len(s.best.Events) {
 			return false
 		}
-		s.recDiverge++
+	case propOpenColLen:
+		if diverged && len(next.Events) >= len(s.best.Events) {
+			return false
+		}
+	}
+	if diverged {
 		s.spanEnds = nil
 	}
-	s.visited[recDig] = struct{}{}
+	prevBest := s.best
+	prevDisc := s.discarded
+	prevTaint := s.discardTaint
+	nextDisc := res.Discarded
+	nextTaint := ""
+	if nextDisc {
+		nextTaint = res.DiscardTaint
+	}
+	s.acceptedIncumbents[recDig] = struct{}{}
 	s.best = next
 	s.bestDigest = recDig
+	s.discarded = nextDisc
+	s.discardTaint = nextTaint
 	s.improved = true
+	if s.onCommit != nil {
+		s.onCommit(shrinkTransition{
+			prev:          prevBest.Clone(),
+			cand:          cand.Clone(),
+			next:          next.Clone(),
+			kind:          kind,
+			diverged:      diverged,
+			cached:        cached,
+			prevDiscarded: prevDisc,
+			prevTaint:     prevTaint,
+			nextDiscarded: nextDisc,
+			nextTaint:     nextTaint,
+		})
+	}
 	return true
 }
 
@@ -164,10 +302,10 @@ func (s *shrinkState) getSpanEnds() []int {
 // smaller under compareEvents for every member of group, then evaluates the
 // joint replacement candidate through the visited-digest fixpoint gate.
 func (s *shrinkState) proposeScalarGroup(group []int, kind ir.EventKind, buildEv func(idx int) (ir.Event, bool)) bool {
-	return s.proposeScalarGroupCheck(group, kind, buildEv, nil)
+	return s.proposeScalarGroupKind(group, kind, propDefault, buildEv)
 }
 
-func (s *shrinkState) proposeScalarGroupCheck(group []int, kind ir.EventKind, buildEv func(idx int) (ir.Event, bool), acceptRec func(Tape) bool) bool {
+func (s *shrinkState) proposeScalarGroupKind(group []int, kind ir.EventKind, propKind proposalKind, buildEv func(idx int) (ir.Event, bool)) bool {
 	if !s.allKind(group, kind) {
 		return false
 	}
@@ -179,7 +317,7 @@ func (s *shrinkState) proposeScalarGroupCheck(group []int, kind ir.EventKind, bu
 		}
 		cand.Events[idx] = evCand
 	}
-	return s.tryCandCheck(cand, acceptRec)
+	return s.tryCandKind(cand, propKind)
 }
 
 // --- Metadata accessors with safe fallbacks when Tape.Meta is absent ---
@@ -462,6 +600,45 @@ func isStructuralLenEvent(t Tape, i int) bool {
 	}
 }
 
+// classifyPrimitiveIntAt reports in O(1) whether slot idx on live s.best is an
+// EvInt eligible for standalone Pass 4 shrinking (excluding closed
+// SpanCollection and metadata-owned SpanSubslice length headers) and whether it
+// is currently an unclosed Open SpanCollection length header.
+func (s *shrinkState) classifyPrimitiveIntAt(idx int) (canShrink, openColLen bool) {
+	if !s.isKind(idx, ir.EvInt) {
+		return false, false
+	}
+	if !isStructuralLenEvent(s.best, idx) {
+		return true, false
+	}
+	if s.best.Events[idx-1].SpanKind == ir.SpanCollection && s.getSpanEnds()[idx-1] == 0 {
+		return true, true
+	}
+	return false, false
+}
+
+func (s *shrinkState) ownedSubsliceEndAt(p int) (int, bool) {
+	if s.best.Events[p].Kind != ir.EvPushSpan || s.best.Events[p].SpanKind != ir.SpanSubslice {
+		return 0, false
+	}
+	if _, _, _, ok := s.best.MetaAt(p).SubsliceBounds(); !ok {
+		return 0, false
+	}
+	if endIdx := s.getSpanEnds()[p]; endIdx > 0 {
+		return endIdx, true
+	}
+	return len(s.best.Events) - 1, true
+}
+
+func (s *shrinkState) enclosingOwnedSubsliceEnd(idx int) (int, bool) {
+	for p := 0; p <= idx; p++ {
+		if skipTo, ok := s.ownedSubsliceEndAt(p); ok && idx <= skipTo {
+			return skipTo, true
+		}
+	}
+	return 0, false
+}
+
 // runeShrinkOrder defines a strict monotonic rank toward alpha.Target() for
 // runes in alpha so rune deduplication and adjacent swaps stay acyclic.
 func runeShrinkOrder(alpha ir.RuneAlphabet, r rune) (uint64, bool) {
@@ -535,17 +712,29 @@ func (s *shrinkState) binarySearchByteInAlpha(alpha *ir.ByteAlphabet, getCur fun
 // refreshing *alpha indexing after each acceptance so dynamic Recorded
 // alphabet narrowing never proposes out-of-alphabet runes.
 func (s *shrinkState) binarySearchRuneInAlpha(alpha *ir.RuneAlphabet, getCur func() (rune, bool), tryCh func(rune) bool) {
+	s.binarySearchRuneToward(alpha, func(rune) rune { return alpha.Target() }, getCur, tryCh)
+}
+
+func (s *shrinkState) binarySearchRuneToward(alpha *ir.RuneAlphabet, tgtFn func(cur rune) rune, getCur func() (rune, bool), tryCh func(rune) bool) {
 	cur, ok := getCur()
-	if !ok || cur == alpha.Target() {
+	if !ok {
 		return
 	}
-	if tryCh(alpha.Target()) {
+	tgt := tgtFn(cur)
+	if cur == tgt {
+		return
+	}
+	if tryCh(tgt) {
 		cur, ok = getCur()
-		if !ok || cur == alpha.Target() {
+		if !ok {
+			return
+		}
+		tgt = tgtFn(cur)
+		if cur == tgt {
 			return
 		}
 	}
-	tgtIdx, okT := alpha.IndexOf(alpha.Target())
+	tgtIdx, okT := alpha.IndexOf(tgt)
 	curIdx, okC := alpha.IndexOf(cur)
 	if !okT || !okC {
 		return
@@ -561,19 +750,21 @@ func (s *shrinkState) binarySearchRuneInAlpha(alpha *ir.RuneAlphabet, getCur fun
 			if !okCur {
 				break
 			}
-			nextTgtIdx, okNT := alpha.IndexOf(alpha.Target())
+			nextTgt := tgtFn(nextCur)
+			nextTgtIdx, okNT := alpha.IndexOf(nextTgt)
 			nextCurIdx, okNC := alpha.IndexOf(nextCur)
 			if !okNT || !okNC || nextCurIdx == nextTgtIdx {
 				break
 			}
 			if nextTgtIdx != tgtIdx || nextCurIdx != mid {
 				prevDist := absDiffU64(hi, tgtIdx)
-				_ = tryCh(alpha.Target())
+				_ = tryCh(nextTgt)
 				nextCur, okCur = getCur()
 				if !okCur {
 					break
 				}
-				nextTgtIdx, okNT = alpha.IndexOf(alpha.Target())
+				nextTgt = tgtFn(nextCur)
+				nextTgtIdx, okNT = alpha.IndexOf(nextTgt)
 				nextCurIdx, okNC = alpha.IndexOf(nextCur)
 				if !okNT || !okNC || nextCurIdx == nextTgtIdx || absDiffU64(nextCurIdx, nextTgtIdx) >= prevDist {
 					break
@@ -585,6 +776,171 @@ func (s *shrinkState) binarySearchRuneInAlpha(alpha *ir.RuneAlphabet, getCur fun
 			}
 		} else {
 			lo = mid
+		}
+	}
+}
+
+func reorderCustomRuneAlpha(alpha0, shared ir.RuneAlphabet) ir.RuneAlphabet {
+	n := shared.Len()
+	runes := make([]rune, n)
+	for i := range n {
+		runes[i] = shared.At(i)
+	}
+	slices.SortFunc(runes, func(a, b rune) int {
+		return cmp.Compare(runeOrderKey(alpha0, a), runeOrderKey(alpha0, b))
+	})
+	return ir.CustomRuneAlphabet(string(runes))
+}
+
+func bestIntervalSharedRune(alpha0, shared ir.RuneAlphabet) rune {
+	tgt0 := alpha0.Target()
+	if shared.Contains(tgt0) {
+		return tgt0
+	}
+	best := tgt0
+	bestKey := uint64(math.MaxUint64)
+	for _, sp := range shared.Spans() {
+		for _, cand := range [2]rune{sp.Lo, sp.Hi} {
+			if k := runeOrderKey(alpha0, cand); k < bestKey {
+				best = cand
+				bestKey = k
+			}
+		}
+	}
+	return best
+}
+
+// oppositeSideIntervalSharedMirror returns the furthest-from-target rune on the
+// opposite side of alpha0.Target() from cur in interval shared that still has a
+// strictly smaller runeOrderKey(alpha0, r) than cur.
+func oppositeSideIntervalSharedMirror(alpha0, shared ir.RuneAlphabet, cur rune) (rune, bool) {
+	tgt0 := alpha0.Target()
+	if cur < tgt0 {
+		maxPos := min(int64(utf8.MaxRune), int64(tgt0)+(int64(tgt0)-int64(cur)))
+		var best rune
+		found := false
+		for _, sp := range shared.Spans() {
+			if int64(sp.Lo) > maxPos {
+				break
+			}
+			if sp.Hi < tgt0 {
+				continue
+			}
+			best = rune(min(int64(sp.Hi), maxPos))
+			found = true
+		}
+		return best, found
+	}
+	maxNeg := int64(tgt0) - 1
+	minNeg := max(0, int64(tgt0)-(int64(cur)-int64(tgt0)-1))
+	if minNeg > maxNeg {
+		return 0, false
+	}
+	for _, sp := range shared.Spans() {
+		if int64(sp.Lo) > maxNeg {
+			break
+		}
+		if int64(sp.Hi) < minNeg {
+			continue
+		}
+		return rune(max(int64(sp.Lo), minNeg)), true
+	}
+	return 0, false
+}
+
+// sameSideIntervalSharedRune returns the closest rune in interval shared to
+// alpha0.Target() on cur's side of alpha0.Target() when alpha0.Target() is not
+// itself in shared (for cur in shared).
+func sameSideIntervalSharedRune(alpha0, shared ir.RuneAlphabet, cur rune) rune {
+	tgt0 := alpha0.Target()
+	if shared.Contains(tgt0) {
+		return tgt0
+	}
+	best := cur
+	spans := shared.Spans()
+	if cur >= tgt0 {
+		for _, sp := range spans {
+			if sp.Hi >= tgt0 {
+				best = max(sp.Lo, tgt0)
+				break
+			}
+		}
+		return best
+	}
+	for _, sp := range spans {
+		if sp.Lo > tgt0 {
+			break
+		}
+		best = min(sp.Hi, tgt0)
+	}
+	return best
+}
+
+// binarySearchRuneInSharedAlpha shrinks a coupled rune position strictly within
+// *shared ordered by the first group member's alphabet (*alpha0) shrink-target
+// order (REQ-eng-shrink-fixpoint coupled-draws), re-dispatching cleanly if an
+// accepted adaptive replay switches *shared between custom and interval modes.
+func (s *shrinkState) binarySearchRuneInSharedAlpha(alpha0, shared *ir.RuneAlphabet, getCur func() (rune, bool), tryCh func(rune) bool) {
+	for s.used < s.budget {
+		startCur, ok := getCur()
+		if !ok || shared.Len() == 0 {
+			return
+		}
+		if shared.Mode == ir.RuneModeCustom {
+			ordered := reorderCustomRuneAlpha(*alpha0, *shared)
+			s.binarySearchRuneInAlpha(&ordered, func() (rune, bool) {
+				if shared.Len() == 0 || shared.Mode != ir.RuneModeCustom {
+					return 0, false
+				}
+				return getCur()
+			}, func(r rune) bool {
+				if tryCh(r) {
+					if shared.Len() > 0 && shared.Mode == ir.RuneModeCustom {
+						ordered = reorderCustomRuneAlpha(*alpha0, *shared)
+					}
+					return true
+				}
+				return false
+			})
+		} else {
+			modeGetCur := func() (rune, bool) {
+				if shared.Len() == 0 || shared.Mode == ir.RuneModeCustom {
+					return 0, false
+				}
+				return getCur()
+			}
+			bestR := bestIntervalSharedRune(*alpha0, *shared)
+			if startCur == bestR {
+				return
+			}
+			if tryCh(bestR) {
+				if cur, okCur := modeGetCur(); okCur && cur == bestIntervalSharedRune(*alpha0, *shared) {
+					return
+				}
+			}
+			for s.used < s.budget {
+				prevCur, okCur := modeGetCur()
+				if !okCur {
+					break
+				}
+				s.binarySearchRuneToward(shared, func(c rune) rune {
+					return sameSideIntervalSharedRune(*alpha0, *shared, c)
+				}, modeGetCur, tryCh)
+				cur, okCur := modeGetCur()
+				if okCur && s.used < s.budget {
+					if oppR, okOpp := oppositeSideIntervalSharedMirror(*alpha0, *shared, cur); okOpp {
+						_ = tryCh(oppR)
+						cur, okCur = modeGetCur()
+					}
+				}
+				if !okCur || cur == prevCur {
+					break
+				}
+			}
+		}
+		endCur, ok := getCur()
+		if !ok || endCur == startCur {
+			return
 		}
 	}
 }

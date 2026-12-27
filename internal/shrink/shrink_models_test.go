@@ -8,209 +8,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/greatliontech/assay/internal/ir"
 )
-
-type recReplay struct {
-	cur  *ReplayCursor
-	out  Tape
-	pSeq uint32
-}
-
-func newRecReplay(cand Tape) *recReplay {
-	return &recReplay{cur: NewReplayCursor(cand.Events)}
-}
-
-func (r *recReplay) emit(ev ir.Event, meta EventMeta) {
-	r.out.Events = append(r.out.Events, ev)
-	r.out.Meta = append(r.out.Meta, meta)
-}
-
-func (r *recReplay) push(kind ir.SpanKind, tag string, meta EventMeta) {
-	r.cur.EnterSpan(kind, tag)
-	r.emit(ir.PushSpanEvent(kind, tag), meta)
-}
-
-func (r *recReplay) pop() {
-	r.cur.PopSpan()
-	r.emit(ir.PopSpanEvent(), EventMeta{})
-}
-
-func (r *recReplay) Bool() bool {
-	v := r.cur.Bool()
-	r.emit(ir.BoolEvent(v), EventMeta{})
-	return v
-}
-
-func (r *recReplay) Int(minV, maxV, target int64) int64 {
-	v := r.cur.Int(minV, maxV, target)
-	r.emit(ir.IntEvent(v), IntMeta(minV, maxV, target))
-	return v
-}
-
-func (r *recReplay) Uint(minV, maxV, target uint64) uint64 {
-	v := r.cur.Uint(minV, maxV, target)
-	r.emit(ir.UintEvent(v), UintMeta(minV, maxV, target))
-	return v
-}
-
-func (r *recReplay) Float32(flags ir.FloatFlags, minR, maxR uint64) float32 {
-	rk := r.cur.FloatRank(32, flags, minR, maxR)
-	f, _ := ir.RankToFloat32(rk, flags)
-	r.emit(ir.Float32Event(f), FloatMeta(flags, minR, maxR))
-	return f
-}
-
-func (r *recReplay) Float64(flags ir.FloatFlags, minR, maxR uint64) float64 {
-	rk := r.cur.FloatRank(64, flags, minR, maxR)
-	f, _ := ir.RankToFloat64(rk, flags)
-	r.emit(ir.Float64Event(f), FloatMeta(flags, minR, maxR))
-	return f
-}
-
-func (r *recReplay) Choice(weights []uint32) int {
-	idx, _ := r.cur.Choice(weights)
-	r.emit(ir.ChoiceEvent(idx), ChoiceMeta(weights))
-	return int(idx)
-}
-
-func (r *recReplay) Bytes(minL, maxL int, alpha *ir.ByteAlphabet) []byte {
-	var a ir.ByteAlphabet
-	if alpha != nil {
-		a = *alpha
-	}
-	b := r.cur.Bytes(minL, maxL, a)
-	r.emit(ir.BytesEvent(b), BytesMeta(minL, maxL, alpha))
-	return b
-}
-
-func (r *recReplay) Runes(minL, maxL int, alpha *ir.RuneAlphabet) string {
-	var a ir.RuneAlphabet
-	if alpha != nil {
-		a = *alpha
-	}
-	s := r.cur.Runes(minL, maxL, a)
-	r.emit(ir.RunesEvent(s), RunesMeta(minL, maxL, alpha))
-	return s
-}
-
-func (r *recReplay) SliceInt(minL, maxL int, elemMin, elemMax int64) []int64 {
-	r.push(ir.SpanCollection, "", EventMeta{})
-	n := minL
-	if minL < maxL {
-		n = int(r.Int(int64(minL), int64(maxL), int64(minL)))
-	}
-	vals := make([]int64, n)
-	for i := range n {
-		r.push(ir.SpanElement, "", EventMeta{})
-		vals[i] = r.Int(elemMin, elemMax, defaultIntTarget(elemMin, elemMax))
-		r.pop()
-	}
-	r.pop()
-	return vals
-}
-
-func (r *recReplay) Subslice(n, minL, maxL int) []int {
-	r.push(ir.SpanSubslice, "", SubsliceMeta(n, minL, maxL))
-	k := minL
-	if minL < maxL {
-		k = int(r.Int(int64(minL), int64(maxL), int64(minL)))
-	}
-	out := make([]int, 0, k)
-	rem := k
-	for i := 0; i < n && rem > 0; i++ {
-		avail := n - i
-		if rem == avail {
-			for j := i; j < n; j++ {
-				out = append(out, j)
-			}
-			break
-		}
-		if !r.Bool() {
-			out = append(out, i)
-			rem--
-		}
-	}
-	r.pop()
-	return out
-}
-
-func (r *recReplay) Perm(n int) []int {
-	r.pSeq++
-	gid := r.pSeq
-	digits := make([]int, n-1)
-	for i := range n - 1 {
-		v := r.cur.Int(0, int64(n-1-i), 0)
-		r.emit(ir.IntEvent(v), PermMeta(int64(n-1-i), gid))
-		digits[i] = int(v)
-	}
-	return DecodeLehmer(digits)
-}
-
-func (r *recReplay) Rune(alpha *ir.RuneAlphabet) rune {
-	a := ir.UTF8Alphabet()
-	if alpha != nil {
-		a = *alpha
-	}
-	rn := r.cur.Rune(a)
-	r.emit(ir.RunesEvent(string(rn)), RunesMeta(1, 1, &a))
-	return rn
-}
-
-// recordTape evaluates prog over seedEvents through ReplayCursor to synthesize
-// canonical Tape{Events, Meta} fixtures without manual Meta array construction.
-func recordTape(prog func(*recReplay), seedEvents ...ir.Event) Tape {
-	r := newRecReplay(Tape{Events: seedEvents})
-	prog(r)
-	return r.out
-}
-
-func buildSliceTape(minL, maxL int, vals []int64, elemMin, elemMax int64) Tape {
-	var seed []ir.Event
-	seed = append(seed, ir.PushSpanEvent(ir.SpanCollection, ""))
-	if minL < maxL {
-		seed = append(seed, ir.IntEvent(int64(len(vals))))
-	}
-	for _, v := range vals {
-		seed = append(seed, ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(v), ir.PopSpanEvent())
-	}
-	seed = append(seed, ir.PopSpanEvent())
-	return recordTape(func(r *recReplay) {
-		_ = r.SliceInt(minL, maxL, elemMin, elemMax)
-	}, seed...)
-}
-
-// buildTwoElemColTape records a canonical 2-element fixed-length SpanCollection Tape via ReplayCursor.
-func buildTwoElemColTape(drawElem func(*recReplay), ev0, ev1 ir.Event) Tape {
-	return recordTape(func(r *recReplay) {
-		r.push(ir.SpanCollection, "", EventMeta{})
-		r.push(ir.SpanElement, "", EventMeta{})
-		drawElem(r)
-		r.pop()
-		r.push(ir.SpanElement, "", EventMeta{})
-		drawElem(r)
-		r.pop()
-		r.pop()
-	},
-		ir.PushSpanEvent(ir.SpanCollection, ""),
-		ir.PushSpanEvent(ir.SpanElement, ""), ev0, ir.PopSpanEvent(),
-		ir.PushSpanEvent(ir.SpanElement, ""), ev1, ir.PopSpanEvent(),
-		ir.PopSpanEvent(),
-	)
-}
-
-// buildPermTape records a canonical Perm(len(perm)) Lehmer-digit Tape via ReplayCursor.
-func buildPermTape(perm []int) Tape {
-	digits := EncodeLehmer(perm)
-	seed := make([]ir.Event, len(digits))
-	for i, d := range digits {
-		seed[i] = ir.IntEvent(int64(d))
-	}
-	return recordTape(func(r *recReplay) {
-		_ = r.Perm(len(perm))
-	}, seed...)
-}
 
 func TestShrinkSpanCollectionPasses(t *testing.T) {
 	// 1. Scattered 2-element failure in 24-element collection -> ddmin + binary search + swap + value shrink -> [7, 13].
@@ -222,7 +23,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 	initVals[19] = 20
 	initTape := buildSliceTape(0, 30, initVals, 0, 200)
 
-	res := Shrink(initTape, Config{Budget: 500}, func(cand Tape) EvalResult {
+	res := checkedShrink(t, initTape, Config{Budget: 500}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		xs := r.SliceInt(0, 30, 0, 200)
 		hasA, hasB := false, false
@@ -246,7 +47,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 	// 2. Tail-only requirement with minLen=2 -> exercises suffix minLen + prefix trim!
 	tailVals := []int64{1, 2, 3, 4, 5, 6, 7, 8, 9, 50}
 	tailTape := buildSliceTape(2, 15, tailVals, 0, 100)
-	resTail := Shrink(tailTape, Config{Budget: 500}, func(cand Tape) EvalResult {
+	resTail := checkedShrink(t, tailTape, Config{Budget: 500}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		xs := r.SliceInt(2, 15, 0, 100)
 		if len(xs) >= 2 && xs[len(xs)-1] >= 40 {
@@ -261,7 +62,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 	// 2b. Binary-search prefix drop (requires >= 4 tail elements so direct minLen=1 suffix fails
 	//     and binary-search drop cuts leading junk cleanly!).
 	tail4Vals := []int64{0, 0, 0, 0, 0, 0, 9, 9, 9, 9}
-	resTail4 := Shrink(buildSliceTape(1, 15, tail4Vals, 0, 20), Config{Budget: 400}, func(cand Tape) EvalResult {
+	resTail4 := checkedShrink(t, buildSliceTape(1, 15, tail4Vals, 0, 20), Config{Budget: 400}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		xs := r.SliceInt(1, 15, 0, 20)
 		if len(xs) >= 4 && xs[len(xs)-1] >= 5 && xs[len(xs)-2] >= 5 && xs[len(xs)-3] >= 5 && xs[len(xs)-4] >= 5 {
@@ -275,7 +76,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 
 	// 3. Fixed-length collection: adjacent swaps & element deduplication in both directions.
 	fixedTape := buildSliceTape(4, 4, []int64{10, 8, 0, 0}, 0, 20)
-	resFixed := Shrink(fixedTape, Config{Budget: 500}, func(cand Tape) EvalResult {
+	resFixed := checkedShrink(t, fixedTape, Config{Budget: 500}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		xs := r.SliceInt(4, 4, 0, 20)
 		cnt := 0
@@ -297,7 +98,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 	// (never visiting 2); ONLY SpanCollection element dedup (cmp < 0 and cmp > 0) jumps straight to [2, 2]!
 	for _, start := range [][2]int64{{2, 20}, {20, 2}} {
 		dedupTape := buildSliceTape(2, 2, []int64{start[0], start[1]}, 0, 30)
-		resDedup := Shrink(dedupTape, Config{Budget: 200}, func(cand Tape) EvalResult {
+		resDedup := checkedShrink(t, dedupTape, Config{Budget: 200}, func(cand Tape) EvalResult {
 			r := newRecReplay(cand)
 			xs := r.SliceInt(2, 2, 0, 30)
 			if (xs[0] == start[0] && xs[1] == start[1]) || (xs[0] == xs[1] && xs[0] >= 2) {
@@ -318,7 +119,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 		ir.BytesEvent([]byte("z")),
 		ir.BytesEvent([]byte("a")),
 	)
-	resSwap := Shrink(swapTape, Config{Budget: 200}, func(cand Tape) EvalResult {
+	resSwap := checkedShrink(t, swapTape, Config{Budget: 200}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		r.push(ir.SpanCollection, "", EventMeta{})
 		r.push(ir.SpanElement, "", EventMeta{})
@@ -342,7 +143,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 	// (a) Direct suffix minL jump: 32 elements [0..0, 42, 43] with minLen=2 -> [42, 43] in Budget=3.
 	sufVals := make([]int64, 32)
 	sufVals[30], sufVals[31] = 42, 43
-	resSuf := Shrink(buildSliceTape(2, 40, sufVals, 0, 100), Config{Budget: 3}, func(cand Tape) EvalResult {
+	resSuf := checkedShrink(t, buildSliceTape(2, 40, sufVals, 0, 100), Config{Budget: 3}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		xs := r.SliceInt(2, 40, 0, 100)
 		if len(xs) >= 2 && xs[len(xs)-2] == 42 && xs[len(xs)-1] == 43 {
@@ -360,7 +161,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 	for i := range prefVals {
 		prefVals[i] = int64(i)
 	}
-	resPref := Shrink(buildSliceTape(0, 64, prefVals, 0, 64), Config{Budget: 12}, func(cand Tape) EvalResult {
+	resPref := checkedShrink(t, buildSliceTape(0, 64, prefVals, 0, 64), Config{Budget: 12}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		xs := r.SliceInt(0, 64, 0, 64)
 		if len(xs) >= 17 && xs[0] == 0 && xs[16] == 16 {
@@ -389,7 +190,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 			{}, IntMeta(0, 100, 0),
 		},
 	}
-	resOpenSwap := Shrink(openSwapTape, Config{Budget: 30}, func(cand Tape) EvalResult {
+	resOpenSwap := checkedShrink(t, openSwapTape, Config{Budget: 30}, func(cand Tape) EvalResult {
 		if _, bal := ir.BuildSpanTree(cand.Events); !bal {
 			t.Fatalf("shrinkOneCollection produced unbalanced span tree from open tail: %+v", cand.Events)
 		}
@@ -412,9 +213,9 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 		t.Fatalf("reject-only openSwapTape mutated best unexpectedly")
 	}
 
-	// Open trailing SpanElement dedup comparison: balanced closed slices must be compared so an
-	// unclosed trailing Open span with larger value (999) NEVER replaces a smaller closed element (10),
-	// whereas a smaller Open element (10) DOES cleanly replace a larger closed element (999) balanced.
+	// Open trailing SpanElement dedup negative & positive controls:
+	// (1) Closed smaller element (10) CAN replace open larger trailing element (999) without synthesizing PopSpan,
+	//     while open larger element (999) never regresses closed smaller element (10).
 	openDedupNoRegress := Tape{
 		Events: []ir.Event{
 			ir.PushSpanEvent(ir.SpanCollection, ""),
@@ -427,7 +228,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 			{}, IntMeta(0, 1000, 0),
 		},
 	}
-	resOpenNoReg := Shrink(openDedupNoRegress, Config{Budget: 50}, func(cand Tape) EvalResult {
+	resOpenNoReg := checkedShrink(t, openDedupNoRegress, Config{Budget: 50}, func(cand Tape) EvalResult {
 		if len(cand.Events) != 6 {
 			return EvalResult{}
 		}
@@ -441,12 +242,23 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 		t.Fatalf("open element dedup regressed closed element: got (%d,%d), want (10,999)",
 			resOpenNoReg.Best.Events[2].IntVal, resOpenNoReg.Best.Events[5].IntVal)
 	}
+	resClosedIntoOpen := checkedShrink(t, openDedupNoRegress, Config{Budget: 50}, func(cand Tape) EvalResult {
+		// Reject single-int binary search on 999; accept ONLY closed-into-open dedup (len==7, both elements == 10)!
+		if len(cand.Events) == 7 && cand.Events[2].IntVal == 10 && cand.Events[5].IntVal == 10 {
+			return EvalResult{Accepted: true, Recorded: cand}
+		}
+		return EvalResult{}
+	})
+	if len(resClosedIntoOpen.Best.Events) != 7 || resClosedIntoOpen.Best.Events[5].IntVal != 10 {
+		t.Fatalf("closed-into-open dedup failed: %+v", resClosedIntoOpen.Best.Events)
+	}
 
-	openDedupShrink := Tape{
+	// (2) Open trailing element (10) MUST NEVER be synthetically force-closed with PopSpan into closed slot 0 (999)!
+	openDedupNoSyntheticClose := Tape{
 		Events: []ir.Event{
 			ir.PushSpanEvent(ir.SpanCollection, ""),
 			ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(999), ir.PopSpanEvent(),
-			ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(10), // Open, smaller balanced value!
+			ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(10), // Open!
 		},
 		Meta: []EventMeta{
 			{},
@@ -454,22 +266,15 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 			{}, IntMeta(0, 1000, 0),
 		},
 	}
-	resOpenShrink := Shrink(openDedupShrink, Config{Budget: 50}, func(cand Tape) EvalResult {
-		if _, bal := ir.BuildSpanTree(cand.Events); !bal {
-			t.Fatalf("open element dedup produced unbalanced span tree")
-		}
-		if len(cand.Events) != 6 {
-			return EvalResult{}
-		}
-		x0, x1 := cand.Events[2].IntVal, cand.Events[5].IntVal
-		if (x0 == 999 || x0 == 10) && x1 == 10 {
-			return EvalResult{Accepted: true, Recorded: cand}
+	resOpenNoClose := checkedShrink(t, openDedupNoSyntheticClose, Config{Budget: 50}, func(cand Tape) EvalResult {
+		if len(cand.Events) == 6 && cand.Events[2].IntVal == 10 && cand.Events[5].IntVal == 10 {
+			t.Fatalf("shrinkOneCollectionOrder synthetically force-closed open trailing element into closed slot 0")
 		}
 		return EvalResult{}
 	})
-	if resOpenShrink.Best.Events[2].IntVal != 10 || resOpenShrink.Best.Events[5].IntVal != 10 {
-		t.Fatalf("open element dedup did not shrink closed element via balanced open tail: got (%d,%d), want (10,10)",
-			resOpenShrink.Best.Events[2].IntVal, resOpenShrink.Best.Events[5].IntVal)
+	if resOpenNoClose.Best.Events[2].IntVal != 999 || resOpenNoClose.Best.Events[5].IntVal != 10 {
+		t.Fatalf("open-into-closed negative control unexpectedly mutated best: got (%d,%d), want (999,10)",
+			resOpenNoClose.Best.Events[2].IntVal, resOpenNoClose.Best.Events[5].IntVal)
 	}
 
 	// Nested Open tail (raw len 3, balanced len 5) MUST NOT replace a 3-event closed element and grow tape!
@@ -485,7 +290,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 			{}, {}, IntMeta(0, 100, 0),
 		},
 	}
-	resOpenNested := Shrink(openNestedTail, Config{Budget: 30}, func(cand Tape) EvalResult {
+	resOpenNested := checkedShrink(t, openNestedTail, Config{Budget: 30}, func(cand Tape) EvalResult {
 		if len(cand.Events) > len(openNestedTail.Events) {
 			t.Fatalf("open element dedup grew tape from %d to %d events: %+v",
 				len(openNestedTail.Events), len(cand.Events), cand.Events)
@@ -514,7 +319,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 			{}, IntMeta(0, 100, 0),
 		},
 	}
-	resOpenVar := Shrink(openVarAbort, Config{Budget: 100}, func(cand Tape) EvalResult {
+	resOpenVar := checkedShrink(t, openVarAbort, Config{Budget: 100}, func(cand Tape) EvalResult {
 		if len(cand.Events) >= 2 && cand.Events[1].Kind == ir.EvInt {
 			if lv := cand.Events[1].IntVal; lv < 5 || lv > 20 {
 				t.Fatalf("openVarAbort proposed out-of-domain lenEv=%d outside [5, 20]", lv)
@@ -572,7 +377,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 			{}, IntMeta(0, 100, 0),
 		},
 	}
-	resOpenFix := Shrink(openFixAbort, Config{Budget: 100}, func(cand Tape) EvalResult {
+	resOpenFix := checkedShrink(t, openFixAbort, Config{Budget: 100}, func(cand Tape) EvalResult {
 		c := NewReplayCursor(cand.Events)
 		c.EnterSpan(ir.SpanCollection, "")
 		rec := Tape{
@@ -632,7 +437,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 			{}, ChoiceMeta([]uint32{1, 1}), {}, IntMeta(0, 40, 0), {}, {},
 		},
 	}
-	resOpenPreStep := Shrink(openPreStepAbort, Config{Budget: 200}, func(cand Tape) EvalResult {
+	resOpenPreStep := checkedShrink(t, openPreStepAbort, Config{Budget: 200}, func(cand Tape) EvalResult {
 		c := NewReplayCursor(cand.Events)
 		c.EnterSpan(ir.SpanCollection, "")
 		nSteps := int(c.Int(1, 8, 1))
@@ -708,7 +513,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 			{}, IntMeta(0, 100, 0),
 		},
 	}
-	resOpenPadGeMin := Shrink(openPadGeMin, Config{Budget: 100}, func(cand Tape) EvalResult {
+	resOpenPadGeMin := checkedShrink(t, openPadGeMin, Config{Budget: 100}, func(cand Tape) EvalResult {
 		c := NewReplayCursor(cand.Events)
 		c.EnterSpan(ir.SpanDraw, "hdr")
 		hdr := c.Int(0, 10, 0)
@@ -775,7 +580,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 			{}, IntMeta(0, 20, 0),
 		},
 	}
-	resNilRecDelta := Shrink(openNilRecDelta, Config{Budget: 40}, func(cand Tape) EvalResult {
+	resNilRecDelta := checkedShrink(t, openNilRecDelta, Config{Budget: 40}, func(cand Tape) EvalResult {
 		if len(cand.Events) == 4 && cand.Events[1].IntVal+cand.Events[3].IntVal == 12 && cand.Events[3].IntVal >= 9 {
 			return EvalResult{Accepted: true}
 		}
@@ -784,6 +589,57 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 	if resNilRecDelta.Best.Events[1].IntVal != 3 || resNilRecDelta.Best.Events[3].IntVal != 9 {
 		t.Fatalf("Pass 6 paired-delta transferred across structural open SpanCollection lenEv: %+v",
 			resNilRecDelta.Best.Events)
+	}
+
+	// Stateless causal open -> closed SpanCollection transition mid-shrinkIntAt binary search:
+	// n in [1, 10], each element draws v in [0, 100]; when k == 2 and xs[0], xs[1], v >= 1,
+	// trial fails (if n >= 6, draws 9 extra Ints inside element #2 and aborts open at len=19;
+	// if n <= 5, finishes all n elements and closes SpanCollection at len=18 < 19 for n=5).
+	// Once mid=5 closes SpanCollection, shrinkIntAt MUST NOT mutate the newly closed length
+	// header standalone; subsequent Pass 1B deletes trailing elements down to closed [1, 1, 1].
+	openToClosedProg := func(r *recReplay) bool {
+		r.push(ir.SpanCollection, "", EventMeta{})
+		n := int(r.Int(1, 10, 1))
+		failed := false
+		var xs [10]int64
+		for k := 0; k < n; k++ {
+			r.push(ir.SpanElement, "", EventMeta{})
+			v := r.Int(0, 100, 0)
+			if k < len(xs) {
+				xs[k] = v
+			}
+			if k == 2 && xs[0] >= 1 && xs[1] >= 1 && v >= 1 {
+				failed = true
+				if n >= 6 {
+					for range 9 {
+						_ = r.Int(0, 10, 0)
+					}
+					return true
+				}
+			}
+			r.pop()
+		}
+		r.pop()
+		return failed
+	}
+	openToClosedInit := recordTape(func(r *recReplay) {
+		_ = openToClosedProg(r)
+	},
+		ir.PushSpanEvent(ir.SpanCollection, ""),
+		ir.IntEvent(9),
+		ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(1), ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(1), ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(1),
+	)
+	resOpenToClosed := checkedShrink(t, openToClosedInit, Config{Budget: 200}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		if openToClosedProg(r) {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if got := newRecReplay(resOpenToClosed.Best).SliceInt(1, 10, 0, 100); !slices.Equal(got, []int64{1, 1, 1}) {
+		t.Fatalf("open -> closed SpanCollection transition shrunk to %v, want [1 1 1]", got)
 	}
 
 	//     2. `stepPastLen` equal-length (`len(rec.Events) == prevLen`) padding rejection AND non-zero `col.Start > 0`
@@ -801,10 +657,13 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 			{}, IntMeta(0, 10, 0), {},
 		},
 	}
-	resStepPastPad := Shrink(openStepPastPad, Config{Budget: 50}, func(cand Tape) EvalResult {
+	resStepPastPad := checkedShrinkOpts(t, openStepPastPad, Config{Budget: 50}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
 		if cand.Events[1].IntVal == 2 && len(cand.Events) == 5 {
 			// Diverged replay on stepPastLen=2 pads back out to EXACT equal length 8 == prevLen!
-			bloatedEq := Tape{Events: make([]ir.Event, len(openStepPastPad.Events))}
+			bloatedEq := Tape{
+				Events: make([]ir.Event, len(openStepPastPad.Events)),
+				Meta:   make([]EventMeta, len(openStepPastPad.Events)),
+			}
 			for i := range bloatedEq.Events {
 				bloatedEq.Events[i] = ir.IntEvent(int64(i))
 			}
@@ -836,7 +695,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 		},
 	}
 	// Probes: #1 empty `keep=[]`, #2..#3 prefix `keep=[0]` (`lenEv=1,2`), #4..#5 ddmin `keep=[10]` (`lenEv=1,2`) -> ACCEPTED in 5 trials before Pass 4!
-	resTightPreStep := Shrink(tightPreStep, Config{Budget: 5}, func(cand Tape) EvalResult {
+	resTightPreStep := checkedShrink(t, tightPreStep, Config{Budget: 5}, func(cand Tape) EvalResult {
 		if len(cand.Events) == 8 && cand.Events[4].IntVal == 2 && cand.Events[6].IntVal == 10 {
 			return EvalResult{Accepted: true, Recorded: cand}
 		}
@@ -863,7 +722,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 			{},
 		},
 	}
-	Shrink(closedStaleLen, Config{Budget: 20}, func(cand Tape) EvalResult {
+	checkedShrinkOpts(t, closedStaleLen, Config{Budget: 20}, shrinkAuditOpts{allowMalformedSeed: true}, func(cand Tape) EvalResult {
 		if len(cand.Events) < len(closedStaleLen.Events) {
 			nodes, _ := ir.BuildSpanTree(cand.Events)
 			if len(nodes) >= 2 && cand.Events[1].IntVal != int64(len(nodes[1].Children)) {
@@ -892,7 +751,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 			{}, IntMeta(0, 20, 0), {},
 		},
 	}
-	resDivBase := Shrink(divBaseAcceptTape, Config{Budget: 30}, func(cand Tape) EvalResult {
+	resDivBase := checkedShrinkOpts(t, divBaseAcceptTape, Config{Budget: 30}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
 		// Accept 2-elem `[2, 10]` at `baseTargetLen = 2` with a shorter diverged Recorded (`len = 8 < 11`, `lenEv = 4 > len(elems)=3`),
 		// while rejecting `lenEv == 3` on `[2, 10]` and also accepting 1-elem `[10]` at `lenEv = 2`:
 		if len(cand.Events) == 8 && cand.Events[1].IntVal == 2 && cand.Events[6].IntVal == 10 {
@@ -923,7 +782,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 			{}, IntMeta(0, 20, 0),
 		},
 	}
-	Shrink(equalLenOpen, Config{Budget: 30}, func(cand Tape) EvalResult {
+	checkedShrink(t, equalLenOpen, Config{Budget: 30}, func(cand Tape) EvalResult {
 		if len(cand.Events) == 4 && cand.Events[1].IntVal > 1 {
 			t.Fatalf("equalLenOpen (lenEv==len(elems)) illegitimately probed stepPastLen=%d on 1-elem subset",
 				cand.Events[1].IntVal)
@@ -949,7 +808,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 				{}, IntMeta(0, 20, 0), {},
 			},
 		}
-		resStale := Shrink(staleLenTape, Config{Budget: 20}, func(cand Tape) EvalResult {
+		resStale := checkedShrinkOpts(t, staleLenTape, Config{Budget: 20}, shrinkAuditOpts{allowMalformedSeed: true}, func(cand Tape) EvalResult {
 			if len(cand.Events) < len(staleLenTape.Events) && cand.Events[1].IntVal > maxAllow {
 				t.Fatalf("stepPastLen proposed out-of-domain lenEv=%d > mx=%d", cand.Events[1].IntVal, maxAllow)
 			}
@@ -983,7 +842,10 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 				},
 			}
 			narrowed := false
-			resDynMx := Shrink(dynMxTape, Config{Budget: 5}, func(cand Tape) EvalResult {
+			resDynMx := checkedShrinkOpts(t, dynMxTape, Config{Budget: 5}, shrinkAuditOpts{
+				allowMalformedRecorded: true,
+				nonCausalOrStateful:    true,
+			}, func(cand Tape) EvalResult {
 				if narrowed && len(cand.Events) < 8 && cand.Events[1].IntVal > narrowedMx {
 					t.Fatalf("dynamic mx resync (diverge=%v, mx=%d) proposed out-of-domain lenEv=%d",
 						divergeOnStep1, narrowedMx, cand.Events[1].IntVal)
@@ -1023,7 +885,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 		ir.Float64Event(-1.0),
 		ir.Float64Event(math.NaN()),
 	)
-	resFColNaN := Shrink(fColNaN, Config{Budget: 200}, func(cand Tape) EvalResult {
+	resFColNaN := checkedShrink(t, fColNaN, Config{Budget: 200}, func(cand Tape) EvalResult {
 		x0 := math.Float64frombits(cand.Events[2].UintVal)
 		x1 := math.Float64frombits(cand.Events[5].UintVal)
 		if (x0 <= -1.0 || math.IsNaN(x0)) && (x1 <= -1.0 || math.IsNaN(x1)) {
@@ -1041,7 +903,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 		ir.Float64Event(math.Inf(-1)),
 		ir.Float64Event(math.NaN()),
 	)
-	resFColNegInfNaN := Shrink(fColNegInfNaN, Config{Budget: 200}, func(cand Tape) EvalResult {
+	resFColNegInfNaN := checkedShrink(t, fColNegInfNaN, Config{Budget: 200}, func(cand Tape) EvalResult {
 		x0 := math.Float64frombits(cand.Events[2].UintVal)
 		x1 := math.Float64frombits(cand.Events[5].UintVal)
 		if (math.IsInf(x0, -1) || math.IsNaN(x0)) && (math.IsInf(x1, -1) || math.IsNaN(x1)) {
@@ -1059,7 +921,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 		ir.Float64Event(-1.0),
 		ir.Float64Event(1000.0),
 	)
-	resFColMag := Shrink(fColMag, Config{Budget: 200}, func(cand Tape) EvalResult {
+	resFColMag := checkedShrink(t, fColMag, Config{Budget: 200}, func(cand Tape) EvalResult {
 		x0 := math.Float64frombits(cand.Events[2].UintVal)
 		x1 := math.Float64frombits(cand.Events[5].UintVal)
 		if (x0 <= -1.0 || x0 >= 1000.0) && (x1 <= -1.0 || x1 >= 1000.0) {
@@ -1077,7 +939,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 		ir.IntEvent(400),
 		ir.IntEvent(499),
 	)
-	resIntTgtCol := Shrink(intTgtCol, Config{Budget: 200}, func(cand Tape) EvalResult {
+	resIntTgtCol := checkedShrink(t, intTgtCol, Config{Budget: 200}, func(cand Tape) EvalResult {
 		if cand.Events[2].IntVal+cand.Events[5].IntVal == 899 {
 			return EvalResult{Accepted: true, Recorded: cand}
 		}
@@ -1093,7 +955,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 		ir.UintEvent(400),
 		ir.UintEvent(499),
 	)
-	resUintTgtCol := Shrink(uintTgtCol, Config{Budget: 200}, func(cand Tape) EvalResult {
+	resUintTgtCol := checkedShrink(t, uintTgtCol, Config{Budget: 200}, func(cand Tape) EvalResult {
 		if cand.Events[2].UintVal+cand.Events[5].UintVal == 899 {
 			return EvalResult{Accepted: true, Recorded: cand}
 		}
@@ -1111,7 +973,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 		ir.RunesEvent("a"),
 		ir.RunesEvent("\x00"),
 	)
-	resStrCol := Shrink(strCol, Config{Budget: 100}, func(cand Tape) EvalResult {
+	resStrCol := checkedShrink(t, strCol, Config{Budget: 100}, func(cand Tape) EvalResult {
 		s0, s1 := cand.Events[2].StrVal, cand.Events[5].StrVal
 		if s0 == "\x00" || s1 == "\x00" {
 			return EvalResult{Accepted: true, Recorded: cand}
@@ -1129,7 +991,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 		ir.BytesEvent([]byte("z")),
 		ir.BytesEvent([]byte("x")),
 	)
-	resByteCustCol := Shrink(byteCustCol, Config{Budget: 100}, func(cand Tape) EvalResult {
+	resByteCustCol := checkedShrink(t, byteCustCol, Config{Budget: 100}, func(cand Tape) EvalResult {
 		b0, b1 := string(cand.Events[2].BytesVal), string(cand.Events[5].BytesVal)
 		if b0 == "x" || b1 == "x" {
 			return EvalResult{Accepted: true, Recorded: cand}
@@ -1168,7 +1030,7 @@ func TestShrinkSpanCollectionHeterogeneousAndOpenPrefixes(t *testing.T) {
 			ir.PopSpanEvent(),
 		},
 	}, 10, 15).Recorded
-	resDep1 := Shrink(depInit, Config{Budget: 300}, func(cand Tape) EvalResult {
+	resDep1 := checkedShrink(t, depInit, Config{Budget: 300}, func(cand Tape) EvalResult {
 		return evalDepSorted(cand, 10, 15)
 	})
 	if resDep1.Best.Events[2].IntVal != 10 || resDep1.Best.Events[5].IntVal != 15 {
@@ -1183,7 +1045,7 @@ func TestShrinkSpanCollectionHeterogeneousAndOpenPrefixes(t *testing.T) {
 			ir.PopSpanEvent(),
 		},
 	}, 10, 11).Recorded
-	resDep2 := Shrink(depMinInit, Config{Budget: 200}, func(cand Tape) EvalResult {
+	resDep2 := checkedShrink(t, depMinInit, Config{Budget: 200}, func(cand Tape) EvalResult {
 		return evalDepSorted(cand, 10, 11)
 	})
 	if resDep2.Best.Events[2].IntVal != 10 || resDep2.Best.Events[5].IntVal != 11 {
@@ -1216,7 +1078,7 @@ func TestShrinkSpanCollectionHeterogeneousAndOpenPrefixes(t *testing.T) {
 			ir.PopSpanEvent(),
 		},
 	}).Recorded
-	resHetMin := Shrink(hetMin, Config{Budget: 200}, evalHeteroTgt)
+	resHetMin := checkedShrink(t, hetMin, Config{Budget: 200}, evalHeteroTgt)
 	if resHetMin.Best.Events[2].IntVal != 20 || resHetMin.Best.Events[5].IntVal != 50 {
 		t.Fatalf("heterogeneous [20,50] oscillated/regressed to [%d,%d], want [20,50]",
 			resHetMin.Best.Events[2].IntVal, resHetMin.Best.Events[5].IntVal)
@@ -1232,7 +1094,7 @@ func TestShrinkSpanCollectionHeterogeneousAndOpenPrefixes(t *testing.T) {
 			ir.PopSpanEvent(),
 		},
 	}).Recorded
-	resHetRev := Shrink(hetRev, Config{Budget: 200}, evalHeteroTgt)
+	resHetRev := checkedShrink(t, hetRev, Config{Budget: 200}, evalHeteroTgt)
 	if resHetRev.Best.Events[2].IntVal != 20 || resHetRev.Best.Events[5].IntVal != 50 {
 		t.Fatalf("heterogeneous [50,20] got [%d,%d], want [20,50]",
 			resHetRev.Best.Events[2].IntVal, resHetRev.Best.Events[5].IntVal)
@@ -1257,7 +1119,7 @@ func TestShrinkSpanCollectionHeterogeneousAndOpenPrefixes(t *testing.T) {
 			},
 		}
 	}
-	resNoRegJ := Shrink(make2ElemCol(20, 20, 80, 80, 0, 100), Config{Budget: 100}, func(cand Tape) EvalResult {
+	resNoRegJ := checkedShrink(t, make2ElemCol(20, 20, 80, 80, 0, 100), Config{Budget: 100}, func(cand Tape) EvalResult {
 		e0a, e0b := cand.Events[2].IntVal, cand.Events[3].IntVal
 		e1a, e1b := cand.Events[6].IntVal, cand.Events[7].IntVal
 		if e0a == 20 && e0b == 20 && ((e1a == 80 && e1b == 80) || (e1a == 20 && e1b == 20)) {
@@ -1271,7 +1133,7 @@ func TestShrinkSpanCollectionHeterogeneousAndOpenPrefixes(t *testing.T) {
 	if resNoRegJ.Best.Events[6].IntVal != 80 {
 		t.Fatalf("Pass 5A dedup i->j regressed slot 1 (tgt=100) from 80 to %d", resNoRegJ.Best.Events[6].IntVal)
 	}
-	resNoRegI := Shrink(make2ElemCol(20, 20, 80, 80, 0, 100), Config{Budget: 100}, func(cand Tape) EvalResult {
+	resNoRegI := checkedShrink(t, make2ElemCol(20, 20, 80, 80, 0, 100), Config{Budget: 100}, func(cand Tape) EvalResult {
 		e0a, e0b := cand.Events[2].IntVal, cand.Events[3].IntVal
 		e1a, e1b := cand.Events[6].IntVal, cand.Events[7].IntVal
 		if e1a == 80 && e1b == 80 && ((e0a == 20 && e0b == 20) || (e0a == 80 && e0b == 80)) {
@@ -1285,7 +1147,7 @@ func TestShrinkSpanCollectionHeterogeneousAndOpenPrefixes(t *testing.T) {
 	if resNoRegI.Best.Events[2].IntVal != 20 {
 		t.Fatalf("Pass 5A dedup j->i regressed slot 0 (tgt=0) from 20 to %d", resNoRegI.Best.Events[2].IntVal)
 	}
-	resOpp := Shrink(make2ElemCol(0, 0, 10, 10, 10, 0), Config{Budget: 100}, func(cand Tape) EvalResult {
+	resOpp := checkedShrink(t, make2ElemCol(0, 0, 10, 10, 10, 0), Config{Budget: 100}, func(cand Tape) EvalResult {
 		e0a, e0b := cand.Events[2].IntVal, cand.Events[3].IntVal
 		e1a, e1b := cand.Events[6].IntVal, cand.Events[7].IntVal
 		if e1a == 10 && e1b == 10 && ((e0a == 0 && e0b == 0) || (e0a == 10 && e0b == 10)) {
@@ -1327,7 +1189,7 @@ func TestShrinkSpanCollectionHeterogeneousAndOpenPrefixes(t *testing.T) {
 			ir.PopSpanEvent(),
 		},
 	}).Recorded
-	resDepBytes := Shrink(depBytesInit, Config{Budget: 100}, evalDepBytesMin)
+	resDepBytes := checkedShrink(t, depBytesInit, Config{Budget: 100}, evalDepBytesMin)
 	if string(resDepBytes.Best.Events[2].BytesVal) != "aaa" || string(resDepBytes.Best.Events[5].BytesVal) != "z" {
 		t.Fatalf("DepSlice Bytes minLen regressed to [%q, %q], want [\"aaa\", \"z\"]",
 			resDepBytes.Best.Events[2].BytesVal, resDepBytes.Best.Events[5].BytesVal)
@@ -1357,10 +1219,183 @@ func TestShrinkSpanCollectionHeterogeneousAndOpenPrefixes(t *testing.T) {
 			ir.PopSpanEvent(),
 		},
 	}).Recorded
-	resDepRunes := Shrink(depRunesInit, Config{Budget: 100}, evalDepRunesMin)
+	resDepRunes := checkedShrink(t, depRunesInit, Config{Budget: 100}, evalDepRunesMin)
 	if resDepRunes.Best.Events[2].StrVal != "aaa" || resDepRunes.Best.Events[5].StrVal != "z" {
 		t.Fatalf("DepSlice Runes minLen regressed to [%q, %q], want [\"aaa\", \"z\"]",
 			resDepRunes.Best.Events[2].StrVal, resDepRunes.Best.Events[5].StrVal)
+	}
+
+	// Already-minimal heterogeneous DepSlice fixpoint (0 trials) on:
+	// 1) ["aaa" (minLen=3), "a" (minLen=1)] for Bytes and Runes (short < minLen penalty prevents swapping "a" into slot 0);
+	// 2) ["z" (custom "zyx" target idx 0), "\x00" (general)] for Bytes and Runes (out-of-alphabet penalty prevents swapping "\x00" into slot 0);
+	// 3) 2-element SpanCollection leftward swap of [Int(99)] (subtree comp=2) ahead of [OwnedSubslice + Int(0)] (subtree comp=3).
+	depBytesTargetInit := recordTape(func(r *recReplay) {
+		r.push(ir.SpanCollection, "", EventMeta{})
+		r.push(ir.SpanElement, "", EventMeta{})
+		_ = r.Bytes(3, 3, &azB)
+		r.pop()
+		r.push(ir.SpanElement, "", EventMeta{})
+		_ = r.Bytes(1, 3, &azB)
+		r.pop()
+		r.pop()
+	},
+		ir.PushSpanEvent(ir.SpanCollection, ""),
+		ir.PushSpanEvent(ir.SpanElement, ""), ir.BytesEvent([]byte("aaa")), ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanElement, ""), ir.BytesEvent([]byte("a")), ir.PopSpanEvent(),
+		ir.PopSpanEvent(),
+	)
+	if res := checkedShrink(t, depBytesTargetInit, Config{Budget: 20}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		r.push(ir.SpanCollection, "", EventMeta{})
+		r.push(ir.SpanElement, "", EventMeta{})
+		_ = r.Bytes(3, 3, &azB)
+		r.pop()
+		r.push(ir.SpanElement, "", EventMeta{})
+		_ = r.Bytes(1, 3, &azB)
+		r.pop()
+		r.pop()
+		return EvalResult{Accepted: true, Recorded: r.out}
+	}); res.Trials != 0 {
+		t.Fatalf("already-minimal DepSlice Bytes [\"aaa\", \"a\"] consumed %d trials, want 0", res.Trials)
+	}
+
+	depRunesTargetInit := recordTape(func(r *recReplay) {
+		r.push(ir.SpanCollection, "", EventMeta{})
+		r.push(ir.SpanElement, "", EventMeta{})
+		_ = r.Runes(3, 3, &azR)
+		r.pop()
+		r.push(ir.SpanElement, "", EventMeta{})
+		_ = r.Runes(1, 3, &azR)
+		r.pop()
+		r.pop()
+	},
+		ir.PushSpanEvent(ir.SpanCollection, ""),
+		ir.PushSpanEvent(ir.SpanElement, ""), ir.RunesEvent("aaa"), ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanElement, ""), ir.RunesEvent("a"), ir.PopSpanEvent(),
+		ir.PopSpanEvent(),
+	)
+	if res := checkedShrink(t, depRunesTargetInit, Config{Budget: 20}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		r.push(ir.SpanCollection, "", EventMeta{})
+		r.push(ir.SpanElement, "", EventMeta{})
+		_ = r.Runes(3, 3, &azR)
+		r.pop()
+		r.push(ir.SpanElement, "", EventMeta{})
+		_ = r.Runes(1, 3, &azR)
+		r.pop()
+		r.pop()
+		return EvalResult{Accepted: true, Recorded: r.out}
+	}); res.Trials != 0 {
+		t.Fatalf("already-minimal DepSlice Runes [\"aaa\", \"a\"] consumed %d trials, want 0", res.Trials)
+	}
+
+	zyxB := ir.CustomByteAlphabet([]byte{'z', 'y', 'x'})
+	depBytesOOBInit := recordTape(func(r *recReplay) {
+		r.push(ir.SpanCollection, "", EventMeta{})
+		r.push(ir.SpanElement, "", EventMeta{})
+		_ = r.Bytes(1, 1, &zyxB)
+		r.pop()
+		r.push(ir.SpanElement, "", EventMeta{})
+		_ = r.Bytes(1, 1, nil)
+		r.pop()
+		r.pop()
+	},
+		ir.PushSpanEvent(ir.SpanCollection, ""),
+		ir.PushSpanEvent(ir.SpanElement, ""), ir.BytesEvent([]byte("z")), ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanElement, ""), ir.BytesEvent([]byte{0}), ir.PopSpanEvent(),
+		ir.PopSpanEvent(),
+	)
+	if res := checkedShrink(t, depBytesOOBInit, Config{Budget: 20}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		r.push(ir.SpanCollection, "", EventMeta{})
+		r.push(ir.SpanElement, "", EventMeta{})
+		_ = r.Bytes(1, 1, &zyxB)
+		r.pop()
+		r.push(ir.SpanElement, "", EventMeta{})
+		_ = r.Bytes(1, 1, nil)
+		r.pop()
+		r.pop()
+		return EvalResult{Accepted: true, Recorded: r.out}
+	}); res.Trials != 0 {
+		t.Fatalf("already-minimal DepSlice Bytes [\"z\", \"\\x00\"] consumed %d trials, want 0", res.Trials)
+	}
+
+	zyxR := ir.CustomRuneAlphabet("zyx")
+	nulToZR := ir.FromRuneTables(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 0, Hi: 'Z', Stride: 1}}})
+	depRunesOOBInit := recordTape(func(r *recReplay) {
+		r.push(ir.SpanCollection, "", EventMeta{})
+		r.push(ir.SpanElement, "", EventMeta{})
+		_ = r.Runes(1, 1, &zyxR)
+		r.pop()
+		r.push(ir.SpanElement, "", EventMeta{})
+		_ = r.Runes(1, 1, &nulToZR)
+		r.pop()
+		r.pop()
+	},
+		ir.PushSpanEvent(ir.SpanCollection, ""),
+		ir.PushSpanEvent(ir.SpanElement, ""), ir.RunesEvent("z"), ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanElement, ""), ir.RunesEvent("\x00"), ir.PopSpanEvent(),
+		ir.PopSpanEvent(),
+	)
+	if res := checkedShrink(t, depRunesOOBInit, Config{Budget: 20}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		r.push(ir.SpanCollection, "", EventMeta{})
+		r.push(ir.SpanElement, "", EventMeta{})
+		_ = r.Runes(1, 1, &zyxR)
+		r.pop()
+		r.push(ir.SpanElement, "", EventMeta{})
+		_ = r.Runes(1, 1, &nulToZR)
+		r.pop()
+		r.pop()
+		return EvalResult{Accepted: true, Recorded: r.out}
+	}); res.Trials != 0 {
+		t.Fatalf("already-minimal DepSlice Runes [\"z\", \"\\x00\"] consumed %d trials, want 0", res.Trials)
+	}
+
+	subElemEvs, subElemMeta := EncodeSubsliceSpan("", SubsliceMeta(4, 1, 1), []int{0}, true)
+	colSubSwapInit := Tape{
+		Events: slices.Concat(
+			[]ir.Event{ir.PushSpanEvent(ir.SpanCollection, ""), ir.PushSpanEvent(ir.SpanElement, "")},
+			subElemEvs,
+			[]ir.Event{
+				ir.IntEvent(0), ir.PopSpanEvent(),
+				ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(99), ir.PopSpanEvent(),
+				ir.PopSpanEvent(),
+			},
+		),
+		Meta: slices.Concat(
+			[]EventMeta{{}, {}},
+			subElemMeta,
+			[]EventMeta{
+				IntMeta(0, 10, 0), {},
+				{}, IntMeta(0, 100, 0), {},
+				{},
+			},
+		),
+	}
+	resColSubSwap := checkedShrink(t, colSubSwapInit, Config{Budget: 100}, func(cand Tape) EvalResult {
+		nodes, bal := ir.BuildSpanTree(cand.Events)
+		if !bal || len(nodes) < 2 || nodes[1].Kind != ir.SpanCollection || len(nodes[1].Children) != 2 {
+			return EvalResult{}
+		}
+		var has99, hasSub bool
+		for _, chIdx := range nodes[1].Children {
+			el := nodes[chIdx]
+			if el.End-el.Start == 3 && cand.Events[el.Start+1].Kind == ir.EvInt && cand.Events[el.Start+1].IntVal == 99 {
+				has99 = true
+			}
+			if el.End-el.Start > 3 && cand.Events[el.Start+1].Kind == ir.EvPushSpan && cand.Events[el.Start+1].SpanKind == ir.SpanSubslice {
+				hasSub = true
+			}
+		}
+		if has99 && hasSub {
+			return EvalResult{Accepted: true, Recorded: cand}
+		}
+		return EvalResult{}
+	})
+	if resColSubSwap.Best.Events[2].Kind != ir.EvInt || resColSubSwap.Best.Events[2].IntVal != 99 {
+		t.Fatalf("2-element SpanCollection failed to swap simpler Int(99) element ahead of OwnedSubslice+Int(0) element: %+v",
+			resColSubSwap.Best.Events)
 	}
 
 	// Heterogeneous Choice zero-weight mask (both with Meta and wire-decoded Meta==nil).
@@ -1377,7 +1412,7 @@ func TestShrinkSpanCollectionHeterogeneousAndOpenPrefixes(t *testing.T) {
 		if c0 == 2 && (c1 == 0 || c1 == 2) {
 			rec := r.out
 			if stripMeta {
-				rec.Meta = nil
+				rec.Meta = make([]EventMeta, len(rec.Events))
 			}
 			return EvalResult{Accepted: true, Recorded: rec}
 		}
@@ -1392,7 +1427,7 @@ func TestShrinkSpanCollectionHeterogeneousAndOpenPrefixes(t *testing.T) {
 				ir.PopSpanEvent(),
 			},
 		}, strip).Recorded
-		resC := Shrink(initC, Config{Budget: 100}, func(cand Tape) EvalResult {
+		resC := checkedShrink(t, initC, Config{Budget: 100}, func(cand Tape) EvalResult {
 			return evalChoiceMask(cand, strip)
 		})
 		if resC.Best.Events[2].UintVal != 2 || resC.Best.Events[5].UintVal != 0 {
@@ -1429,7 +1464,7 @@ func TestShrinkSpanCollectionHeterogeneousAndOpenPrefixes(t *testing.T) {
 			ir.PopSpanEvent(),
 		},
 	}).Recorded
-	resUneq := Shrink(uneqInit, Config{Budget: 100}, evalUnequal)
+	resUneq := checkedShrink(t, uneqInit, Config{Budget: 100}, evalUnequal)
 	if resUneq.Best.Events[2].IntVal != 0 || resUneq.Best.Events[3].IntVal != 0 || resUneq.Best.Events[6].IntVal != 50 {
 		t.Fatalf("unequal-draw DepSlice regressed to [(%d,%d), (%d)], want [(0,0), (50)]",
 			resUneq.Best.Events[2].IntVal, resUneq.Best.Events[3].IntVal, resUneq.Best.Events[6].IntVal)
@@ -1448,7 +1483,7 @@ func TestShrinkSpanCollectionHeterogeneousAndOpenPrefixes(t *testing.T) {
 		r.pop()
 		if x0 >= 10 {
 			rec := r.out
-			rec.Meta = nil
+			rec.Meta = make([]EventMeta, len(rec.Events))
 			return EvalResult{Accepted: true, Recorded: rec}
 		}
 		return EvalResult{}
@@ -1461,49 +1496,46 @@ func TestShrinkSpanCollectionHeterogeneousAndOpenPrefixes(t *testing.T) {
 			ir.PopSpanEvent(),
 		},
 	}).Recorded
-	resWireClamp := Shrink(wireInit, Config{Budget: 100}, evalWireClamp)
+	resWireClamp := checkedShrink(t, wireInit, Config{Budget: 100}, evalWireClamp)
 	if resWireClamp.Best.Events[2].IntVal != 10 || resWireClamp.Best.Events[5].IntVal != 0 {
 		t.Fatalf("wire-decoded Meta==nil clamp regressed to [%d, %d], want [10, 0]",
 			resWireClamp.Best.Events[2].IntVal, resWireClamp.Best.Events[5].IntVal)
 	}
 
-	// acceptCollectionOrder edge branches (distinct 2-draw elements so Pass 3 & Pass 4 cannot move both draws):
+	// Post-replay compareShrinkTapes collection-order edge branches (distinct 2-draw elements so Pass 3 & Pass 4 cannot move both draws):
 	// Recorded dropping collection ord (shorter accepted) and changing element count (longer rejected).
-	resDropCol := Shrink(make2ElemCol(5, 6, 2, 3, 0, 0), Config{Budget: 80}, func(cand Tape) EvalResult {
+	resDropCol := checkedShrinkOpts(t, make2ElemCol(5, 6, 2, 3, 0, 0), Config{Budget: 80}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
 		if len(cand.Events) == 10 && cand.Events[2].IntVal == 2 && cand.Events[3].IntVal == 3 && cand.Events[6].IntVal == 2 && cand.Events[7].IntVal == 3 {
-			return EvalResult{Accepted: true, Recorded: Tape{Events: []ir.Event{ir.IntEvent(1)}}}
+			return EvalResult{Accepted: true, Recorded: bareAlignedTape(ir.IntEvent(1))}
 		}
 		return EvalResult{}
 	})
 	if len(resDropCol.Best.Events) != 1 || resDropCol.Best.Events[0].IntVal != 1 {
-		t.Fatalf("acceptCollectionOrder collection-vanished shorter tape failed: %+v", resDropCol.Best.Events)
+		t.Fatalf("post-replay collection-vanished shorter tape failed: %+v", resDropCol.Best.Events)
 	}
-	resGrowElems := Shrink(make2ElemCol(5, 6, 2, 3, 0, 0), Config{Budget: 80}, func(cand Tape) EvalResult {
+	resGrowElems := checkedShrinkOpts(t, make2ElemCol(5, 6, 2, 3, 0, 0), Config{Budget: 80}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
 		if len(cand.Events) == 10 && cand.Events[2].IntVal == 2 && cand.Events[3].IntVal == 3 && cand.Events[6].IntVal == 2 && cand.Events[7].IntVal == 3 {
-			return EvalResult{Accepted: true, Recorded: Tape{Events: []ir.Event{
+			return EvalResult{Accepted: true, Recorded: bareAlignedTape(
 				ir.PushSpanEvent(ir.SpanCollection, ""),
 				ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(2), ir.IntEvent(3), ir.PopSpanEvent(),
 				ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(2), ir.IntEvent(3), ir.PopSpanEvent(),
 				ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(2), ir.IntEvent(3), ir.PopSpanEvent(),
 				ir.PopSpanEvent(),
-			}}}
+			)}
 		}
 		return EvalResult{}
 	})
 	if len(resGrowElems.Best.Events) != 10 || resGrowElems.Best.Events[2].IntVal != 5 {
-		t.Fatalf("acceptCollectionOrder failed to reject expanded collection: %+v", resGrowElems.Best.Events)
+		t.Fatalf("compareShrinkTapes failed to reject expanded collection: %+v", resGrowElems.Best.Events)
 	}
 
-	// Open recElems[k] balancing in acceptCollectionOrder:
-	// (1) Both prev and rec Open with Meta==nil: replay pads "z" -> Open "zaa" must NOT regress "aaa".
-	resOpenRecReg1 := Shrink(Tape{
-		Events: []ir.Event{
-			ir.PushSpanEvent(ir.SpanCollection, ""),
-			ir.PushSpanEvent(ir.SpanElement, ""), ir.BytesEvent([]byte("z")), ir.PopSpanEvent(),
-			ir.PushSpanEvent(ir.SpanElement, ""), ir.BytesEvent([]byte("aaa")),
-		},
-	}, Config{Budget: 80}, func(cand Tape) EvalResult {
-		// Only accept initial ("z", "aaa") or padded Open ("z", "zaa") when Pass 5A tries ("z", "z").
+	// Open recElems[k] post-replay comparison:
+	// (1) Both prev and rec Open with zero Meta: replay pads "z" -> Open "zaa" must NOT regress "aaa".
+	resOpenRecReg1 := checkedShrinkOpts(t, bareAlignedTape(
+		ir.PushSpanEvent(ir.SpanCollection, ""),
+		ir.PushSpanEvent(ir.SpanElement, ""), ir.BytesEvent([]byte("z")), ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanElement, ""), ir.BytesEvent([]byte("aaa")),
+	), Config{Budget: 80}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
 		nodes, bal := ir.BuildSpanTree(cand.Events)
 		if !bal || len(nodes) < 2 || len(nodes[1].Children) != 2 {
 			return EvalResult{}
@@ -1518,65 +1550,61 @@ func TestShrinkSpanCollectionHeterogeneousAndOpenPrefixes(t *testing.T) {
 		if string(b0) == "z" && string(b1) == "z" {
 			return EvalResult{
 				Accepted: true,
-				Recorded: Tape{Events: []ir.Event{
+				Recorded: bareAlignedTape(
 					ir.PushSpanEvent(ir.SpanCollection, ""),
 					ir.PushSpanEvent(ir.SpanElement, ""), ir.BytesEvent([]byte("z")), ir.PopSpanEvent(),
 					ir.PushSpanEvent(ir.SpanElement, ""), ir.BytesEvent([]byte("zaa")),
-				}},
+				),
 			}
 		}
 		return EvalResult{}
 	})
 	if len(resOpenRecReg1.Best.Events) != 6 || string(resOpenRecReg1.Best.Events[5].BytesVal) != "aaa" {
-		t.Fatalf("acceptCollectionOrder Open recElems regressed \"aaa\" to %q", resOpenRecReg1.Best.Events[5].BytesVal)
+		t.Fatalf("post-replay Open recElems regressed \"aaa\" to %q", resOpenRecReg1.Best.Events[5].BytesVal)
 	}
 
 	// (2) prev Closed [Int(1), Int(5)] -> Pass 5A i->j -> replay clamps to Open Int(99) (REJECTED) vs Open Int(1) (ACCEPTED).
-	resOpenRecReg2 := Shrink(Tape{
-		Events: []ir.Event{
-			ir.PushSpanEvent(ir.SpanCollection, ""),
-			ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(1), ir.PopSpanEvent(),
-			ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(5), ir.PopSpanEvent(),
-			ir.PopSpanEvent(),
-		},
-	}, Config{Budget: 60}, func(cand Tape) EvalResult {
+	resOpenRecReg2 := checkedShrinkOpts(t, bareAlignedTape(
+		ir.PushSpanEvent(ir.SpanCollection, ""),
+		ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(1), ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(5), ir.PopSpanEvent(),
+		ir.PopSpanEvent(),
+	), Config{Budget: 60}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
 		if len(cand.Events) == 8 && cand.Events[2].IntVal == 1 && cand.Events[5].IntVal == 1 {
 			return EvalResult{
 				Accepted: true,
-				Recorded: Tape{Events: []ir.Event{
+				Recorded: bareAlignedTape(
 					ir.PushSpanEvent(ir.SpanCollection, ""),
 					ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(1), ir.PopSpanEvent(),
 					ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(99),
-				}},
+				),
 			}
 		}
 		return EvalResult{}
 	})
 	if resOpenRecReg2.Best.Events[5].IntVal != 5 {
-		t.Fatalf("acceptCollectionOrder Closed->Open clamp regressed 5 to %d", resOpenRecReg2.Best.Events[5].IntVal)
+		t.Fatalf("post-replay Closed->Open clamp regressed 5 to %d", resOpenRecReg2.Best.Events[5].IntVal)
 	}
-	resOpenRecAcc := Shrink(Tape{
-		Events: []ir.Event{
-			ir.PushSpanEvent(ir.SpanCollection, ""),
-			ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(1), ir.PopSpanEvent(),
-			ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(5), ir.PopSpanEvent(),
-			ir.PopSpanEvent(),
-		},
-	}, Config{Budget: 60}, func(cand Tape) EvalResult {
+	resOpenRecAcc := checkedShrinkOpts(t, bareAlignedTape(
+		ir.PushSpanEvent(ir.SpanCollection, ""),
+		ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(1), ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(5), ir.PopSpanEvent(),
+		ir.PopSpanEvent(),
+	), Config{Budget: 60}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
 		if len(cand.Events) == 8 && cand.Events[2].IntVal == 1 && cand.Events[5].IntVal == 1 {
 			return EvalResult{
 				Accepted: true,
-				Recorded: Tape{Events: []ir.Event{
+				Recorded: bareAlignedTape(
 					ir.PushSpanEvent(ir.SpanCollection, ""),
 					ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(1), ir.PopSpanEvent(),
 					ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(1),
-				}},
+				),
 			}
 		}
 		return EvalResult{}
 	})
 	if len(resOpenRecAcc.Best.Events) != 6 || resOpenRecAcc.Best.Events[5].IntVal != 1 {
-		t.Fatalf("acceptCollectionOrder rejected genuine Closed->Open improvement: %+v", resOpenRecAcc.Best.Events)
+		t.Fatalf("compareShrinkTapes rejected genuine Closed->Open improvement: %+v", resOpenRecAcc.Best.Events)
 	}
 
 	// (3) Genuine diverged DepSlice swap clamping: Slot 0 [10,100] = 15, Slot 1 [0,100] = 8.
@@ -1605,7 +1633,7 @@ func TestShrinkSpanCollectionHeterogeneousAndOpenPrefixes(t *testing.T) {
 			ir.PopSpanEvent(),
 		},
 	}).Recorded
-	resDepSwap := Shrink(depSwapInit, Config{Budget: 100}, evalDepSwapClamp)
+	resDepSwap := checkedShrink(t, depSwapInit, Config{Budget: 100}, evalDepSwapClamp)
 	if resDepSwap.Best.Events[2].IntVal != 10 || resDepSwap.Best.Events[5].IntVal != 13 {
 		t.Fatalf("diverged DepSlice swap clamp got [%d, %d], want [10, 13]",
 			resDepSwap.Best.Events[2].IntVal, resDepSwap.Best.Events[5].IntVal)
@@ -1615,7 +1643,7 @@ func TestShrinkSpanCollectionHeterogeneousAndOpenPrefixes(t *testing.T) {
 func TestShrinkSpanSubslicePasses(t *testing.T) {
 	meta := SubsliceMeta(20, 2, 15)
 	evs, metas := EncodeSubsliceSpan("", meta, []int{3, 5, 7, 9, 11, 13, 15, 17, 18, 19}, true)
-	res := Shrink(Tape{Events: evs, Meta: metas}, Config{Budget: 500}, func(cand Tape) EvalResult {
+	res := checkedShrink(t, Tape{Events: evs, Meta: metas}, Config{Budget: 500}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		idxs := r.Subslice(20, 2, 15)
 		if len(idxs) >= 2 && idxs[len(idxs)-1] >= 6 {
@@ -1629,7 +1657,7 @@ func TestShrinkSpanSubslicePasses(t *testing.T) {
 
 	metaFix := SubsliceMeta(10, 3, 3)
 	evsFix, metasFix := EncodeSubsliceSpan("", metaFix, []int{4, 7, 9}, true)
-	resFix := Shrink(Tape{Events: evsFix, Meta: metasFix}, Config{Budget: 200}, func(cand Tape) EvalResult {
+	resFix := checkedShrink(t, Tape{Events: evsFix, Meta: metasFix}, Config{Budget: 200}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		idxs := r.Subslice(10, 3, 3)
 		if len(idxs) == 3 && idxs[2] >= 5 {
@@ -1645,7 +1673,7 @@ func TestShrinkSpanSubslicePasses(t *testing.T) {
 	// single-element move in Step 2A/2B, non-vacuously requiring the Step 2 canon 0..k-1 probe.
 	metaConsec := SubsliceMeta(15, 3, 3)
 	evsConsec, metasConsec := EncodeSubsliceSpan("", metaConsec, []int{10, 11, 12}, true)
-	resCanon := Shrink(Tape{Events: evsConsec, Meta: metasConsec}, Config{Budget: 20}, func(cand Tape) EvalResult {
+	resCanon := checkedShrink(t, Tape{Events: evsConsec, Meta: metasConsec}, Config{Budget: 20}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		idxs := r.Subslice(15, 3, 3)
 		if len(idxs) == 3 && idxs[2]-idxs[0] == 2 {
@@ -1660,7 +1688,7 @@ func TestShrinkSpanSubslicePasses(t *testing.T) {
 	// Tight-budget leftward binary search on Subslice(200, 1, 1): [199] -> [50] in Budget=25.
 	metaBig := SubsliceMeta(200, 1, 1)
 	evsBig, metasBig := EncodeSubsliceSpan("", metaBig, []int{199}, true)
-	resBig := Shrink(Tape{Events: evsBig, Meta: metasBig}, Config{Budget: 25}, func(cand Tape) EvalResult {
+	resBig := checkedShrink(t, Tape{Events: evsBig, Meta: metasBig}, Config{Budget: 25}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		idxs := r.Subslice(200, 1, 1)
 		if len(idxs) == 1 && idxs[0] >= 50 {
@@ -1675,7 +1703,7 @@ func TestShrinkSpanSubslicePasses(t *testing.T) {
 	// Variable SpanSubslice with minLen=0 collapses cleanly to empty [].
 	metaMin0 := SubsliceMeta(6, 0, 4)
 	eMin0, mMin0 := EncodeSubsliceSpan("", metaMin0, []int{2, 5}, true)
-	resMin0 := Shrink(Tape{Events: eMin0, Meta: mMin0}, Config{Budget: 30}, func(cand Tape) EvalResult {
+	resMin0 := checkedShrink(t, Tape{Events: eMin0, Meta: mMin0}, Config{Budget: 30}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		_ = r.Subslice(6, 0, 4)
 		return EvalResult{Accepted: true, Recorded: r.out}
@@ -1691,7 +1719,7 @@ func TestShrinkSpanSubslicePasses(t *testing.T) {
 	// 3) [3, 4, 5] on Subslice(6, 3, 3) with index 3 required and idxs[0] >= 1 -> [1, 2, 3].
 	metaTrap2 := SubsliceMeta(5, 2, 4)
 	eTrap2, mTrap2 := EncodeSubsliceSpan("", metaTrap2, []int{3, 4}, true)
-	resTrap2 := Shrink(Tape{Events: eTrap2, Meta: mTrap2}, Config{Budget: 50}, func(cand Tape) EvalResult {
+	resTrap2 := checkedShrink(t, Tape{Events: eTrap2, Meta: mTrap2}, Config{Budget: 50}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		idxs := r.Subslice(5, 2, 4)
 		if slices.Contains(idxs, 3) {
@@ -1705,7 +1733,7 @@ func TestShrinkSpanSubslicePasses(t *testing.T) {
 
 	metaTrapBS := SubsliceMeta(6, 2, 2)
 	eTrapBS, mTrapBS := EncodeSubsliceSpan("", metaTrapBS, []int{4, 5}, true)
-	resTrapBS := Shrink(Tape{Events: eTrapBS, Meta: mTrapBS}, Config{Budget: 50}, func(cand Tape) EvalResult {
+	resTrapBS := checkedShrink(t, Tape{Events: eTrapBS, Meta: mTrapBS}, Config{Budget: 50}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		idxs := r.Subslice(6, 2, 2)
 		if len(idxs) == 2 && idxs[0] >= 2 && slices.Contains(idxs, 4) {
@@ -1719,7 +1747,7 @@ func TestShrinkSpanSubslicePasses(t *testing.T) {
 
 	metaTrap3 := SubsliceMeta(6, 3, 3)
 	eTrap3, mTrap3 := EncodeSubsliceSpan("", metaTrap3, []int{3, 4, 5}, true)
-	resTrap3 := Shrink(Tape{Events: eTrap3, Meta: mTrap3}, Config{Budget: 80}, func(cand Tape) EvalResult {
+	resTrap3 := checkedShrink(t, Tape{Events: eTrap3, Meta: mTrap3}, Config{Budget: 80}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		idxs := r.Subslice(6, 3, 3)
 		if len(idxs) == 3 && idxs[0] >= 1 && slices.Contains(idxs, 3) {
@@ -1735,7 +1763,7 @@ func TestShrinkSpanSubslicePasses(t *testing.T) {
 	// must jump 2 -> 0 across required 1 to reach [0, 1, 4] (where canon [0,1,2] is rejected and early == 1).
 	metaMidTrap := SubsliceMeta(5, 3, 3)
 	eMidTrap, mMidTrap := EncodeSubsliceSpan("", metaMidTrap, []int{1, 2, 4}, true)
-	resMidTrap := Shrink(Tape{Events: eMidTrap, Meta: mMidTrap}, Config{Budget: 50}, func(cand Tape) EvalResult {
+	resMidTrap := checkedShrink(t, Tape{Events: eMidTrap, Meta: mMidTrap}, Config{Budget: 50}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		idxs := r.Subslice(5, 3, 3)
 		if slices.Contains(idxs, 1) && slices.Contains(idxs, 4) {
@@ -1752,7 +1780,7 @@ func TestShrinkSpanSubslicePasses(t *testing.T) {
 	// - excluding {0, 2} shrinks to [1, 3, 4] (strict upper-half unselected rank > early/2, exercising loE = midE).
 	metaMultiGap := SubsliceMeta(6, 3, 3)
 	eMG, mMG := EncodeSubsliceSpan("", metaMultiGap, []int{1, 4, 5}, true)
-	resMG := Shrink(Tape{Events: eMG, Meta: mMG}, Config{Budget: 50}, func(cand Tape) EvalResult {
+	resMG := checkedShrink(t, Tape{Events: eMG, Meta: mMG}, Config{Budget: 50}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		idxs := r.Subslice(6, 3, 3)
 		if slices.Contains(idxs, 1) && slices.Contains(idxs, 4) && !slices.Contains(idxs, 0) {
@@ -1763,7 +1791,7 @@ func TestShrinkSpanSubslicePasses(t *testing.T) {
 	if got := newRecReplay(resMG.Best).Subslice(6, 3, 3); !slices.Equal(got, []int{1, 2, 4}) {
 		t.Fatalf("multi-gap SpanSubslice [1,4,5] shrunk to %v, want [1 2 4]", got)
 	}
-	resMGUpper := Shrink(Tape{Events: eMG, Meta: mMG}, Config{Budget: 50}, func(cand Tape) EvalResult {
+	resMGUpper := checkedShrink(t, Tape{Events: eMG, Meta: mMG}, Config{Budget: 50}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		idxs := r.Subslice(6, 3, 3)
 		if slices.Contains(idxs, 1) && slices.Contains(idxs, 4) && !slices.Contains(idxs, 0) && !slices.Contains(idxs, 2) {
@@ -1780,7 +1808,7 @@ func TestShrinkSpanSubslicePasses(t *testing.T) {
 	// and single-pass multi-spectator leftward jump (exercising continue across j=1..k-1).
 	metaTightBS := SubsliceMeta(200, 3, 3)
 	eTBS, mTBS := EncodeSubsliceSpan("", metaTightBS, []int{50, 198, 199}, true)
-	resTBS := Shrink(Tape{Events: eTBS, Meta: mTBS}, Config{Budget: 34}, func(cand Tape) EvalResult {
+	resTBS := checkedShrink(t, Tape{Events: eTBS, Meta: mTBS}, Config{Budget: 34}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		idxs := r.Subslice(200, 3, 3)
 		if len(idxs) == 3 && idxs[0] >= 10 && slices.Contains(idxs, 50) && slices.Contains(idxs, 198) {
@@ -1795,7 +1823,7 @@ func TestShrinkSpanSubslicePasses(t *testing.T) {
 
 	metaMultiSpec := SubsliceMeta(100, 3, 3)
 	eMS, mMS := EncodeSubsliceSpan("", metaMultiSpec, []int{50, 51, 52}, true)
-	resMS := Shrink(Tape{Events: eMS, Meta: mMS}, Config{Budget: 12}, func(cand Tape) EvalResult {
+	resMS := checkedShrink(t, Tape{Events: eMS, Meta: mMS}, Config{Budget: 12}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		idxs := r.Subslice(100, 3, 3)
 		if len(idxs) == 3 && slices.Contains(idxs, 50) {
@@ -1813,7 +1841,7 @@ func TestShrinkSpanSubslicePasses(t *testing.T) {
 	// SpanSubslice itself matches candSub) must continue O(log N) binary search in one pass.
 	depTailEv := append(slices.Clone(eTBS), ir.IntEvent(152))
 	depTailMe := append(slices.Clone(mTBS), IntMeta(152, 500, 152))
-	resDepTail := Shrink(Tape{Events: depTailEv, Meta: depTailMe}, Config{Budget: 36}, func(cand Tape) EvalResult {
+	resDepTail := checkedShrink(t, Tape{Events: depTailEv, Meta: depTailMe}, Config{Budget: 36}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		idxs := r.Subslice(200, 3, 3)
 		loTail := int64(400 - idxs[0] - idxs[1])
@@ -1835,7 +1863,7 @@ func TestShrinkSpanSubslicePasses(t *testing.T) {
 	// j=2 has early == 0 (idxs[:2] == [0, 1]) and MUST skip cleanly so trial #7 reaches j=3 -> [0, 1, 2, 5].
 	metaEarlyZero := SubsliceMeta(10, 4, 4)
 	eEZ, mEZ := EncodeSubsliceSpan("", metaEarlyZero, []int{1, 2, 5, 7}, true)
-	resEZ := Shrink(Tape{Events: eEZ, Meta: mEZ}, Config{Budget: 7}, func(cand Tape) EvalResult {
+	resEZ := checkedShrink(t, Tape{Events: eEZ, Meta: mEZ}, Config{Budget: 7}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		idxs := r.Subslice(10, 4, 4)
 		if slices.Equal(idxs, []int{1, 2, 5, 7}) || (len(idxs) == 4 && idxs[0] == 0 && idxs[1] == 1 && slices.Contains(idxs, 5)) {
@@ -1915,7 +1943,7 @@ func buildExprTape(depth int, leafVal int64, genID uintptr, tag string) Tape {
 func TestShrinkSpanRecursiveTwoTierLifting(t *testing.T) {
 	// Tier 1: matching in-memory GenID lifts deep leaf directly to size=1, leaf=10.
 	t1 := buildExprTape(4, 42, 0x1234, "pkg.Expr")
-	res1 := Shrink(t1, Config{Budget: 200}, func(cand Tape) EvalResult {
+	res1 := checkedShrink(t, t1, Config{Budget: 200}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		e := replayExpr(r, 0x1234, "pkg.Expr")
 		if e.maxLeaf() >= 10 {
@@ -1929,7 +1957,7 @@ func TestShrinkSpanRecursiveTwoTierLifting(t *testing.T) {
 
 	// Tier 2: GenID == 0 lifts via matching process-stable Tag.
 	t2 := buildExprTape(4, 42, 0, "pkg.Expr")
-	res2 := Shrink(t2, Config{Budget: 200}, func(cand Tape) EvalResult {
+	res2 := checkedShrink(t, t2, Config{Budget: 200}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		e := replayExpr(r, 0, "pkg.Expr")
 		if e.maxLeaf() >= 10 {
@@ -1951,7 +1979,7 @@ func TestShrinkSpanRecursiveTwoTierLifting(t *testing.T) {
 		}
 	}
 	var firstLiftedSize int
-	Shrink(tPrio, Config{Budget: 1}, func(cand Tape) EvalResult {
+	checkedShrinkOpts(t, tPrio, Config{Budget: 1}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
 		e := replayExpr(newRecReplay(cand), 0xA, "pkg.Expr")
 		firstLiftedSize = e.size()
 		return EvalResult{}
@@ -1971,15 +1999,200 @@ func TestShrinkSpanRecursiveTwoTierLifting(t *testing.T) {
 		},
 		Meta: []EventMeta{RecursiveMeta(0), RecursiveMeta(0x9), IntMeta(0, 10, 0), {}, {}},
 	}
-	resUnm := Shrink(unmatched, Config{Budget: 20}, func(cand Tape) EvalResult { return EvalResult{} })
+	resUnm := checkedShrink(t, unmatched, Config{Budget: 20}, func(cand Tape) EvalResult { return EvalResult{} })
 	if len(resUnm.Best.Events) != len(unmatched.Events) {
 		t.Fatalf("unmatched recursive spans unexpectedly mutated")
+	}
+
+	// Exact logicalComp == prevMetrics.logicalComp boundary on diverged recursive lifting:
+	// recCount drops 2 -> 1 while post-replay logicalComp stays equal (4 -> 4) -> MUST be accepted!
+	eqCompInit := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanRecursive, "eq"),
+			ir.IntEvent(1),
+			ir.PushSpanEvent(ir.SpanRecursive, "eq"),
+			ir.IntEvent(5),
+			ir.PopSpanEvent(),
+			ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{
+			RecursiveMeta(0x7),
+			IntMeta(0, 10, 0),
+			RecursiveMeta(0x7),
+			IntMeta(0, 10, 0),
+			{},
+			{},
+		},
+	}
+	resEqComp := checkedShrinkOpts(t, eqCompInit, Config{Budget: 20}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+		if len(cand.Events) == 3 && cand.Events[0].Kind == ir.EvPushSpan && cand.Events[1].IntVal == 5 {
+			return EvalResult{
+				Accepted: true,
+				Recorded: Tape{
+					Events: []ir.Event{
+						ir.PushSpanEvent(ir.SpanRecursive, "eq"),
+						ir.IntEvent(5),
+						ir.IntEvent(0),
+						ir.IntEvent(0),
+						ir.PopSpanEvent(),
+					},
+					Meta: []EventMeta{
+						RecursiveMeta(0x7),
+						IntMeta(0, 10, 0),
+						IntMeta(0, 10, 0),
+						IntMeta(0, 10, 0),
+						{},
+					},
+				},
+			}
+		}
+		return EvalResult{}
+	})
+	if len(resEqComp.Best.Events) != 5 || resEqComp.Best.Events[1].IntVal != 5 {
+		t.Fatalf("recursive lifting rejected equal post-replay logicalComp: best=%+v", resEqComp.Best.Events)
+	}
+
+	// Self-similar recursive collection grammar Val := Leaf(Int) | Arr(Slice(Val, 1, 5)):
+	// 1) Open outer Arr_2([Arr_1([Leaf(5)]), Leaf_abort(19)]) lifts closed child Arr_1([Leaf(5)])
+	//    to root (placing child's SpanCollection at Start=3 == pCol.Start with 1 < 2 children)
+	//    whose normal completion executes 6 singleton SpanDraws (equal raw length 28 == 28 while
+	//    recCount drops 4 -> 2 and logicalComp drops 17 -> 14 <= 17).
+	var replayRecArr func(r *recReplay) (hasTarget, isArr, aborted bool)
+	replayRecArr = func(r *recReplay) (bool, bool, bool) {
+		r.push(ir.SpanRecursive, "Val", RecursiveMeta(0x55))
+		arm := r.Choice([]uint32{1, 1})
+		if arm == 0 {
+			r.push(ir.SpanBranch, "0", EventMeta{})
+			v := r.Int(0, 20, 0)
+			if v == 19 {
+				return false, false, true
+			}
+			r.pop()
+			r.pop()
+			return v >= 5 && v <= 10, false, false
+		}
+		r.push(ir.SpanBranch, "1", EventMeta{})
+		r.push(ir.SpanCollection, "", EventMeta{})
+		n := int(r.Int(1, 5, 1))
+		hasT := false
+		for i := 0; i < n; i++ {
+			r.push(ir.SpanElement, "", EventMeta{})
+			ht, _, ab := replayRecArr(r)
+			hasT = hasT || ht
+			if ab {
+				return hasT, true, true
+			}
+			r.pop()
+		}
+		r.pop()
+		r.pop()
+		r.pop()
+		return hasT, true, false
+	}
+	recArrProg := func(r *recReplay) bool {
+		hasT, isArr, ab := replayRecArr(r)
+		if !ab {
+			for _, tag := range [6]string{"d0", "d1", "d2", "d3", "d4", "d5"} {
+				r.push(ir.SpanDraw, tag, EventMeta{})
+				r.pop()
+			}
+		}
+		return isArr && hasT
+	}
+	recArrInit := recordTape(func(r *recReplay) {
+		_ = recArrProg(r)
+	},
+		ir.PushSpanEvent(ir.SpanRecursive, "Val"), ir.ChoiceEvent(1), ir.PushSpanEvent(ir.SpanBranch, "1"),
+		ir.PushSpanEvent(ir.SpanCollection, ""), ir.IntEvent(2),
+		ir.PushSpanEvent(ir.SpanElement, ""),
+		ir.PushSpanEvent(ir.SpanRecursive, "Val"), ir.ChoiceEvent(1), ir.PushSpanEvent(ir.SpanBranch, "1"),
+		ir.PushSpanEvent(ir.SpanCollection, ""), ir.IntEvent(1),
+		ir.PushSpanEvent(ir.SpanElement, ""),
+		ir.PushSpanEvent(ir.SpanRecursive, "Val"), ir.ChoiceEvent(0), ir.PushSpanEvent(ir.SpanBranch, "0"), ir.IntEvent(5), ir.PopSpanEvent(), ir.PopSpanEvent(),
+		ir.PopSpanEvent(), ir.PopSpanEvent(), ir.PopSpanEvent(), ir.PopSpanEvent(),
+		ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanElement, ""),
+		ir.PushSpanEvent(ir.SpanRecursive, "Val"), ir.ChoiceEvent(0), ir.PushSpanEvent(ir.SpanBranch, "0"), ir.IntEvent(19),
+	)
+	resRecArr := checkedShrink(t, recArrInit, Config{Budget: 200}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		if recArrProg(r) {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if computeTapeMetrics(resRecArr.Best).recCount != 2 {
+		t.Fatalf("self-similar open recursive collection lifting got recCount=%d, want 2",
+			computeTapeMetrics(resRecArr.Best).recCount)
+	}
+
+	// 2) Self-similar Slice(Tree, 2, 2) where Pass 1A proposes [Leaf(5), Leaf(5)] (rejected by
+	//    propRecursiveLift because d0==0 adds 5 trailing Bools expanding logicalComp 11 -> 14,
+	//    memoized in visited[dig]) and Pass 5A collection deduplication re-proposes the identical
+	//    [Leaf(5), Leaf(5)] candidate under propDefault, promoting from cache via Tier-1 recCount (2 < 3)!
+	var replayUnaryTree func(r *recReplay) (depth, val int64)
+	replayUnaryTree = func(r *recReplay) (int64, int64) {
+		r.push(ir.SpanRecursive, "Tree", RecursiveMeta(0x66))
+		arm := r.Choice([]uint32{1, 1})
+		if arm == 0 {
+			r.push(ir.SpanBranch, "0", EventMeta{})
+			v := r.Int(0, 10, 0)
+			r.pop()
+			r.pop()
+			return 0, v
+		}
+		r.push(ir.SpanBranch, "1", EventMeta{})
+		d, v := replayUnaryTree(r)
+		r.pop()
+		r.pop()
+		return d + 1, v
+	}
+	dedupCacheLiftProg := func(r *recReplay) bool {
+		r.push(ir.SpanCollection, "", EventMeta{})
+		r.push(ir.SpanElement, "", EventMeta{})
+		d0, v0 := replayUnaryTree(r)
+		r.pop()
+		r.push(ir.SpanElement, "", EventMeta{})
+		d1, v1 := replayUnaryTree(r)
+		r.pop()
+		r.pop()
+		if d0 == 0 {
+			for range 5 {
+				_ = r.Bool()
+			}
+		}
+		return v0 >= 5 && v1 >= 5 && d1 == 0
+	}
+	dedupCacheLiftInit := recordTape(func(r *recReplay) {
+		_ = dedupCacheLiftProg(r)
+	},
+		ir.PushSpanEvent(ir.SpanCollection, ""),
+		ir.PushSpanEvent(ir.SpanElement, ""),
+		ir.PushSpanEvent(ir.SpanRecursive, "Tree"), ir.ChoiceEvent(1), ir.PushSpanEvent(ir.SpanBranch, "1"),
+		ir.PushSpanEvent(ir.SpanRecursive, "Tree"), ir.ChoiceEvent(0), ir.PushSpanEvent(ir.SpanBranch, "0"), ir.IntEvent(5), ir.PopSpanEvent(), ir.PopSpanEvent(),
+		ir.PopSpanEvent(), ir.PopSpanEvent(),
+		ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanElement, ""),
+		ir.PushSpanEvent(ir.SpanRecursive, "Tree"), ir.ChoiceEvent(0), ir.PushSpanEvent(ir.SpanBranch, "0"), ir.IntEvent(5), ir.PopSpanEvent(), ir.PopSpanEvent(),
+		ir.PopSpanEvent(),
+		ir.PopSpanEvent(),
+	)
+	resDedupLift := checkedShrink(t, dedupCacheLiftInit, Config{Budget: 200}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		if dedupCacheLiftProg(r) {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if computeTapeMetrics(resDedupLift.Best).recCount != 2 {
+		t.Fatalf("collection-dedup promotion of recursive-lift collision got recCount=%d, want 2",
+			computeTapeMetrics(resDedupLift.Best).recCount)
 	}
 }
 
 func TestShrinkPermLehmerPasses(t *testing.T) {
 	initTape := buildPermTape([]int{7, 6, 5, 4, 3, 2, 1, 0})
-	res := Shrink(initTape, Config{Budget: 500}, func(cand Tape) EvalResult {
+	res := checkedShrink(t, initTape, Config{Budget: 500}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		p := r.Perm(8)
 		if p[2] > p[3] {
@@ -1991,7 +2204,7 @@ func TestShrinkPermLehmerPasses(t *testing.T) {
 		t.Fatalf("Perm Lehmer shrink produced %v, want [0 1 3 2 4 5 6 7]", got)
 	}
 
-	resId := Shrink(initTape, Config{Budget: 50}, func(cand Tape) EvalResult {
+	resId := checkedShrink(t, initTape, Config{Budget: 50}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		_ = r.Perm(8)
 		return EvalResult{Accepted: true, Recorded: r.out}
@@ -2004,7 +2217,7 @@ func TestShrinkPermLehmerPasses(t *testing.T) {
 	// for [2,0,1,3] or [0,2,1,3] (d=[0,1,0], 1 inversion). Single-digit shrink and paired-delta
 	// cannot move d=[2,0,0] -> d=[0,1,0]; ONLY Lehmer adjacent inversion swap (2,0)->(0,2) solves it!
 	swapPerm := buildPermTape([]int{2, 0, 1, 3})
-	resSwapP := Shrink(swapPerm, Config{Budget: 100}, func(cand Tape) EvalResult {
+	resSwapP := checkedShrink(t, swapPerm, Config{Budget: 100}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		p := r.Perm(4)
 		if slices.Equal(p, []int{2, 0, 1, 3}) || slices.Equal(p, []int{0, 2, 1, 3}) {
@@ -2023,7 +2236,7 @@ func TestShrinkPermLehmerPasses(t *testing.T) {
 		rev16[i] = 15 - i
 	}
 	perm16Tape := buildPermTape(rev16)
-	resP16 := Shrink(perm16Tape, Config{Budget: 15}, func(cand Tape) EvalResult {
+	resP16 := checkedShrink(t, perm16Tape, Config{Budget: 15}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		p := r.Perm(16)
 		if p[0] == 15 {
@@ -2036,13 +2249,13 @@ func TestShrinkPermLehmerPasses(t *testing.T) {
 		t.Fatalf("tight-budget Perm(16) activeLen suffix zeroing produced %v (trials=%d), want %v", got, resP16.Trials, wantP16)
 	}
 
-	// shrinkPerms MUST NOT panic when an accepted Recorded tape drops Meta (Meta == nil).
+	// shrinkPerms MUST NOT panic when an accepted Recorded tape drops PermMeta (zero EventMeta).
 	permNilMeta := buildPermTape([]int{3, 2, 1, 0})
-	resNilMetaPerm := Shrink(permNilMeta, Config{Budget: 50}, func(cand Tape) EvalResult {
+	resNilMetaPerm := checkedShrinkOpts(t, permNilMeta, Config{Budget: 50}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
 		d := []int{int(cand.Events[0].IntVal), int(cand.Events[1].IntVal), int(cand.Events[2].IntVal)}
 		p := DecodeLehmer(d)
 		if p[0] > p[1] {
-			return EvalResult{Accepted: true, Recorded: Tape{Events: ir.CloneEvents(cand.Events)}} // Meta == nil!
+			return EvalResult{Accepted: true, Recorded: bareAlignedTape(cand.Events...)}
 		}
 		return EvalResult{}
 	})
@@ -2070,7 +2283,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 		ir.IntEvent(99),
 		ir.PopSpanEvent(),
 	)
-	resChoice := Shrink(choiceTape, Config{Budget: 100}, func(cand Tape) EvalResult {
+	resChoice := checkedShrink(t, choiceTape, Config{Budget: 100}, func(cand Tape) EvalResult {
 		if cand.Events[0].UintVal == 0 || cand.Events[0].UintVal == 2 {
 			t.Fatalf("Choice shrink tried zero-weight arm %d", cand.Events[0].UintVal)
 		}
@@ -2089,7 +2302,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 		return recordTape(func(r *recReplay) { _ = r.Float64(flagsAll, 0, max64) }, ir.Float64Event(v))
 	}
 	fMant := f64TapeOf(1.734567890123456)
-	resMant := Shrink(fMant, Config{Budget: 20}, func(cand Tape) EvalResult {
+	resMant := checkedShrink(t, fMant, Config{Budget: 20}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		x := r.Float64(flagsAll, 0, max64)
 		if !math.IsNaN(x) && x >= 1.5 {
@@ -2101,7 +2314,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 		t.Fatalf("Float64 mantissa halving produced %g (trials=%d), want 1.5", got, resMant.Trials)
 	}
 
-	resULP := Shrink(fMant, Config{Budget: 200}, func(cand Tape) EvalResult {
+	resULP := checkedShrink(t, fMant, Config{Budget: 200}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		x := r.Float64(flagsAll, 0, max64)
 		if x > 1.0 && x < 2.0 {
@@ -2114,7 +2327,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 	}
 
 	fExp := f64TapeOf(-1e200)
-	resExp := Shrink(fExp, Config{Budget: 200}, func(cand Tape) EvalResult {
+	resExp := checkedShrink(t, fExp, Config{Budget: 200}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		x := r.Float64(flagsAll, 0, max64)
 		if !math.IsNaN(x) && math.Abs(x) >= 10.0 {
@@ -2127,7 +2340,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 	}
 
 	fExpOnly := f64TapeOf(math.Ldexp(1.5, 500))
-	resExpOnly := Shrink(fExpOnly, Config{Budget: 30}, func(cand Tape) EvalResult {
+	resExpOnly := checkedShrink(t, fExpOnly, Config{Budget: 30}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		x := r.Float64(flagsAll, 0, max64)
 		if !math.IsNaN(x) && x >= 1.5 && (x != math.Trunc(x) || x >= math.Ldexp(1, 500)) {
@@ -2139,7 +2352,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 		t.Fatalf("Float64 exponent halving produced %g (trials=%d), want 1.5", got, resExpOnly.Trials)
 	}
 	// Tight-budget shrinkFloatExponent binary-search mutant killer: Ldexp(1.5, 500) -> Ldexp(1.5, 100) in Budget=16.
-	resExpBS := Shrink(fExpOnly, Config{Budget: 16}, func(cand Tape) EvalResult {
+	resExpBS := checkedShrink(t, fExpOnly, Config{Budget: 16}, func(cand Tape) EvalResult {
 		x := math.Float64frombits(cand.Events[0].UintVal)
 		const mantMask uint64 = 0x000fffffffffffff
 		if !math.IsNaN(x) && x >= math.Ldexp(1.5, 100) && (math.Float64bits(x)&mantMask) == 0x0008000000000000 {
@@ -2154,7 +2367,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 	// Trailing-zero active mantissa width halving (float64 1.75, 1.625+2^-52, and float32 1.75):
 	// under tight budget with non-integer predicate, ONLY active-width shrinkFloatMantissa reaches 1.5!
 	for _, startF := range []float64{1.75, 1.625 + math.Ldexp(1, -52)} {
-		resTZ := Shrink(f64TapeOf(startF), Config{Budget: 8}, func(cand Tape) EvalResult {
+		resTZ := checkedShrink(t, f64TapeOf(startF), Config{Budget: 8}, func(cand Tape) EvalResult {
 			x := math.Float64frombits(cand.Events[0].UintVal)
 			return EvalResult{Accepted: !math.IsNaN(x) && x >= 1.5 && x != math.Trunc(x)}
 		})
@@ -2167,7 +2380,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 		return recordTape(func(r *recReplay) { _ = r.Float32(flagsAll, 0, max32All) }, ir.Float32Event(v))
 	}
 	for _, startF32 := range []float32{1.75, float32(1.625 + math.Ldexp(1, -23))} {
-		resTZ32 := Shrink(f32TapeOf(startF32), Config{Budget: 8}, func(cand Tape) EvalResult {
+		resTZ32 := checkedShrink(t, f32TapeOf(startF32), Config{Budget: 8}, func(cand Tape) EvalResult {
 			x := math.Float32frombits(uint32(cand.Events[0].UintVal))
 			return EvalResult{Accepted: !math.IsNaN(float64(x)) && x >= 1.5 && x != float32(math.Trunc(float64(x)))}
 		})
@@ -2175,7 +2388,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 			t.Fatalf("Float32 active mantissa halving(%g) produced %g (trials=%d), want 1.5", startF32, got, resTZ32.Trials)
 		}
 	}
-	resExpBS32 := Shrink(f32TapeOf(float32(math.Ldexp(1.5, 100))), Config{Budget: 16}, func(cand Tape) EvalResult {
+	resExpBS32 := checkedShrink(t, f32TapeOf(float32(math.Ldexp(1.5, 100))), Config{Budget: 16}, func(cand Tape) EvalResult {
 		x := math.Float32frombits(uint32(cand.Events[0].UintVal))
 		if !math.IsNaN(float64(x)) && x >= float32(math.Ldexp(1.5, 20)) && (math.Float32bits(x)&0x007fffff) == 0x00400000 {
 			return EvalResult{Accepted: true, Recorded: cand}
@@ -2188,7 +2401,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 	}
 	// Sub-1.0 float (curExp <= expBias) and subnormal float (curExp == 0) + negative range (curR < tgtR).
 	fSmall := f64TapeOf(0.75)
-	resSmall := Shrink(fSmall, Config{Budget: 200}, func(cand Tape) EvalResult {
+	resSmall := checkedShrink(t, fSmall, Config{Budget: 200}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		x := r.Float64(flagsAll, 0, max64)
 		if !math.IsNaN(x) && x >= 0.125 {
@@ -2201,7 +2414,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 	}
 	// Subnormal float shrink (curExp == 0).
 	fSub := f64TapeOf(math.Float64frombits(100))
-	resSub := Shrink(fSub, Config{Budget: 50}, func(cand Tape) EvalResult {
+	resSub := checkedShrink(t, fSub, Config{Budget: 50}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		x := r.Float64(flagsAll, 0, max64)
 		if x > 0 {
@@ -2215,7 +2428,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 	// Negative range [-100, -1] (tgtF = -1.0, curF = -50.5 -> positive mirror skipped, shrinks toward -1.0).
 	loNeg, hiNeg, _ := ir.Float64RangeBounds(-100.0, -1.0, 0)
 	fNegRng := recordTape(func(r *recReplay) { _ = r.Float64(0, loNeg, hiNeg) }, ir.Float64Event(-50.5))
-	resNegRng := Shrink(fNegRng, Config{Budget: 200}, func(cand Tape) EvalResult {
+	resNegRng := checkedShrink(t, fNegRng, Config{Budget: 200}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		x := r.Float64(0, loNeg, hiNeg)
 		if x <= -5.0 {
@@ -2229,7 +2442,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 
 	max32, _ := ir.FloatMaxRank(32, flagsAll)
 	f32 := f32TapeOf(float32(1.734567))
-	res32 := Shrink(f32, Config{Budget: 20}, func(cand Tape) EvalResult {
+	res32 := checkedShrink(t, f32, Config{Budget: 20}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		x := r.Float32(flagsAll, 0, max32)
 		if !math.IsNaN(float64(x)) && x >= 1.5 {
@@ -2247,7 +2460,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 	posZ64, _ := ir.FloatPosZeroRank(64, flagsAll)
 	wantMidNaN, _ := ir.RankToFloat64(midpointUint64(posZ64, max64), flagsAll)
 	var nanProbes []float64
-	resNaN := Shrink(fNaN, Config{Budget: 100}, func(cand Tape) EvalResult {
+	resNaN := checkedShrinkOpts(t, fNaN, Config{Budget: 100}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		x := r.Float64(flagsAll, 0, max64)
 		nanProbes = append(nanProbes, x)
@@ -2267,7 +2480,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 	infRank, _ := ir.Float64ToRank(math.Inf(+1), flagsAll)
 	wantMidInf, _ := ir.RankToFloat64(midpointUint64(posZ64, infRank), flagsAll)
 	var infProbes []float64
-	resInf := Shrink(fInf, Config{Budget: 300}, func(cand Tape) EvalResult {
+	resInf := checkedShrinkOpts(t, fInf, Config{Budget: 300}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		x := r.Float64(flagsAll, 0, max64)
 		infProbes = append(infProbes, x)
@@ -2286,7 +2499,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 	// Tight-budget shrinkFloatAt mutant killers:
 	// (a) Trunc probe: [64.0, 127.0] has curExp == tgtExp so exponent halving skips; Trunc(100.75)=100.0 hits on trial 2!
 	loT, hiT, _ := ir.Float64RangeBounds(64.0, 127.0, 0)
-	resTrunc := Shrink(recordTape(func(r *recReplay) { _ = r.Float64(0, loT, hiT) }, ir.Float64Event(100.75)), Config{Budget: 4}, func(cand Tape) EvalResult {
+	resTrunc := checkedShrink(t, recordTape(func(r *recReplay) { _ = r.Float64(0, loT, hiT) }, ir.Float64Event(100.75)), Config{Budget: 4}, func(cand Tape) EvalResult {
 		x := math.Float64frombits(cand.Events[0].UintVal)
 		return EvalResult{Accepted: x == 100.75 || (x >= 100.0 && x == math.Trunc(x))}
 	})
@@ -2296,7 +2509,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 
 	// (b) Exact integer binary search: 1000000.0 failing x >= 12345 && x == Trunc(x) -> 12345.0 in Budget=45.
 	loIB, hiIB, _ := ir.Float64RangeBounds(0.0, 2000000.0, 0)
-	resIntBS := Shrink(recordTape(func(r *recReplay) { _ = r.Float64(0, loIB, hiIB) }, ir.Float64Event(1000000.0)), Config{Budget: 45}, func(cand Tape) EvalResult {
+	resIntBS := checkedShrink(t, recordTape(func(r *recReplay) { _ = r.Float64(0, loIB, hiIB) }, ir.Float64Event(1000000.0)), Config{Budget: 45}, func(cand Tape) EvalResult {
 		x := math.Float64frombits(cand.Events[0].UintVal)
 		return EvalResult{Accepted: x >= 12345.0 && x == math.Trunc(x)}
 	})
@@ -2307,7 +2520,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 	// 3. Bytes sequence shrinking: length, element, dedup (both directions), simultaneous equal-byte, adjacent swap.
 	bAlpha := ir.ByteRangeAlphabet('a', 'z')
 	bTape := recordTape(func(r *recReplay) { _ = r.Bytes(2, 20, &bAlpha) }, ir.BytesEvent([]byte("xxxxxxxxzy")))
-	resB := Shrink(bTape, Config{Budget: 500}, func(cand Tape) EvalResult {
+	resB := checkedShrink(t, bTape, Config{Budget: 500}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		b := r.Bytes(2, 20, &bAlpha)
 		hasF, hasD := false, false
@@ -2330,7 +2543,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 		return recordTape(func(r *recReplay) { _ = r.Bytes(2, 2, &bAlpha) }, ir.BytesEvent([]byte(s)))
 	}
 	for _, start := range []string{"ed", "de"} {
-		resBDed := Shrink(bytes2Of(start), Config{Budget: 200}, func(cand Tape) EvalResult {
+		resBDed := checkedShrink(t, bytes2Of(start), Config{Budget: 200}, func(cand Tape) EvalResult {
 			r := newRecReplay(cand)
 			b := r.Bytes(2, 2, &bAlpha)
 			if string(b) == start || (len(b) == 2 && b[0] == b[1] && b[0] >= 'c') {
@@ -2343,7 +2556,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 		}
 	}
 	// Bytes equal-byte direct to target: "zz" failing iff b[0]==b[1] -> "aa".
-	resBAll := Shrink(bytes2Of("zz"), Config{Budget: 100}, func(cand Tape) EvalResult {
+	resBAll := checkedShrink(t, bytes2Of("zz"), Config{Budget: 100}, func(cand Tape) EvalResult {
 		b := cand.Events[0].BytesVal
 		return EvalResult{Accepted: len(b) == 2 && b[0] == b[1]}
 	})
@@ -2351,7 +2564,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 		t.Fatalf("Bytes equal-byte direct target produced %q, want \"aa\"", resBAll.Best.Events[0].BytesVal)
 	}
 	// Bytes swap-only mutant killer: "za" -> "az" when only {"za","az"} fail.
-	resBSwap := Shrink(bytes2Of("za"), Config{Budget: 100}, func(cand Tape) EvalResult {
+	resBSwap := checkedShrink(t, bytes2Of("za"), Config{Budget: 100}, func(cand Tape) EvalResult {
 		s := string(cand.Events[0].BytesVal)
 		return EvalResult{Accepted: s == "za" || s == "az"}
 	})
@@ -2361,9 +2574,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 	// shrinkSliceLen resync from normalized Recorded: once Recorded shortens "abcdefgh" to "xx" (len 2),
 	// shrinkSliceLen MUST NOT keep slicing stale pre-normalization length-3/4/5/6 prefixes!
 	seenNorm := false
-	resNormLen := Shrink(Tape{
-		Events: []ir.Event{ir.BytesEvent([]byte("abcdefgh"))},
-	}, Config{Budget: 30}, func(cand Tape) EvalResult {
+	resNormLen := checkedShrinkOpts(t, bareAlignedTape(ir.BytesEvent([]byte("abcdefgh"))), Config{Budget: 30}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
 		b := cand.Events[0].BytesVal
 		if seenNorm && len(b) > 2 {
 			t.Fatalf("shrinkSliceLen sliced stale pre-normalization sequence after Recorded shortened to len 2: %q", b)
@@ -2372,7 +2583,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 			seenNorm = true
 			return EvalResult{
 				Accepted: true,
-				Recorded: Tape{Events: []ir.Event{ir.BytesEvent([]byte("xx"))}},
+				Recorded: bareAlignedTape(ir.BytesEvent([]byte("xx"))),
 			}
 		}
 		return EvalResult{}
@@ -2381,14 +2592,12 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 		t.Fatalf("shrinkSliceLen normalization resync failed: seen=%v best=%q", seenNorm, resNormLen.Best.Events[0].BytesVal)
 	}
 	// shrinkSliceLen break guard when Recorded preserves length (no spin when adaptive replay pads back).
-	resPadBreak := Shrink(Tape{
-		Events: []ir.Event{ir.BytesEvent([]byte("zzzz"))},
-	}, Config{Budget: 30}, func(cand Tape) EvalResult {
+	resPadBreak := checkedShrinkOpts(t, bareAlignedTape(ir.BytesEvent([]byte("zzzz"))), Config{Budget: 30}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
 		b := cand.Events[0].BytesVal
 		if len(b) == 2 {
 			return EvalResult{
 				Accepted: true,
-				Recorded: Tape{Events: []ir.Event{ir.BytesEvent([]byte("yyyy"))}},
+				Recorded: bareAlignedTape(ir.BytesEvent([]byte("yyyy"))),
 			}
 		}
 		return EvalResult{}
@@ -2400,7 +2609,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 	// 4. Runes sequence shrinking (UTF8 multi-byte & <'a' runes, Custom alphabet, dedup, simultaneous equal-rune, swap).
 	u8 := ir.UTF8Alphabet()
 	rTape := recordTape(func(r *recReplay) { _ = r.Runes(2, 20, &u8) }, ir.RunesEvent("😀😀😀😀Ωβ"))
-	resR := Shrink(rTape, Config{Budget: 500}, func(cand Tape) EvalResult {
+	resR := checkedShrink(t, rTape, Config{Budget: 500}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		s := r.Runes(2, 20, &u8)
 		rs := []rune(s)
@@ -2424,7 +2633,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 		return recordTape(func(r *recReplay) { _ = r.Runes(2, 2, alpha) }, ir.RunesEvent(s))
 	}
 	// Runes with codepoints < 'a' (e.g. "AB" -> runeShrinkOrder(r < tgt)) & swap "aA" vs "Aa".
-	resRLow := Shrink(runes2Of(&u8, "AB"), Config{Budget: 200}, func(cand Tape) EvalResult {
+	resRLow := checkedShrink(t, runes2Of(&u8, "AB"), Config{Budget: 200}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		s := r.Runes(2, 2, &u8)
 		rs := []rune(s)
@@ -2439,7 +2648,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 	// Custom RuneAlphabet dedup (both directions) + simultaneous equal-rune + direct-to-target.
 	rCust := ir.CustomRuneAlphabet("zyxwv")
 	for _, start := range []string{"vw", "wv"} {
-		resRDed := Shrink(runes2Of(&rCust, start), Config{Budget: 200}, func(cand Tape) EvalResult {
+		resRDed := checkedShrink(t, runes2Of(&rCust, start), Config{Budget: 200}, func(cand Tape) EvalResult {
 			r := newRecReplay(cand)
 			s := r.Runes(2, 2, &rCust)
 			rs := []rune(s)
@@ -2452,7 +2661,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 			t.Fatalf("Runes dedup(%q) produced %q, want \"yy\"", start, resRDed.Best.Events[0].StrVal)
 		}
 	}
-	resRAll := Shrink(runes2Of(&rCust, "vv"), Config{Budget: 100}, func(cand Tape) EvalResult {
+	resRAll := checkedShrink(t, runes2Of(&rCust, "vv"), Config{Budget: 100}, func(cand Tape) EvalResult {
 		rs := []rune(cand.Events[0].StrVal)
 		return EvalResult{Accepted: len(rs) == 2 && rs[0] == rs[1]}
 	})
@@ -2460,7 +2669,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 		t.Fatalf("Runes equal-rune direct target produced %q, want \"zz\"", resRAll.Best.Events[0].StrVal)
 	}
 	// Runes swap-only mutant killer: "za" -> "az" when only {"za","az"} fail.
-	resRSwap := Shrink(runes2Of(&u8, "za"), Config{Budget: 100}, func(cand Tape) EvalResult {
+	resRSwap := checkedShrink(t, runes2Of(&u8, "za"), Config{Budget: 100}, func(cand Tape) EvalResult {
 		s := cand.Events[0].StrVal
 		return EvalResult{Accepted: s == "za" || s == "az"}
 	})
@@ -2595,7 +2804,7 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 		ir.IntEvent(-200),
 		ir.IntEvent(-200),
 	)
-	resInt := Shrink(farTape, Config{Budget: 500}, func(cand Tape) EvalResult {
+	resInt := checkedShrink(t, farTape, Config{Budget: 500}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		a := r.Int(-1000, 1000, 0)
 		for range 8 {
@@ -2613,7 +2822,7 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 			resInt.Best.Events[0].IntVal, resInt.Best.Events[9].IntVal, resInt.Best.Events[10].IntVal)
 	}
 	// Coupled Int direct-to-target probe (a == b -> (0,0)).
-	resInt0 := Shrink(recordTape(func(r *recReplay) {
+	resInt0 := checkedShrink(t, recordTape(func(r *recReplay) {
 		_ = r.Int(0, 200, 0)
 		_ = r.Int(0, 200, 0)
 	}, ir.IntEvent(100), ir.IntEvent(100)), Config{Budget: 50}, func(cand Tape) EvalResult {
@@ -2629,7 +2838,7 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 		_ = r.Uint(0, 1000, 0)
 		_ = r.Uint(0, 1000, 0)
 	}, ir.UintEvent(500), ir.UintEvent(500), ir.UintEvent(500))
-	resUint := Shrink(uintTape, Config{Budget: 500}, func(cand Tape) EvalResult {
+	resUint := checkedShrink(t, uintTape, Config{Budget: 500}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		a := r.Uint(0, 1000, 0)
 		b := r.Uint(0, 1000, 0)
@@ -2643,7 +2852,7 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 		t.Fatalf("coupled Uint pairwise failed: got (%d,%d), want (75,75)",
 			resUint.Best.Events[0].UintVal, resUint.Best.Events[1].UintVal)
 	}
-	resUint0 := Shrink(recordTape(func(r *recReplay) {
+	resUint0 := checkedShrink(t, recordTape(func(r *recReplay) {
 		_ = r.Uint(0, 100, 0)
 		_ = r.Uint(0, 100, 0)
 	}, ir.UintEvent(50), ir.UintEvent(50)), Config{Budget: 50}, func(cand Tape) EvalResult {
@@ -2660,7 +2869,7 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 		_ = r.Float64(0, 0, max64)
 		_ = r.Float64(ir.FloatInf, 0, max64Inf)
 	}, ir.Float64Event(250.5), ir.Float64Event(250.5))
-	resF64 := Shrink(f64Tape, Config{Budget: 500}, func(cand Tape) EvalResult {
+	resF64 := checkedShrink(t, f64Tape, Config{Budget: 500}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		x := r.Float64(0, 0, max64)
 		y := r.Float64(ir.FloatInf, 0, max64Inf)
@@ -2679,7 +2888,7 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 		}, ir.Float64Event(v), ir.Float64Event(v))
 	}
 	// Coupled Float direct target (x == y -> 0.0) & negative float binary search (midpointUint64 hi < lo).
-	resF64Neg := Shrink(f64PairOf(-20.0), Config{Budget: 500}, func(cand Tape) EvalResult {
+	resF64Neg := checkedShrink(t, f64PairOf(-20.0), Config{Budget: 500}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		x := r.Float64(0, 0, max64)
 		y := r.Float64(0, 0, max64)
@@ -2691,7 +2900,7 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 	if rx := math.Float64frombits(resF64Neg.Best.Events[0].UintVal); rx != -5.0 {
 		t.Fatalf("coupled negative Float64 failed: got %v, want -5.0", rx)
 	}
-	resF64Zero := Shrink(f64PairOf(5.0), Config{Budget: 50}, func(cand Tape) EvalResult {
+	resF64Zero := checkedShrink(t, f64PairOf(5.0), Config{Budget: 50}, func(cand Tape) EvalResult {
 		return EvalResult{Accepted: cand.Events[0].UintVal == cand.Events[1].UintVal}
 	})
 	if rx := math.Float64frombits(resF64Zero.Best.Events[0].UintVal); rx != 0 {
@@ -2703,7 +2912,7 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 		_ = r.Float32(0, 0, max32)
 		_ = r.Float32(0, 0, max32)
 	}, ir.Float32Event(80.25), ir.Float32Event(80.25))
-	resF32 := Shrink(f32Tape, Config{Budget: 500}, func(cand Tape) EvalResult {
+	resF32 := checkedShrink(t, f32Tape, Config{Budget: 500}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		x := r.Float32(0, 0, max32)
 		y := r.Float32(0, 0, max32)
@@ -2723,7 +2932,7 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 		_ = r.Bytes(1, 20, &alpha1)
 		_ = r.Bytes(2, 20, &alpha2)
 	}, ir.BytesEvent([]byte("BBBBZZ")), ir.BytesEvent([]byte("BBBBZZ")))
-	resB := Shrink(bTape, Config{Budget: 500}, func(cand Tape) EvalResult {
+	resB := checkedShrink(t, bTape, Config{Budget: 500}, func(cand Tape) EvalResult {
 		for _, ch := range cand.Events[1].BytesVal {
 			if !alpha2.Contains(ch) {
 				t.Fatalf("coupled Bytes proposed illegal byte 0x%02x outside alpha2", ch)
@@ -2741,14 +2950,14 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 		t.Fatalf("coupled Bytes shrunk to (%q,%q), want (\"AD\",\"AD\")", resB.Best.Events[0].BytesVal, resB.Best.Events[1].BytesVal)
 	}
 
-	// 5. Equal Runes group strictly within alphabet intersection.
+	// 5. Equal Runes group strictly within alphabet intersection ordered by first member's shrink-target order.
 	rAlpha1 := ir.ASCIIAlphabet()
 	rAlpha2 := ir.CustomRuneAlphabet("xyz")
 	rTape := recordTape(func(r *recReplay) {
 		_ = r.Runes(1, 20, &rAlpha1)
 		_ = r.Runes(2, 20, &rAlpha2)
 	}, ir.RunesEvent("zzzzzz"), ir.RunesEvent("zzzzzz"))
-	resR := Shrink(rTape, Config{Budget: 500}, func(cand Tape) EvalResult {
+	resR := checkedShrink(t, rTape, Config{Budget: 500}, func(cand Tape) EvalResult {
 		for _, ch := range cand.Events[1].StrVal {
 			if !rAlpha2.Contains(ch) {
 				t.Fatalf("coupled Runes proposed illegal rune %U outside rAlpha2", ch)
@@ -2766,12 +2975,421 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 		t.Fatalf("coupled Runes shrunk to %q, want \"xy\" or \"yx\"", resR.Best.Events[0].StrVal)
 	}
 
+	// 5b. ASCII (target 'a', where 'x' < 'y' < 'z') intersected with reversed custom Alphabet("zyx")
+	//     MUST shrink ("zz", "zz") -> ("xx", "xx") under first-member ASCII order (not "zz"!).
+	rAlphaRev := ir.CustomRuneAlphabet("zyx")
+	resRFirstCustom := checkedShrink(t, recordTape(func(r *recReplay) {
+		_ = r.Runes(2, 2, &rAlpha1)
+		_ = r.Runes(2, 2, &rAlphaRev)
+	}, ir.RunesEvent("zz"), ir.RunesEvent("zz")), Config{Budget: 100}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		x := r.Runes(2, 2, &rAlpha1)
+		y := r.Runes(2, 2, &rAlphaRev)
+		if x == y {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if resRFirstCustom.Best.Events[0].StrVal != "xx" {
+		t.Fatalf("ASCII x Alphabet(\"zyx\") shrunk to %q, want \"xx\"", resRFirstCustom.Best.Events[0].StrVal)
+	}
+
+	// 5c. UTF8 (target 'a') intersected with interval RuneTable('A'..'Z') (where 'Z' is closest to 'a'!)
+	//     MUST shrink ("AA", "AA") -> ("ZZ", "ZZ") unconstrained and -> ("MM", "MM") under r <= 'M'.
+	u8First := ir.UTF8Alphabet()
+	upperTable := ir.FromRuneTables(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 'A', Hi: 'Z', Stride: 1}}})
+	upperInit := recordTape(func(r *recReplay) {
+		_ = r.Runes(2, 2, &u8First)
+		_ = r.Runes(2, 2, &upperTable)
+	}, ir.RunesEvent("AA"), ir.RunesEvent("AA"))
+	resRUpper := checkedShrink(t, upperInit, Config{Budget: 100}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		x := r.Runes(2, 2, &u8First)
+		y := r.Runes(2, 2, &upperTable)
+		if x == y {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if resRUpper.Best.Events[0].StrVal != "ZZ" {
+		t.Fatalf("UTF8 x RuneTable('A'..'Z') shrunk to %q, want \"ZZ\"", resRUpper.Best.Events[0].StrVal)
+	}
+	resRUpperMid := checkedShrink(t, upperInit, Config{Budget: 100}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		x := r.Runes(2, 2, &u8First)
+		y := r.Runes(2, 2, &upperTable)
+		if x == y && x[0] <= 'M' && x[1] <= 'M' {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if resRUpperMid.Best.Events[0].StrVal != "MM" {
+		t.Fatalf("UTF8 x RuneTable('A'..'Z') (<= 'M') shrunk to %q, want \"MM\"", resRUpperMid.Best.Events[0].StrVal)
+	}
+
+	// 5d. Straddling disjoint interval spans {'0'..'2'} U {'A'..'C'} U {'x'..'z'} U {'\u0100'..'\u0105'}
+	//     under UTF8 (target 'a'):
+	//     - from ("AA", "AA") (dist 32) jumps to positive mirror side and binary-searches down to ("yy", "yy") (dist 24);
+	//     - under r <= 'B' stays on negative side and shrinks ("AA", "AA") -> ("BB", "BB");
+	//     - from ("\u0105\u0105", "\u0105\u0105") (positive side, dist 164, key 327) under runeOrderKey >= 62
+	//       mirrors across 'a' into negative spans {'0'..'2'} U {'A'..'C'} (>= 2 disjoint spans < 'a') and
+	//       binary-searches across both spans to ("BB", "BB") (dist 31, key 62).
+	straddleTable := ir.FromRuneTables(&unicode.RangeTable{R16: []unicode.Range16{
+		{Lo: '0', Hi: '2', Stride: 1},
+		{Lo: 'A', Hi: 'C', Stride: 1},
+		{Lo: 'x', Hi: 'z', Stride: 1},
+		{Lo: 0x0100, Hi: 0x0105, Stride: 1},
+	}})
+	straddleInit := recordTape(func(r *recReplay) {
+		_ = r.Runes(2, 2, &u8First)
+		_ = r.Runes(2, 2, &straddleTable)
+	}, ir.RunesEvent("AA"), ir.RunesEvent("AA"))
+	resRStraddle := checkedShrink(t, straddleInit, Config{Budget: 100}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		x := r.Runes(2, 2, &u8First)
+		y := r.Runes(2, 2, &straddleTable)
+		if x == y && (x[0] == 'A' || (x[0] >= 'y' && x[0] <= 'z')) && (x[1] == 'A' || (x[1] >= 'y' && x[1] <= 'z')) {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if resRStraddle.Best.Events[0].StrVal != "yy" {
+		t.Fatalf("UTF8 x straddling RuneTable shrunk to %q, want \"yy\"", resRStraddle.Best.Events[0].StrVal)
+	}
+	resRStraddleNeg := checkedShrink(t, straddleInit, Config{Budget: 100}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		x := r.Runes(2, 2, &u8First)
+		y := r.Runes(2, 2, &straddleTable)
+		if x == y && x[0] >= 'A' && x[0] <= 'B' && x[1] >= 'A' && x[1] <= 'B' {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if resRStraddleNeg.Best.Events[0].StrVal != "BB" {
+		t.Fatalf("UTF8 x straddling RuneTable (<= 'B') shrunk to %q, want \"BB\"", resRStraddleNeg.Best.Events[0].StrVal)
+	}
+	straddlePosInit := recordTape(func(r *recReplay) {
+		_ = r.Runes(2, 2, &u8First)
+		_ = r.Runes(2, 2, &straddleTable)
+	}, ir.RunesEvent("\u0105\u0105"), ir.RunesEvent("\u0105\u0105"))
+	resRStraddlePosToNeg := checkedShrink(t, straddlePosInit, Config{Budget: 150}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		x := r.Runes(2, 2, &u8First)
+		y := r.Runes(2, 2, &straddleTable)
+		rs := []rune(x)
+		if x == y && len(rs) == 2 && runeOrderKey(u8First, rs[0]) >= 62 && runeOrderKey(u8First, rs[1]) >= 62 {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if resRStraddlePosToNeg.Best.Events[0].StrVal != "BB" {
+		t.Fatalf("UTF8 x straddling RuneTable (+ -> - mirror) shrunk to %q, want \"BB\"", resRStraddlePosToNeg.Best.Events[0].StrVal)
+	}
+
+	// 5e. UTF8 x ASCII (both interval alphabets containing target 'a'):
+	//     - ("zz", "zz") under r >= 'd' -> ("dd", "dd");
+	//     - ("zz", "zz") under r == 'b' -> ("bb", "bb") (cur == tgt0+1 boundary where no negative rune has key < 1);
+	//     - ("00", "00") (key 98) under r == '0' || r == 'W' || r >= 'l' jumps negative -> positive ('\x7f'),
+	//       narrows positive side to 'l' (key 21), and re-mirrors positive -> negative to 'W' (key 20 < 21)!
+	u8AsciiInit := recordTape(func(r *recReplay) {
+		_ = r.Runes(2, 2, &u8First)
+		_ = r.Runes(2, 2, &rAlpha1)
+	}, ir.RunesEvent("zz"), ir.RunesEvent("zz"))
+	resRU8Ascii := checkedShrink(t, u8AsciiInit, Config{Budget: 100}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		x := r.Runes(2, 2, &u8First)
+		y := r.Runes(2, 2, &rAlpha1)
+		if x == y && x[0] >= 'd' && x[1] >= 'd' {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if resRU8Ascii.Best.Events[0].StrVal != "dd" {
+		t.Fatalf("UTF8 x ASCII (>= 'd') shrunk to %q, want \"dd\"", resRU8Ascii.Best.Events[0].StrVal)
+	}
+	resRU8AsciiB := checkedShrink(t, u8AsciiInit, Config{Budget: 100}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		x := r.Runes(2, 2, &u8First)
+		y := r.Runes(2, 2, &rAlpha1)
+		if x == y && x[0] >= 'b' && x[1] >= 'b' {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if resRU8AsciiB.Best.Events[0].StrVal != "bb" {
+		t.Fatalf("UTF8 x ASCII (>= 'b', tgt+1 boundary) shrunk to %q, want \"bb\"", resRU8AsciiB.Best.Events[0].StrVal)
+	}
+	u8AsciiZeroInit := recordTape(func(r *recReplay) {
+		_ = r.Runes(2, 2, &u8First)
+		_ = r.Runes(2, 2, &rAlpha1)
+	}, ir.RunesEvent("00"), ir.RunesEvent("00"))
+	isZigZag := func(ch byte) bool {
+		return ch == '0' || ch == 'W' || ch >= 'l'
+	}
+	resRZigZag := checkedShrink(t, u8AsciiZeroInit, Config{Budget: 150}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		x := r.Runes(2, 2, &u8First)
+		y := r.Runes(2, 2, &rAlpha1)
+		if x == y && len(x) == 2 && isZigZag(x[0]) && isZigZag(x[1]) {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if resRZigZag.Best.Events[0].StrVal != "WW" {
+		t.Fatalf("UTF8 x ASCII alternating re-mirroring shrunk to %q, want \"WW\"", resRZigZag.Best.Events[0].StrVal)
+	}
+	// Exact equal-distance negative -> positive mirror ("``", dist=1 key=2 -> "bb", dist=1 key=1 < 2)
+	// when target 'a' itself is excluded.
+	u8AsciiBacktickInit := recordTape(func(r *recReplay) {
+		_ = r.Runes(2, 2, &u8First)
+		_ = r.Runes(2, 2, &rAlpha1)
+	}, ir.RunesEvent("``"), ir.RunesEvent("``"))
+	resREqMirror := checkedShrink(t, u8AsciiBacktickInit, Config{Budget: 100}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		x := r.Runes(2, 2, &u8First)
+		y := r.Runes(2, 2, &rAlpha1)
+		if x == y && x[0] != 'a' && x[1] != 'a' {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if resREqMirror.Best.Events[0].StrVal != "bb" {
+		t.Fatalf("UTF8 x ASCII equal-distance mirror (\"``\" -> \"bb\") shrunk to %q, want \"bb\"",
+			resREqMirror.Best.Events[0].StrVal)
+	}
+
+	// 5f. Stateless causal branch-to-closed-SpanCollection mid-shrinkCoupledInts:
+	//     shrinking group {0, 1} from (3, 3) -> (0, 0) removes 4 prefix Ints so pre-collected
+	//     pair {3, 5} (formerly plain Int(2), Int(2)) now lands on [3]=closed SpanCollection
+	//     length header Int(2) and [5]=xs[0] Int(2) — MUST NOT mutate [3] standalone!
+	coupledBranchProg := func(r *recReplay) bool {
+		a := r.Int(0, 10, 0)
+		b := r.Int(0, 10, 0)
+		var c3, c5 int64
+		if a != 0 || b != 0 {
+			_ = r.Int(0, 10, 0)
+			c3 = r.Int(0, 10, 0)
+			_ = r.Int(0, 10, 0)
+			c5 = r.Int(0, 10, 0)
+		}
+		xs := r.SliceInt(0, 5, 0, 10)
+		if a != 0 || b != 0 {
+			return a == 3 && b == 3 && c3 == 2 && c5 == 2 && len(xs) == 2 && xs[0] >= 2 && xs[1] >= 2
+		}
+		return len(xs) == 2 && xs[0] >= 2 && xs[1] >= 2
+	}
+	coupledBranchInit := recordTape(func(r *recReplay) {
+		_ = coupledBranchProg(r)
+	},
+		ir.IntEvent(3), ir.IntEvent(3),
+		ir.IntEvent(0), ir.IntEvent(2), ir.IntEvent(0), ir.IntEvent(2),
+		ir.PushSpanEvent(ir.SpanCollection, ""), ir.IntEvent(2),
+		ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(2), ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(2), ir.PopSpanEvent(),
+		ir.PopSpanEvent(),
+	)
+	resCoupledBranch := checkedShrink(t, coupledBranchInit, Config{Budget: 200}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		if coupledBranchProg(r) {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if resCoupledBranch.Best.Events[0].IntVal != 0 || resCoupledBranch.Best.Events[1].IntVal != 0 || resCoupledBranch.Best.Events[3].IntVal != 2 {
+		t.Fatalf("branch-to-collection coupled Int shrunk to %+v", resCoupledBranch.Best.Events)
+	}
+
+	// 5g. Stateless causal live shared.Mode transitions inside binarySearchRuneInSharedAlpha:
+	//     - Interval (UTF8 x RuneTable('x'..'z')) -> Custom ("zyxw") on both direct bestR ('x')
+	//       and binary-search midpoint ('y') without panicking on Spans(), continuing to "ww";
+	//     - Custom ("zyxm") -> Interval (UTF8 x UTF8, 1.1M scalar values) re-dispatching to O(log |UTF8|)
+	//       interval binary search down to "dd" without materializing 1.1M runes in reorderCustomRuneAlpha.
+	xyzTable := ir.FromRuneTables(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 'x', Hi: 'z', Stride: 1}}})
+	wxyzCustom := ir.CustomRuneAlphabet("zyxw")
+	intToCustProg := func(r *recReplay, forbidX bool) bool {
+		s0 := r.Runes(2, 2, &u8First)
+		var s1 string
+		if s0 == "zz" {
+			s1 = r.Runes(2, 2, &xyzTable)
+		} else {
+			s1 = r.Runes(2, 2, &wxyzCustom)
+		}
+		if forbidX && (s0[0] == 'x' || s0[1] == 'x') {
+			return false
+		}
+		return s0 == s1
+	}
+	intToCustInit := recordTape(func(r *recReplay) {
+		_ = intToCustProg(r, false)
+	}, ir.RunesEvent("zz"), ir.RunesEvent("zz"))
+	resIntToCustBest := checkedShrink(t, intToCustInit, Config{Budget: 120}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		if intToCustProg(r, false) {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if resIntToCustBest.Best.Events[0].StrVal != "ww" {
+		t.Fatalf("Interval -> Custom coupled Runes (via bestR) shrunk to %q, want \"ww\"",
+			resIntToCustBest.Best.Events[0].StrVal)
+	}
+	resIntToCustMid := checkedShrink(t, intToCustInit, Config{Budget: 120}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		if intToCustProg(r, true) {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if resIntToCustMid.Best.Events[0].StrVal != "ww" {
+		t.Fatalf("Interval -> Custom coupled Runes (via midpoint) shrunk to %q, want \"ww\"",
+			resIntToCustMid.Best.Events[0].StrVal)
+	}
+	// Tight-budget in-pass re-dispatch proof: with Budget=2 on length-1 ("z","z"), Trial 1
+	// shrinks "z"->"x" (flipping Interval -> Custom) and in-pass re-dispatch immediately shrinks
+	// "x"->"w" on Trial 2 before Pass 4 can burn budget on uncoupled single-side probes.
+	intToCust1Init := recordTape(func(r *recReplay) {
+		_ = r.Runes(1, 1, &u8First)
+		_ = r.Runes(1, 1, &xyzTable)
+	}, ir.RunesEvent("z"), ir.RunesEvent("z"))
+	resIntToCustTight := checkedShrink(t, intToCust1Init, Config{Budget: 2}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		s0 := r.Runes(1, 1, &u8First)
+		var s1 string
+		if s0 == "z" {
+			s1 = r.Runes(1, 1, &xyzTable)
+		} else {
+			s1 = r.Runes(1, 1, &wxyzCustom)
+		}
+		if s0 == s1 {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if resIntToCustTight.Best.Events[0].StrVal != "w" {
+		t.Fatalf("tight-budget Interval -> Custom in-pass re-dispatch got %q in %d trials, want \"w\"",
+			resIntToCustTight.Best.Events[0].StrVal, resIntToCustTight.Trials)
+	}
+
+	// Active midpoint mode-flip abort controls:
+	// 1) Interval ('x'..'z') -> Custom ("zabyxw", containing 'a' out of target order) on midpoint 'y':
+	//    under Budget=4, aborting active interval search immediately re-orders to "abwxyz" and hits 'w' on Trial 4.
+	zabyxwCustom := ir.CustomRuneAlphabet("zabyxw")
+	resMidIntToCustTight := checkedShrink(t, intToCust1Init, Config{Budget: 4}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		s0 := r.Runes(1, 1, &u8First)
+		var s1 string
+		if s0 == "z" {
+			s1 = r.Runes(1, 1, &xyzTable)
+		} else {
+			s1 = r.Runes(1, 1, &zabyxwCustom)
+		}
+		if s0 == s1 && (s0 == "z" || s0 == "y" || s0 == "w") {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if resMidIntToCustTight.Best.Events[0].StrVal != "w" {
+		t.Fatalf("midpoint Interval -> Custom abort got %q in %d trials, want \"w\"",
+			resMidIntToCustTight.Best.Events[0].StrVal, resMidIntToCustTight.Trials)
+	}
+
+	// 2) Custom ("zyxwm") -> UTF8 on midpoint 'x' (rejecting custom target 'm'):
+	//    under Budget=7, aborting active custom search immediately bisects UTF8('a'..'x') down to 'd' on Trial 7.
+	zyxwmCustom := ir.CustomRuneAlphabet("zyxwm")
+	custToU81Init := recordTape(func(r *recReplay) {
+		_ = r.Runes(1, 1, &u8First)
+		_ = r.Runes(1, 1, &zyxwmCustom)
+	}, ir.RunesEvent("z"), ir.RunesEvent("z"))
+	resMidCustToU8Tight := checkedShrink(t, custToU81Init, Config{Budget: 7}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		s0 := r.Runes(1, 1, &u8First)
+		var s1 string
+		if s0 == "z" {
+			s1 = r.Runes(1, 1, &zyxwmCustom)
+		} else {
+			s1 = r.Runes(1, 1, &u8First)
+		}
+		if s0 == s1 && s0 != "m" && s0[0] >= 'd' {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if resMidCustToU8Tight.Best.Events[0].StrVal != "d" {
+		t.Fatalf("midpoint Custom -> UTF8 abort got %q in %d trials, want \"d\"",
+			resMidCustToU8Tight.Best.Events[0].StrVal, resMidCustToU8Tight.Trials)
+	}
+
+	mxyzCustom := ir.CustomRuneAlphabet("zyxm")
+	custToU8Prog := func(r *recReplay) bool {
+		s0 := r.Runes(2, 2, &u8First)
+		var s1 string
+		if s0 == "zz" {
+			s1 = r.Runes(2, 2, &mxyzCustom)
+		} else {
+			s1 = r.Runes(2, 2, &u8First)
+		}
+		return s0 == s1 && s0[0] >= 'd' && s0[1] >= 'd'
+	}
+	custToU8Init := recordTape(func(r *recReplay) {
+		_ = custToU8Prog(r)
+	}, ir.RunesEvent("zz"), ir.RunesEvent("zz"))
+	resCustToU8 := checkedShrink(t, custToU8Init, Config{Budget: 120}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		if custToU8Prog(r) {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if resCustToU8.Best.Events[0].StrVal != "dd" {
+		t.Fatalf("Custom -> UTF8 coupled Runes shrunk to %q, want \"dd\"",
+			resCustToU8.Best.Events[0].StrVal)
+	}
+
 	// 6. Acyclic i < j paired-delta transfers (Int diff/sum/negative, Uint diff/sum/upward).
+	// 6a. Stateless causal branch-to-closed-SpanCollection mid-shrinkPairedDelta:
+	//     pair (0, 1) transferring (2, 2) -> (0, 4) removes 4 prefix Ints so pre-collected
+	//     pair (3, 5) now lands on [3]=closed SpanCollection length header Int(2) and [5]=xs[0] Int(1).
+	deltaBranchProg := func(r *recReplay) bool {
+		p0 := r.Int(0, 10, 0)
+		p1 := r.Int(0, 10, 0)
+		var x3, x5 int64
+		if p0 > 0 {
+			_ = r.Int(0, 10, 0)
+			x3 = r.Int(0, 10, 0)
+			_ = r.Int(0, 10, 0)
+			x5 = r.Int(0, 10, 0)
+		}
+		xs := r.SliceInt(0, 5, 0, 10)
+		if p0 > 0 {
+			return p0+p1 == 4 && x3 == 2 && x5 == 1 && len(xs) == 2 && xs[0] >= 1 && xs[1] >= 1
+		}
+		return p1 == 4 && len(xs) == 2 && xs[0] >= 1 && xs[1] >= 1
+	}
+	deltaBranchInit := recordTape(func(r *recReplay) {
+		_ = deltaBranchProg(r)
+	},
+		ir.IntEvent(2), ir.IntEvent(2),
+		ir.IntEvent(0), ir.IntEvent(2), ir.IntEvent(0), ir.IntEvent(1),
+		ir.PushSpanEvent(ir.SpanCollection, ""), ir.IntEvent(2),
+		ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(1), ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(1), ir.PopSpanEvent(),
+		ir.PopSpanEvent(),
+	)
+	resDeltaBranch := checkedShrink(t, deltaBranchInit, Config{Budget: 200}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		if deltaBranchProg(r) {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if resDeltaBranch.Best.Events[0].IntVal != 0 || resDeltaBranch.Best.Events[1].IntVal != 4 || resDeltaBranch.Best.Events[3].IntVal != 2 {
+		t.Fatalf("branch-to-collection paired-delta shrunk to %+v", resDeltaBranch.Best.Events)
+	}
 	diffTape := recordTape(func(r *recReplay) {
 		_ = r.Int(-10000, 10000, 0)
 		_ = r.Int(-10000, 10000, 0)
 	}, ir.IntEvent(1000), ir.IntEvent(1050))
-	resDiff := Shrink(diffTape, Config{Budget: 500}, func(cand Tape) EvalResult {
+	resDiff := checkedShrink(t, diffTape, Config{Budget: 500}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		a := r.Int(-10000, 10000, 0)
 		b := r.Int(-10000, 10000, 0)
@@ -2786,7 +3404,7 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 	}
 
 	// Partial binary-search paired-delta (can only shift down to a>=30, exercising hi/2 loop!).
-	resPartial := Shrink(diffTape, Config{Budget: 500}, func(cand Tape) EvalResult {
+	resPartial := checkedShrink(t, diffTape, Config{Budget: 500}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		a := r.Int(-10000, 10000, 0)
 		b := r.Int(-10000, 10000, 0)
@@ -2804,7 +3422,7 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 		_ = r.Int(math.MinInt64, math.MaxInt64, 0)
 		_ = r.Int(math.MinInt64, math.MaxInt64, 0)
 	}, ir.IntEvent(-1000), ir.IntEvent(-950))
-	resNegDiff := Shrink(negDiffTape, Config{Budget: 500}, func(cand Tape) EvalResult {
+	resNegDiff := checkedShrink(t, negDiffTape, Config{Budget: 500}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		a := r.Int(math.MinInt64, math.MaxInt64, 0)
 		b := r.Int(math.MinInt64, math.MaxInt64, 0)
@@ -2822,7 +3440,7 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 		_ = r.Uint(0, 500, 0)
 		_ = r.Uint(0, 500, 0)
 	}, ir.UintEvent(80), ir.UintEvent(40))
-	resUSum := Shrink(uSumTape, Config{Budget: 500}, func(cand Tape) EvalResult {
+	resUSum := checkedShrink(t, uSumTape, Config{Budget: 500}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		a := r.Uint(0, 500, 0)
 		b := r.Uint(0, 500, 0)
@@ -2840,7 +3458,7 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 		_ = r.Uint(0, 500, 100)
 		_ = r.Uint(0, 500, 0)
 	}, ir.UintEvent(10), ir.UintEvent(20))
-	resUUp := Shrink(uUpTape, Config{Budget: 500}, func(cand Tape) EvalResult {
+	resUUp := checkedShrink(t, uUpTape, Config{Budget: 500}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		a := r.Uint(0, 500, 100)
 		b := r.Uint(0, 500, 0)
@@ -2882,7 +3500,7 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 			}
 			_ = r.Int(0, 100, tc.t1)
 		}, intEvs...)
-		resIT := Shrink(intTape, Config{Budget: 100}, func(cand Tape) EvalResult {
+		resIT := checkedShrink(t, intTape, Config{Budget: 100}, func(cand Tape) EvalResult {
 			return EvalResult{Accepted: cand.Events[0].IntVal == cand.Events[9].IntVal}
 		})
 		if resIT.Best.Events[0].IntVal != tc.want || resIT.Best.Events[9].IntVal != tc.want {
@@ -2898,7 +3516,7 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 			}
 			_ = r.Uint(0, 100, uint64(tc.t1))
 		}, uintEvs...)
-		resUT := Shrink(uintTapeTC, Config{Budget: 100}, func(cand Tape) EvalResult {
+		resUT := checkedShrink(t, uintTapeTC, Config{Budget: 100}, func(cand Tape) EvalResult {
 			return EvalResult{Accepted: cand.Events[0].UintVal == cand.Events[9].UintVal}
 		})
 		if resUT.Best.Events[0].UintVal != uint64(tc.want) || resUT.Best.Events[9].UintVal != uint64(tc.want) {
@@ -2909,7 +3527,7 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 
 	// 8. Custom ByteAlphabet shrink order preserved across shrinkCoupledBytes.
 	revAlpha := ir.CustomByteAlphabet([]byte{'z', 'y', 'x'})
-	resRevB := Shrink(recordTape(func(r *recReplay) {
+	resRevB := checkedShrink(t, recordTape(func(r *recReplay) {
 		_ = r.Bytes(2, 2, &revAlpha)
 		_ = r.Bytes(2, 2, &revAlpha)
 	}, ir.BytesEvent([]byte("xx")), ir.BytesEvent([]byte("xx"))), Config{Budget: 100}, func(cand Tape) EvalResult {
@@ -2920,35 +3538,31 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 			resRevB.Best.Events[0].BytesVal, resRevB.Best.Events[1].BytesVal)
 	}
 
-	// 9. Wire-decoded (Meta == nil) paired-delta MUST NOT accept worse Recorded when adaptive replay clamps a back.
-	resClampInt := Shrink(Tape{
-		Events: []ir.Event{ir.IntEvent(5), ir.IntEvent(10)},
-	}, Config{Budget: 200}, func(cand Tape) EvalResult {
+	// 9. Zero-Meta paired-delta MUST NOT accept worse Recorded when adaptive replay clamps a back.
+	resClampInt := checkedShrink(t, bareAlignedTape(ir.IntEvent(5), ir.IntEvent(10)), Config{Budget: 200}, func(cand Tape) EvalResult {
 		c := NewReplayCursor(cand.Events)
 		a := c.Int(5, 100, 5) // clamps a >= 5!
 		b := c.Int(0, 100, 0)
 		if b >= 10 {
 			return EvalResult{
 				Accepted: true,
-				Recorded: Tape{Events: []ir.Event{ir.IntEvent(a), ir.IntEvent(b)}},
+				Recorded: bareAlignedTape(ir.IntEvent(a), ir.IntEvent(b)),
 			}
 		}
 		return EvalResult{}
 	})
 	if resClampInt.Best.Events[0].IntVal != 5 || resClampInt.Best.Events[1].IntVal != 10 {
-		t.Fatalf("wire-decoded Int paired-delta regressed clamped tape to (%d,%d), want (5,10)",
+		t.Fatalf("zero-Meta Int paired-delta regressed clamped tape to (%d,%d), want (5,10)",
 			resClampInt.Best.Events[0].IntVal, resClampInt.Best.Events[1].IntVal)
 	}
-	resClampUint := Shrink(Tape{
-		Events: []ir.Event{ir.UintEvent(5), ir.UintEvent(10)},
-	}, Config{Budget: 200}, func(cand Tape) EvalResult {
+	resClampUint := checkedShrink(t, bareAlignedTape(ir.UintEvent(5), ir.UintEvent(10)), Config{Budget: 200}, func(cand Tape) EvalResult {
 		c := NewReplayCursor(cand.Events)
 		a := c.Uint(5, 100, 5) // clamps a >= 5!
 		b := c.Uint(0, 100, 0)
 		if b >= 10 {
 			return EvalResult{
 				Accepted: true,
-				Recorded: Tape{Events: []ir.Event{ir.UintEvent(a), ir.UintEvent(b)}},
+				Recorded: bareAlignedTape(ir.UintEvent(a), ir.UintEvent(b)),
 			}
 		}
 		return EvalResult{}
@@ -2964,7 +3578,7 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 	minNorm64 := math.Float64frombits(0x0010000000000000)
 	loSubPos, hiSubPos, _ := ir.Float64RangeBounds(posSub, 10.0, ir.FloatSubnormal)
 	loNormAll, hiNormAll, _ := ir.Float64RangeBounds(-10.0, 10.0, 0)
-	resSubPos := Shrink(recordTape(func(r *recReplay) {
+	resSubPos := checkedShrink(t, recordTape(func(r *recReplay) {
 		_ = r.Float64(ir.FloatSubnormal, loSubPos, hiSubPos)
 		_ = r.Float64(0, loNormAll, hiNormAll)
 	}, ir.Float64Event(5.0), ir.Float64Event(5.0)), Config{Budget: 200}, func(cand Tape) EvalResult {
@@ -2986,7 +3600,7 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 	}
 
 	loSubNeg, hiSubNeg, _ := ir.Float64RangeBounds(-10.0, negSub, ir.FloatSubnormal)
-	resSubNeg := Shrink(recordTape(func(r *recReplay) {
+	resSubNeg := checkedShrink(t, recordTape(func(r *recReplay) {
 		_ = r.Float64(ir.FloatSubnormal, loSubNeg, hiSubNeg)
 		_ = r.Float64(0, loNormAll, hiNormAll)
 	}, ir.Float64Event(-5.0), ir.Float64Event(-5.0)), Config{Budget: 200}, func(cand Tape) EvalResult {
@@ -3009,10 +3623,10 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 
 	// 11. shrinkPairDelta mid-loop adaptive jump to target: once adaptive replay moves ia to its
 	//     target (0), shrinkPairDelta MUST NOT propose candidates stepping ia past target (< 0).
-	resJump := Shrink(Tape{
+	resJump := checkedShrinkOpts(t, Tape{
 		Events: []ir.Event{ir.IntEvent(100), ir.IntEvent(150)},
 		Meta:   []EventMeta{IntMeta(-200, 200, 0), IntMeta(-200, 200, 0)},
-	}, Config{Budget: 40}, func(cand Tape) EvalResult {
+	}, Config{Budget: 40}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
 		a, b := cand.Events[0].IntVal, cand.Events[1].IntVal
 		if a < 0 {
 			t.Fatalf("shrinkPairDelta proposed candidate moving ia past target 0: (%d,%d)", a, b)
@@ -3036,7 +3650,7 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 
 	// Asymmetric bHeadroom: b=110 in [0,120] has 110 downward headroom vs only 10 upward headroom;
 	// shrinking b-a==10 from (100,110) must jump directly to (0,10) once Pass 6 runs (Budget=20).
-	resAsym := Shrink(recordTape(func(r *recReplay) {
+	resAsym := checkedShrink(t, recordTape(func(r *recReplay) {
 		_ = r.Int(0, 120, 0)
 		_ = r.Int(0, 120, 0)
 	}, ir.IntEvent(100), ir.IntEvent(110)), Config{Budget: 20}, func(cand Tape) EvalResult {
@@ -3047,17 +3661,17 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 			resAsym.Best.Events[0].IntVal, resAsym.Best.Events[1].IntVal, resAsym.Trials)
 	}
 
-	// acceptRec rejection on tryMag(maxMag) MUST return false so shrinkPairDelta falls through to hi/2 binary search!
-	resAcceptRecFallthrough := Shrink(Tape{
-		Events: []ir.Event{ir.IntEvent(100), ir.IntEvent(150)},
+	// Post-replay rejection on tryMag(maxMag) MUST return false so shrinkPairDelta falls through to hi/2 binary search!
+	resAcceptRecFallthrough := checkedShrinkOpts(t, Tape{
+		Events: []ir.Event{ir.IntEvent(100), ir.IntEvent(50)},
 		Meta:   []EventMeta{IntMeta(0, 200, 0), IntMeta(0, 200, 0)},
-	}, Config{Budget: 25}, func(cand Tape) EvalResult {
+	}, Config{Budget: 25}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
 		a, b := cand.Events[0].IntVal, cand.Events[1].IntVal
-		if a == 0 && b == 50 {
-			// Adaptive replay clamps a back to 100 while b shifts to 50 -> acceptRec rejects!
+		if a == 0 && b == 150 {
+			// Adaptive replay clamps a back to 100 while b shifts up to 150 -> compareShrinkTapes rejects!
 			return EvalResult{
 				Accepted: true,
-				Recorded: Tape{Events: []ir.Event{ir.IntEvent(100), ir.IntEvent(50)}, Meta: []EventMeta{IntMeta(0, 200, 0), IntMeta(0, 200, 0)}},
+				Recorded: Tape{Events: []ir.Event{ir.IntEvent(100), ir.IntEvent(150)}, Meta: []EventMeta{IntMeta(0, 200, 0), IntMeta(0, 200, 0)}},
 			}
 		}
 		if a == 50 && b == 100 {
@@ -3093,20 +3707,8 @@ func verifyClosedLoopShrinkOracle(
 	}
 	orig := origRes.Recorded
 
-	// 1. Determinism across two independent Shrink runs.
-	res1 := Shrink(orig, Config{Budget: budget}, eval)
-	res2 := Shrink(orig, Config{Budget: budget}, eval)
-	if res1.Trials != res2.Trials || res1.Best.Digest() != res2.Best.Digest() {
-		t.Fatalf("%s: non-deterministic Shrink: run1=(trials=%d, digest=%x) run2=(trials=%d, digest=%x)",
-			name, res1.Trials, res1.Best.Digest(), res2.Trials, res2.Best.Digest())
-	}
-
-	// 2. Fixpoint idempotency: shrinking an already-minimized tape yields zero further change.
-	resIdem := Shrink(res1.Best, Config{Budget: budget}, eval)
-	if resIdem.Best.Digest() != res1.Best.Digest() {
-		t.Fatalf("%s: fixpoint idempotency violated: second Shrink changed digest %x -> %x",
-			name, res1.Best.Digest(), resIdem.Best.Digest())
-	}
+	// 1 & 2. Candidate/span/order/budget/determinism/fixpoint verification via checkedShrink.
+	res1 := checkedShrink(t, orig, Config{Budget: budget}, eval)
 
 	// 3. Closed-loop ReplayCursor fixed-point canonicality, Meta alignment, span balance, and wire round-trip totality.
 	if len(res1.Best.Meta) != len(res1.Best.Events) {

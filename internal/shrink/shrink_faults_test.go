@@ -643,7 +643,7 @@ func TestAdaptiveReplayActionPeekSkipAndUnbalancedGuard(t *testing.T) {
 			{Events: []ir.Event{ir.RunesEvent("abc")}, Meta: []EventMeta{badSeqMeta}},
 			{Events: []ir.Event{ir.RunesEvent("")}, Meta: []EventMeta{badSeqMeta}},
 		} {
-			resSeq := Shrink(seqTape, Config{Budget: 15}, func(cand Tape) EvalResult {
+			resSeq := checkedShrinkOpts(t, seqTape, Config{Budget: 15}, shrinkAuditOpts{allowMalformedSeed: true}, func(cand Tape) EvalResult {
 				return EvalResult{Accepted: true, Recorded: cand}
 			})
 			if len(resSeq.Best.Events[0].BytesVal) != 0 || resSeq.Best.Events[0].StrVal != "" {
@@ -659,10 +659,10 @@ func TestAdaptiveReplayActionPeekSkipAndUnbalancedGuard(t *testing.T) {
 	// Cross-kind EventMeta punning on scalar primitives (EvInt with UintMeta, EvUint with IntMeta,
 	// EvFloat32/EvFloat64 with IntMeta, and EvBytes with tampered non-metaBytes byteAlpha) must fall
 	// back to unconstrained default targets (0 / +0.0) in both Shrink and compareEvents.
-	resBadInt := Shrink(Tape{
+	resBadInt := checkedShrinkOpts(t, Tape{
 		Events: []ir.Event{ir.IntEvent(100)},
 		Meta:   []EventMeta{UintMeta(50, 200, 150)},
-	}, Config{Budget: 20}, func(cand Tape) EvalResult {
+	}, Config{Budget: 20}, shrinkAuditOpts{allowMalformedSeed: true}, func(cand Tape) EvalResult {
 		return EvalResult{Accepted: true, Recorded: cand}
 	})
 	if resBadInt.Best.Events[0].IntVal != 0 {
@@ -672,10 +672,10 @@ func TestAdaptiveReplayActionPeekSkipAndUnbalancedGuard(t *testing.T) {
 		t.Fatalf("compareEvents(EvInt) punned UintMeta target 150 ahead of 0")
 	}
 
-	resBadUint := Shrink(Tape{
+	resBadUint := checkedShrinkOpts(t, Tape{
 		Events: []ir.Event{ir.UintEvent(100)},
 		Meta:   []EventMeta{IntMeta(50, 200, 150)},
-	}, Config{Budget: 20}, func(cand Tape) EvalResult {
+	}, Config{Budget: 20}, shrinkAuditOpts{allowMalformedSeed: true}, func(cand Tape) EvalResult {
 		return EvalResult{Accepted: true, Recorded: cand}
 	})
 	if resBadUint.Best.Events[0].UintVal != 0 {
@@ -685,10 +685,10 @@ func TestAdaptiveReplayActionPeekSkipAndUnbalancedGuard(t *testing.T) {
 		t.Fatalf("compareEvents(EvUint) punned IntMeta target 150 ahead of 0")
 	}
 
-	resBadF64 := Shrink(Tape{
+	resBadF64 := checkedShrinkOpts(t, Tape{
 		Events: []ir.Event{ir.Float64Event(12.5)},
 		Meta:   []EventMeta{IntMeta(0, 1000, 500)},
-	}, Config{Budget: 20}, func(cand Tape) EvalResult {
+	}, Config{Budget: 20}, shrinkAuditOpts{allowMalformedSeed: true}, func(cand Tape) EvalResult {
 		return EvalResult{Accepted: true, Recorded: cand}
 	})
 	if got := math.Float64frombits(resBadF64.Best.Events[0].UintVal); got != 0 || math.Signbit(got) {
@@ -698,10 +698,10 @@ func TestAdaptiveReplayActionPeekSkipAndUnbalancedGuard(t *testing.T) {
 		t.Fatalf("compareEvents(EvFloat64) punned IntMeta rank target ahead of +0.0")
 	}
 
-	resBadF32 := Shrink(Tape{
+	resBadF32 := checkedShrinkOpts(t, Tape{
 		Events: []ir.Event{ir.Float32Event(12.5)},
 		Meta:   []EventMeta{IntMeta(0, 1000, 500)},
-	}, Config{Budget: 20}, func(cand Tape) EvalResult {
+	}, Config{Budget: 20}, shrinkAuditOpts{allowMalformedSeed: true}, func(cand Tape) EvalResult {
 		return EvalResult{Accepted: true, Recorded: cand}
 	})
 	if got := math.Float32frombits(uint32(resBadF32.Best.Events[0].UintVal)); got != 0 || math.Signbit(float64(got)) {
@@ -716,7 +716,7 @@ func TestAdaptiveReplayActionPeekSkipAndUnbalancedGuard(t *testing.T) {
 		t.Fatalf("compareEvents(EvRunes) punned BytesMeta onto EvRunes")
 	}
 	// Inclusive math.MaxInt maxLen positive control for BytesMeta and RunesMeta: minLen=2 MUST be honored.
-	resMaxBytes := Shrink(Tape{
+	resMaxBytes := checkedShrink(t, Tape{
 		Events: []ir.Event{ir.BytesEvent([]byte("abc"))},
 		Meta:   []EventMeta{BytesMeta(2, math.MaxInt, nil)},
 	}, Config{Budget: 20}, func(cand Tape) EvalResult {
@@ -725,7 +725,7 @@ func TestAdaptiveReplayActionPeekSkipAndUnbalancedGuard(t *testing.T) {
 	if len(resMaxBytes.Best.Events[0].BytesVal) != 2 {
 		t.Fatalf("BytesMeta(2, math.MaxInt) shrunk to len=%d, want 2", len(resMaxBytes.Best.Events[0].BytesVal))
 	}
-	resMaxRunes := Shrink(Tape{
+	resMaxRunes := checkedShrink(t, Tape{
 		Events: []ir.Event{ir.RunesEvent("abc")},
 		Meta:   []EventMeta{RunesMeta(2, math.MaxInt, nil)},
 	}, Config{Budget: 20}, func(cand Tape) EvalResult {
@@ -738,10 +738,10 @@ func TestAdaptiveReplayActionPeekSkipAndUnbalancedGuard(t *testing.T) {
 	// Empty *ir.ByteAlphabet / *ir.RuneAlphabet pointers, inverted UintMeta, and inverted or
 	// cross-width FloatMeta must fall back cleanly to full default domains and targets.
 	var emptyB ir.ByteAlphabet
-	resEmptyB := Shrink(Tape{
+	resEmptyB := checkedShrinkOpts(t, Tape{
 		Events: []ir.Event{ir.BytesEvent([]byte("zz"))},
 		Meta:   []EventMeta{BytesMeta(1, 3, &emptyB)},
-	}, Config{Budget: 20}, func(cand Tape) EvalResult {
+	}, Config{Budget: 20}, shrinkAuditOpts{allowMalformedSeed: true}, func(cand Tape) EvalResult {
 		return EvalResult{Accepted: true, Recorded: cand}
 	})
 	if len(resEmptyB.Best.Events[0].BytesVal) != 1 || resEmptyB.Best.Events[0].BytesVal[0] != 0 {
@@ -749,30 +749,30 @@ func TestAdaptiveReplayActionPeekSkipAndUnbalancedGuard(t *testing.T) {
 	}
 
 	var emptyR ir.RuneAlphabet
-	resEmptyR := Shrink(Tape{
+	resEmptyR := checkedShrinkOpts(t, Tape{
 		Events: []ir.Event{ir.RunesEvent("zz")},
 		Meta:   []EventMeta{RunesMeta(1, 3, &emptyR)},
-	}, Config{Budget: 20}, func(cand Tape) EvalResult {
+	}, Config{Budget: 20}, shrinkAuditOpts{allowMalformedSeed: true}, func(cand Tape) EvalResult {
 		return EvalResult{Accepted: true, Recorded: cand}
 	})
 	if resEmptyR.Best.Events[0].StrVal != "a" {
 		t.Fatalf("RunesMeta with empty RuneAlphabet shrunk to %q, want \"a\"", resEmptyR.Best.Events[0].StrVal)
 	}
 
-	resInvUint := Shrink(Tape{
+	resInvUint := checkedShrinkOpts(t, Tape{
 		Events: []ir.Event{ir.UintEvent(80)},
 		Meta:   []EventMeta{UintMeta(100, 50, 75)},
-	}, Config{Budget: 20}, func(cand Tape) EvalResult {
+	}, Config{Budget: 20}, shrinkAuditOpts{allowMalformedSeed: true}, func(cand Tape) EvalResult {
 		return EvalResult{Accepted: true, Recorded: cand}
 	})
 	if resInvUint.Best.Events[0].UintVal != 0 {
 		t.Fatalf("inverted UintMeta shrunk to %d, want 0", resInvUint.Best.Events[0].UintVal)
 	}
 
-	resInvFloat := Shrink(Tape{
+	resInvFloat := checkedShrinkOpts(t, Tape{
 		Events: []ir.Event{ir.Float64Event(12.5)},
 		Meta:   []EventMeta{FloatMeta(0, 500, 100)},
-	}, Config{Budget: 20}, func(cand Tape) EvalResult {
+	}, Config{Budget: 20}, shrinkAuditOpts{allowMalformedSeed: true}, func(cand Tape) EvalResult {
 		return EvalResult{Accepted: true, Recorded: cand}
 	})
 	if got := math.Float64frombits(resInvFloat.Best.Events[0].UintVal); got != 0 || math.Signbit(got) {
@@ -780,10 +780,10 @@ func TestAdaptiveReplayActionPeekSkipAndUnbalancedGuard(t *testing.T) {
 	}
 
 	max64, _ := ir.FloatMaxRank(64, 0)
-	resCrossFloat := Shrink(Tape{
+	resCrossFloat := checkedShrinkOpts(t, Tape{
 		Events: []ir.Event{ir.Float32Event(12.5)},
 		Meta:   []EventMeta{FloatMeta(0, max64-10, max64)},
-	}, Config{Budget: 20}, func(cand Tape) EvalResult {
+	}, Config{Budget: 20}, shrinkAuditOpts{allowMalformedSeed: true}, func(cand Tape) EvalResult {
 		return EvalResult{Accepted: true, Recorded: cand}
 	})
 	if got := math.Float32frombits(uint32(resCrossFloat.Best.Events[0].UintVal)); got != 0 || math.Signbit(float64(got)) {
@@ -793,5 +793,65 @@ func TestAdaptiveReplayActionPeekSkipAndUnbalancedGuard(t *testing.T) {
 	gotGood := badStr.Runes(1, 5, ir.ASCIIAlphabet())
 	if !utf8.ValidString(gotGood) || gotGood != "aa" {
 		t.Fatalf("bad UTF-8 Runes replay = %q, want \"aa\"", gotGood)
+	}
+}
+
+func TestShrinkMetadataAlignmentPanics(t *testing.T) {
+	expectPanic := func(name string, fn func()) {
+		t.Helper()
+		defer func() {
+			if recover() == nil {
+				t.Fatalf("%s: expected panic, got none", name)
+			}
+		}()
+		fn()
+	}
+
+	// Empty Tape{} (both Events and Meta nil, len 0 == 0) is valid.
+	resEmpty := checkedShrink(t, Tape{}, Config{Budget: 5}, func(Tape) EvalResult { return EvalResult{} })
+	if resEmpty.Trials != 0 || len(resEmpty.Best.Events) != 0 {
+		t.Fatalf("empty Tape Shrink = %+v", resEmpty)
+	}
+
+	// Misaligned initial Tape MUST panic even when Budget <= 0 or eval == nil.
+	for _, tc := range []struct {
+		name string
+		tape Tape
+		cfg  Config
+		eval func(Tape) EvalResult
+	}{
+		{"nil_meta_budget_zero", Tape{Events: []ir.Event{ir.IntEvent(1)}}, Config{Budget: 0}, nil},
+		{"nil_meta_positive_budget", Tape{Events: []ir.Event{ir.IntEvent(1)}}, Config{Budget: 5}, func(Tape) EvalResult { return EvalResult{} }},
+		{"excess_meta", Tape{Events: []ir.Event{ir.IntEvent(1)}, Meta: []EventMeta{{}, {}}}, Config{Budget: 5}, func(Tape) EvalResult { return EvalResult{} }},
+		{"nil_events_nonempty_meta", Tape{Meta: []EventMeta{{}}}, Config{Budget: 0}, nil},
+		{"half_nil_empty_events_budget_zero", Tape{Events: []ir.Event{}}, Config{Budget: 0}, nil},
+		{"half_nil_empty_meta_budget_zero", Tape{Meta: []EventMeta{}}, Config{Budget: 0}, nil},
+		{"half_nil_empty_events_positive_budget", Tape{Events: []ir.Event{}}, Config{Budget: 5}, func(Tape) EvalResult { return EvalResult{} }},
+		{"half_nil_empty_meta_positive_budget", Tape{Meta: []EventMeta{}}, Config{Budget: 5}, func(Tape) EvalResult { return EvalResult{} }},
+	} {
+		expectPanic(tc.name, func() {
+			_ = Shrink(tc.tape, tc.cfg, tc.eval)
+		})
+	}
+
+	// Accepted replay supplying an explicit misaligned Recorded Tape MUST panic immediately,
+	// even if Recorded would otherwise be rejected by compareShrinkTapes or discard taint.
+	validInit := Tape{Events: []ir.Event{ir.IntEvent(10)}, Meta: []EventMeta{IntMeta(0, 20, 0)}}
+	for _, badRec := range []struct {
+		name string
+		rec  Tape
+	}{
+		{"events_without_meta", Tape{Events: []ir.Event{ir.IntEvent(5)}}},
+		{"meta_without_events", Tape{Meta: []EventMeta{IntMeta(0, 20, 0)}}},
+		{"worse_events_without_meta", Tape{Events: []ir.Event{ir.IntEvent(15)}}},
+		{"short_meta", Tape{Events: []ir.Event{ir.IntEvent(5), ir.IntEvent(5)}, Meta: []EventMeta{{}}}},
+		{"half_nil_empty_events", Tape{Events: []ir.Event{}}},
+		{"half_nil_empty_meta", Tape{Meta: []EventMeta{}}},
+	} {
+		expectPanic("recorded_"+badRec.name, func() {
+			_ = Shrink(validInit, Config{Budget: 5}, func(Tape) EvalResult {
+				return EvalResult{Accepted: true, Recorded: badRec.rec}
+			})
+		})
 	}
 }
