@@ -31,6 +31,9 @@ func TestAdaptiveReplaySpanBranchIsolationAndSiblings(t *testing.T) {
 		t.Fatalf("Choice = (%d,%v), want (2,true)", idx, ok)
 	}
 	c.EnterSpan(ir.SpanBranch, "0")
+	if c.IsActive() {
+		t.Fatalf("switched SpanBranch(\"0\") IsActive() = true, want false")
+	}
 	if v := c.Int(0, 100, 5); v != 5 {
 		t.Fatalf("switched arm Int = %d, want shrink target 5", v)
 	}
@@ -38,14 +41,23 @@ func TestAdaptiveReplaySpanBranchIsolationAndSiblings(t *testing.T) {
 		t.Fatalf("switched arm Bool = true, want false")
 	}
 	c.EnterSpan(ir.SpanDraw, "nested")
+	if c.IsActive() {
+		t.Fatalf("nested child under switched SpanBranch IsActive() = true, want false")
+	}
 	if u := c.Uint(10, 50, 10); u != 10 {
 		t.Fatalf("nested inactive Uint = %d, want 10", u)
 	}
 	c.PopSpan()
 	c.PopSpan()
+	if !c.IsActive() {
+		t.Fatalf("after popping switched SpanBranch IsActive() = false, want true")
+	}
 
 	// Sibling SpanDraw("after") MUST still read 42!
 	c.EnterSpan(ir.SpanDraw, "after")
+	if !c.IsActive() {
+		t.Fatalf("matched sibling SpanDraw(\"after\") IsActive() = false, want true")
+	}
 	if v := c.Int(0, 100, 0); v != 42 {
 		t.Fatalf("sibling after switched SpanBranch = %d, want 42", v)
 	}
@@ -53,7 +65,11 @@ func TestAdaptiveReplaySpanBranchIsolationAndSiblings(t *testing.T) {
 		t.Fatalf("missing choice inside sibling = %d, want 12", extra)
 	}
 	c.PopSpan()
+	// Extra PopSpan at root MUST preserve the implicit SpanRoot frame on c.stack!
 	c.PopSpan()
+	if !c.IsActive() || c.Int(0, 100, 17) != 17 {
+		t.Fatalf("extra PopSpan at root corrupted SpanRoot frame")
+	}
 
 	// Two consecutive OneOf/SpanBranch draws in the same parent:
 	// switching OneOf #1 from arm "2" to arm "0" MUST consume and discard SpanBranch("2")
@@ -384,27 +400,69 @@ func TestAdaptiveReplayActionPeekSkipAndUnbalancedGuard(t *testing.T) {
 		ir.PushSpanEvent(ir.SpanCollection, ""),
 		ir.IntEvent(6),
 		ir.BoolEvent(false), // non-span primitive inside collection before SpanAction!
+		// Non-matching SpanElement containing a nested untagged SpanAction MUST be skipped as a whole subtree
+		// (never descending into nested subtrees to steal nested GenPlan SpanActions!).
 		ir.PushSpanEvent(ir.SpanElement, "other"),
+		ir.PushSpanEvent(ir.SpanAction, ""),
+		ir.ChoiceEvent(77),
 		ir.PopSpanEvent(),
-		// Action 0: EvChoice(1) mutated from SpanBranch("2") -> EvChoice MUST win!
+		ir.PopSpanEvent(),
+		// Non-empty-tagged SpanAction (even wrapping a nested untagged SpanAction) MUST be skipped as a whole subtree
+		// in lockstep with EnterSpan(ir.SpanAction, "").
+		ir.PushSpanEvent(ir.SpanAction, "tagged"),
+		ir.PushSpanEvent(ir.SpanBranch, "9"),
+		ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanAction, ""),
+		ir.ChoiceEvent(88),
+		ir.PopSpanEvent(),
+		ir.PopSpanEvent(),
+		// Action 0: EvChoice(1) mutated from SpanBranch("2") -> EvChoice MUST win,
+		// and SkipNextActionSpan MUST skip the entire subtree (both inner primitives/branches and direct/nested SpanActions)!
 		ir.PushSpanEvent(ir.SpanAction, ""),
 		ir.BoolEvent(true),
 		ir.ChoiceEvent(1),
 		ir.PushSpanEvent(ir.SpanBranch, "2"),
 		ir.IntEvent(99),
+		ir.PushSpanEvent(ir.SpanAction, ""),
+		ir.ChoiceEvent(55),
 		ir.PopSpanEvent(),
 		ir.PopSpanEvent(),
-		// Action 1: empty SpanAction (neither EvChoice nor SpanBranch) -> (0, false, true).
+		ir.PushSpanEvent(ir.SpanAction, ""),
+		ir.ChoiceEvent(56),
+		ir.PopSpanEvent(),
+		ir.PopSpanEvent(),
+		// Action 1: empty SpanAction (neither EvChoice nor SpanBranch) followed by a sibling EvChoice
+		// inside SpanCollection -> MUST stay bounded to Action 1's bodyEnd and report (0, false, true).
 		ir.PushSpanEvent(ir.SpanAction, ""),
 		ir.PopSpanEvent(),
-		// Action 2: omitted EvChoice, non-branch child span skipped, multi-digit SpanBranch("14") -> (14, true, true).
+		ir.ChoiceEvent(91),
+		// Action 2: omitted EvChoice, non-branch child span containing inner decoy EvChoice+SpanBranch MUST be skipped,
+		// and SpanBranch("19") containing inner input EvChoice MUST win over inner/trailing EvChoices -> (19, true, true).
 		ir.PushSpanEvent(ir.SpanAction, ""),
 		ir.PushSpanEvent(ir.SpanDraw, "aux"),
+		ir.ChoiceEvent(55),
+		ir.PushSpanEvent(ir.SpanBranch, "5"),
 		ir.PopSpanEvent(),
-		ir.PushSpanEvent(ir.SpanBranch, "14"),
+		ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanBranch, "19"),
+		ir.ChoiceEvent(66),
+		ir.PopSpanEvent(),
+		ir.ChoiceEvent(44),
+		ir.PopSpanEvent(),
+		// Valid inclusive boundary SpanBranch tags: "9", "10", "18446744073709551615" (math.MaxUint64).
+		ir.PushSpanEvent(ir.SpanAction, ""),
+		ir.PushSpanEvent(ir.SpanBranch, "9"),
 		ir.PopSpanEvent(),
 		ir.PopSpanEvent(),
-		// Action 3..6: malformed SpanBranch tags ("", "00", "1a", overflow) -> (0, false, true).
+		ir.PushSpanEvent(ir.SpanAction, ""),
+		ir.PushSpanEvent(ir.SpanBranch, "10"),
+		ir.PopSpanEvent(),
+		ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanAction, ""),
+		ir.PushSpanEvent(ir.SpanBranch, "18446744073709551615"),
+		ir.PopSpanEvent(),
+		ir.PopSpanEvent(),
+		// Malformed SpanBranch tags ("", "00", "01", "/1", ":1", "1/", "1:", "1a", "18446744073709551616", "18446744073709551620") -> (0, false, true).
 		ir.PushSpanEvent(ir.SpanAction, ""),
 		ir.PushSpanEvent(ir.SpanBranch, ""),
 		ir.PopSpanEvent(),
@@ -414,31 +472,81 @@ func TestAdaptiveReplayActionPeekSkipAndUnbalancedGuard(t *testing.T) {
 		ir.PopSpanEvent(),
 		ir.PopSpanEvent(),
 		ir.PushSpanEvent(ir.SpanAction, ""),
-		ir.PushSpanEvent(ir.SpanBranch, "1a"),
+		ir.PushSpanEvent(ir.SpanBranch, "01"),
 		ir.PopSpanEvent(),
+		ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanAction, ""),
+		ir.PushSpanEvent(ir.SpanBranch, "/1"),
+		ir.PopSpanEvent(),
+		ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanAction, ""),
+		ir.PushSpanEvent(ir.SpanBranch, ":1"),
+		ir.PopSpanEvent(),
+		ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanAction, ""),
+		ir.PushSpanEvent(ir.SpanBranch, "1/"),
+		ir.PopSpanEvent(),
+		ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanAction, ""),
+		ir.PushSpanEvent(ir.SpanBranch, "1:"),
+		ir.PopSpanEvent(),
+		ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanAction, ""),
+		ir.PushSpanEvent(ir.SpanBranch, "1a"),
+		ir.ChoiceEvent(7),
+		ir.PopSpanEvent(),
+		ir.ChoiceEvent(8),
 		ir.PopSpanEvent(),
 		ir.PushSpanEvent(ir.SpanAction, ""),
 		ir.PushSpanEvent(ir.SpanBranch, "18446744073709551616"),
 		ir.PopSpanEvent(),
 		ir.PopSpanEvent(),
-		// Action 7: omitted EvChoice, SpanBranch("0") -> (0, true, true).
+		ir.PushSpanEvent(ir.SpanAction, ""),
+		ir.PushSpanEvent(ir.SpanBranch, "18446744073709551620"),
+		ir.PopSpanEvent(),
+		ir.PopSpanEvent(),
+		// Final Action inside SpanCollection: omitted EvChoice, SpanBranch("0") -> (0, true, true).
 		ir.PushSpanEvent(ir.SpanAction, ""),
 		ir.PushSpanEvent(ir.SpanBranch, "0"),
 		ir.IntEvent(7),
 		ir.PopSpanEvent(),
 		ir.PopSpanEvent(),
+		ir.PopSpanEvent(), // closes outer SpanCollection
+		// Outer trailing siblings after SpanCollection MUST NOT leak across top.bodyEnd!
+		ir.PushSpanEvent(ir.SpanAction, ""),
+		ir.PushSpanEvent(ir.SpanBranch, "3"),
+		ir.PopSpanEvent(),
+		ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanDraw, "outer-after"),
+		ir.IntEvent(123),
 		ir.PopSpanEvent(),
 	}
 	c := NewReplayCursor(events)
+	if !c.IsActive() {
+		t.Fatalf("balanced root cursor IsActive() = false, want true")
+	}
 	c.EnterSpan(ir.SpanCollection, "")
+	if !c.IsActive() {
+		t.Fatalf("matched SpanCollection IsActive() = false, want true")
+	}
 	if n := c.Int(0, 10, 0); n != 6 {
 		t.Fatalf("col len = %d, want 6", n)
 	}
+	// PeekNextActionOp MUST be non-advancing and idempotent (leaving preceding BoolEvent(false) readable).
 	if opIdx, valid, has := c.PeekNextActionOp(); !has || !valid || opIdx != 1 {
-		t.Fatalf("Peek 0 (mutated EvChoice) = (%d,%v,%v), want (1,true,true)", opIdx, valid, has)
+		t.Fatalf("Peek 0 first = (%d,%v,%v), want (1,true,true)", opIdx, valid, has)
+	}
+	if b, ok := c.HintBool(); !ok || b {
+		t.Fatalf("HintBool after PeekNextActionOp = (%v,%v), want (false,true)", b, ok)
+	}
+	if opIdx, valid, has := c.PeekNextActionOp(); !has || !valid || opIdx != 1 {
+		t.Fatalf("Peek 0 second (mutated EvChoice) = (%d,%v,%v), want (1,true,true)", opIdx, valid, has)
 	}
 	if !c.SkipNextActionSpan() {
 		t.Fatalf("SkipNextActionSpan 0 failed")
+	}
+	if b, ok := c.HintBool(); ok || b {
+		t.Fatalf("SkipNextActionSpan 0 leaked inner Action 0 BoolEvent: (%v,%v)", b, ok)
 	}
 	if opIdx, valid, has := c.PeekNextActionOp(); !has || valid || opIdx != 0 {
 		t.Fatalf("Peek 1 (empty) = (%d,%v,%v), want (0,false,true)", opIdx, valid, has)
@@ -446,13 +554,21 @@ func TestAdaptiveReplayActionPeekSkipAndUnbalancedGuard(t *testing.T) {
 	if !c.SkipNextActionSpan() {
 		t.Fatalf("SkipNextActionSpan 1 failed")
 	}
-	if opIdx, valid, has := c.PeekNextActionOp(); !has || !valid || opIdx != 14 {
-		t.Fatalf("Peek 2 (SpanBranch 14) = (%d,%v,%v), want (14,true,true)", opIdx, valid, has)
+	if opIdx, valid, has := c.PeekNextActionOp(); !has || !valid || opIdx != 19 {
+		t.Fatalf("Peek 2 (SpanBranch 19) = (%d,%v,%v), want (19,true,true)", opIdx, valid, has)
 	}
 	if !c.SkipNextActionSpan() {
 		t.Fatalf("SkipNextActionSpan 2 failed")
 	}
-	for badIdx := range 4 {
+	for _, wantOp := range []uint64{9, 10, math.MaxUint64} {
+		if opIdx, valid, has := c.PeekNextActionOp(); !has || !valid || opIdx != wantOp {
+			t.Fatalf("Peek boundary %d = (%d,%v,%v), want (%d,true,true)", wantOp, opIdx, valid, has, wantOp)
+		}
+		if !c.SkipNextActionSpan() {
+			t.Fatalf("SkipNextActionSpan boundary %d failed", wantOp)
+		}
+	}
+	for badIdx := range 10 {
 		if opIdx, valid, has := c.PeekNextActionOp(); !has || valid || opIdx != 0 {
 			t.Fatalf("Peek malformed #%d = (%d,%v,%v), want (0,false,true)", badIdx, opIdx, valid, has)
 		}
@@ -473,14 +589,58 @@ func TestAdaptiveReplayActionPeekSkipAndUnbalancedGuard(t *testing.T) {
 	if opIdx, valid, has := c.PeekNextActionOp(); has || valid || opIdx != 0 {
 		t.Fatalf("Peek past end = (%d,%v,%v), want (0,false,false)", opIdx, valid, has)
 	}
+	if !c.IsActive() {
+		t.Fatalf("exhausted active SpanCollection IsActive() = false, want true")
+	}
 	if c.SkipNextActionSpan() {
 		t.Fatalf("SkipNextActionSpan past end returned true")
 	}
+	c.EnterSpan(ir.SpanDraw, "outer-after")
+	if c.IsActive() {
+		t.Fatalf("EnterSpan inside exhausted SpanCollection escaped top.bodyEnd into outer sibling")
+	}
 	c.PopSpan()
+	c.PopSpan() // exits SpanCollection back to SpanRoot
+	if opIdx, valid, has := c.PeekNextActionOp(); !has || !valid || opIdx != 3 {
+		t.Fatalf("root trailing PeekNextActionOp = (%d,%v,%v), want (3,true,true)", opIdx, valid, has)
+	}
+	if !c.SkipNextActionSpan() {
+		t.Fatalf("root trailing SkipNextActionSpan failed")
+	}
+	c.EnterSpan(ir.SpanDraw, "outer-after")
+	if !c.IsActive() || c.Int(0, 200, 0) != 123 {
+		t.Fatalf("root trailing SpanDraw(\"outer-after\") not readable after PopSpan")
+	}
+	c.PopSpan()
+
+	// Nil and empty event slices initialize a balanced active root cursor.
+	for _, emptyEv := range [][]ir.Event{nil, {}} {
+		ec := NewReplayCursor(emptyEv)
+		if !ec.IsActive() {
+			t.Fatalf("empty balanced root cursor IsActive() = false, want true")
+		}
+		if opIdx, valid, has := ec.PeekNextActionOp(); has || valid || opIdx != 0 {
+			t.Fatalf("empty cursor PeekNextActionOp = (%d,%v,%v), want (0,false,false)", opIdx, valid, has)
+		}
+		if ec.SkipNextActionSpan() {
+			t.Fatalf("empty cursor SkipNextActionSpan returned true")
+		}
+		ec.EnterSpan(ir.SpanDraw, "x")
+		if ec.IsActive() {
+			t.Fatalf("empty cursor missing child IsActive() = true, want false")
+		}
+		ec.PopSpan()
+		if !ec.IsActive() {
+			t.Fatalf("empty cursor after PopSpan IsActive() = false, want true")
+		}
+	}
 
 	// Unbalanced PopSpan input falls back to safe inactive cursor.
 	unbal := []ir.Event{ir.PopSpanEvent(), ir.IntEvent(10)}
 	uc := NewReplayCursor(unbal)
+	if uc.IsActive() {
+		t.Fatalf("unbalanced root cursor IsActive() = true, want false")
+	}
 	if v := uc.Int(0, 100, 3); v != 3 {
 		t.Fatalf("unbalanced cursor Int = %d, want default 3", v)
 	}
@@ -491,19 +651,58 @@ func TestAdaptiveReplayActionPeekSkipAndUnbalancedGuard(t *testing.T) {
 		t.Fatalf("inactive cursor SkipNextActionSpan returned true")
 	}
 	uc.EnterSpan(ir.SpanDraw, "x")
+	if uc.IsActive() {
+		t.Fatalf("child under inactive parent IsActive() = true, want false")
+	}
 	uc.PopSpan()
 
 	skipEv := []ir.Event{
 		ir.PushSpanEvent(ir.SpanDraw, "inner"),
+		ir.PushSpanEvent(ir.SpanDraw, "missing"),
+		ir.IntEvent(888),
+		ir.PopSpanEvent(),
 		ir.IntEvent(999),
+		ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanDraw, "later"),
+		ir.IntEvent(777),
 		ir.PopSpanEvent(),
 		ir.IntEvent(11),
 	}
 	sc := NewReplayCursor(skipEv)
 	sc.EnterSpan(ir.SpanDraw, "missing")
+	if sc.IsActive() {
+		t.Fatalf("unmatched direct-child EnterSpan stole nested grandchild IsActive() = true, want false")
+	}
+	sc.PopSpan()
+	if !sc.IsActive() {
+		t.Fatalf("after PopSpan of unmatched child IsActive() = false, want true")
+	}
+	// Neither unmatched EnterSpan(SpanDraw, "missing") nor unmatched EnterSpan(SpanBranch, "0")
+	// may consume non-matching sibling SpanDraw("inner").
+	sc.EnterSpan(ir.SpanBranch, "0")
+	if sc.IsActive() {
+		t.Fatalf("unmatched SpanBranch IsActive() = true, want false")
+	}
+	sc.PopSpan()
+	sc.EnterSpan(ir.SpanDraw, "inner")
+	if !sc.IsActive() || sc.Int(0, 2000, 0) != 999 {
+		t.Fatalf("unmatched EnterSpan consumed SpanDraw(\"inner\")")
+	}
 	sc.PopSpan()
 	if v := sc.Int(0, 100, 0); v != 11 {
-		t.Fatalf("nextPrimitive after missing span = %d, want 11", v)
+		t.Fatalf("nextPrimitive after SpanDraw(\"inner\") = %d, want 11", v)
+	}
+
+	// Non-SpanBranch EnterSpan skips non-matching direct-child SpanDraw("inner")
+	// to match subsequent sibling SpanDraw("later").
+	scLater := NewReplayCursor(skipEv)
+	scLater.EnterSpan(ir.SpanDraw, "later")
+	if !scLater.IsActive() || scLater.Int(0, 2000, 0) != 777 {
+		t.Fatalf("EnterSpan(SpanDraw, \"later\") failed to skip non-matching sibling")
+	}
+	scLater.PopSpan()
+	if v := scLater.Int(0, 100, 0); v != 11 {
+		t.Fatalf("nextPrimitive after SpanDraw(\"later\") = %d, want 11", v)
 	}
 
 	openEv := []ir.Event{
@@ -516,6 +715,20 @@ func TestAdaptiveReplayActionPeekSkipAndUnbalancedGuard(t *testing.T) {
 		t.Fatalf("open prefix span Int = %d, want 33", v)
 	}
 	oc.PopSpan()
+
+	openAct := NewReplayCursor([]ir.Event{
+		ir.PushSpanEvent(ir.SpanAction, ""),
+		ir.BoolEvent(true),
+	})
+	if opIdx, valid, has := openAct.PeekNextActionOp(); !has || valid || opIdx != 0 {
+		t.Fatalf("open prefix SpanAction PeekNextActionOp = (%d,%v,%v), want (0,false,true)", opIdx, valid, has)
+	}
+	if !openAct.SkipNextActionSpan() {
+		t.Fatalf("open prefix SpanAction SkipNextActionSpan returned false")
+	}
+	if opIdx, valid, has := openAct.PeekNextActionOp(); has || valid || opIdx != 0 {
+		t.Fatalf("open prefix SpanAction post-skip PeekNextActionOp = (%d,%v,%v), want (0,false,false)", opIdx, valid, has)
+	}
 
 	rng := rand.New(rand.NewPCG(1, 2))
 	ts := NewTargetScheduler(TargetConfig{})

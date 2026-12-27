@@ -61,44 +61,57 @@ func (c *ReplayCursor) spanBounds(pushIdx int) (bodyEnd, spanEnd int) {
 	return len(c.events), len(c.events)
 }
 
+func (c *ReplayCursor) findDirectChildSpan(kind ir.SpanKind, tag string) (pushIdx, bodyEnd, spanEnd int, found, tagMatched bool) {
+	top := &c.stack[len(c.stack)-1]
+	if !top.active {
+		return 0, 0, 0, false, false
+	}
+	for scan := top.pos; scan < top.bodyEnd; {
+		ev := c.events[scan]
+		if ev.Kind == ir.EvPushSpan {
+			bEnd, sEnd := c.spanBounds(scan)
+			if ev.SpanKind == kind {
+				if ev.Tag == tag {
+					return scan, bEnd, sEnd, true, true
+				}
+				if kind == ir.SpanBranch {
+					return scan, bEnd, sEnd, true, false
+				}
+			}
+			scan = sEnd
+			continue
+		}
+		scan++
+	}
+	return 0, 0, 0, false, false
+}
+
 // EnterSpan enters the next matching direct child span of the current replay
 // frame. When entering SpanBranch, a mismatched SpanBranch tag at the current
 // position consumes that replaced arm's subtree and enters an inactive frame
 // (so draws inside the new arm default to shrink targets while subsequent
 // siblings remain aligned).
 func (c *ReplayCursor) EnterSpan(kind ir.SpanKind, tag string) {
-	top := &c.stack[len(c.stack)-1]
-	if !top.active {
-		c.stack = append(c.stack, replayFrame{active: false})
-		return
-	}
-	scan := top.pos
-	for scan < top.bodyEnd {
-		ev := c.events[scan]
-		if ev.Kind == ir.EvPushSpan {
-			bodyEnd, spanEnd := c.spanBounds(scan)
-			if ev.SpanKind == kind {
-				if ev.Tag == tag {
-					top.pos = spanEnd
-					c.stack = append(c.stack, replayFrame{
-						active:  true,
-						pos:     scan + 1,
-						bodyEnd: bodyEnd,
-					})
-					return
-				}
-				if kind == ir.SpanBranch {
-					top.pos = spanEnd
-					c.stack = append(c.stack, replayFrame{active: false})
-					return
-				}
-			}
-			scan = spanEnd
-			continue
+	pushIdx, bodyEnd, spanEnd, found, tagMatched := c.findDirectChildSpan(kind, tag)
+	if found {
+		c.stack[len(c.stack)-1].pos = spanEnd
+		if tagMatched {
+			c.stack = append(c.stack, replayFrame{
+				active:  true,
+				pos:     pushIdx + 1,
+				bodyEnd: bodyEnd,
+			})
+			return
 		}
-		scan++
 	}
 	c.stack = append(c.stack, replayFrame{active: false})
+}
+
+// IsActive reports whether the current replay frame matched a recorded span in
+// the replay stream (as opposed to an inactive frame entered on a missing or
+// switched branch whose draws default to shrink targets).
+func (c *ReplayCursor) IsActive() bool {
+	return c.stack[len(c.stack)-1].active
 }
 
 // PopSpan exits the active replay span frame pushed by EnterSpan.
@@ -108,27 +121,6 @@ func (c *ReplayCursor) PopSpan() {
 	}
 }
 
-func (c *ReplayCursor) findNextActionSpanPos() (int, bool) {
-	top := &c.stack[len(c.stack)-1]
-	if !top.active {
-		return 0, false
-	}
-	scan := top.pos
-	for scan < top.bodyEnd {
-		ev := c.events[scan]
-		if ev.Kind == ir.EvPushSpan {
-			if ev.SpanKind == ir.SpanAction {
-				return scan, true
-			}
-			_, spanEnd := c.spanBounds(scan)
-			scan = spanEnd
-			continue
-		}
-		scan++
-	}
-	return 0, false
-}
-
 func parseCanonicalUintTag(tag string) (uint64, bool) {
 	if len(tag) == 0 {
 		return 0, false
@@ -136,7 +128,7 @@ func parseCanonicalUintTag(tag string) (uint64, bool) {
 	if tag == "0" {
 		return 0, true
 	}
-	if tag[0] < '1' || tag[0] > '9' {
+	if tag[0] == '0' {
 		return 0, false
 	}
 	var v uint64
@@ -164,11 +156,10 @@ func parseCanonicalUintTag(tag string) (uint64, bool) {
 // returns (0, false, true) when a SpanAction exists whose operation index is
 // missing or unparseable; otherwise returns (opIdx, true, true).
 func (c *ReplayCursor) PeekNextActionOp() (opIdx uint64, validOp bool, hasAction bool) {
-	actionPos, ok := c.findNextActionSpanPos()
+	actionPos, bodyEnd, _, ok, _ := c.findDirectChildSpan(ir.SpanAction, "")
 	if !ok {
 		return 0, false, false
 	}
-	bodyEnd, _ := c.spanBounds(actionPos)
 	for scan := actionPos + 1; scan < bodyEnd; {
 		ev := c.events[scan]
 		if ev.Kind == ir.EvPushSpan {
@@ -191,11 +182,10 @@ func (c *ReplayCursor) PeekNextActionOp() (opIdx uint64, validOp bool, hasAction
 // SkipNextActionSpan advances past the next direct SpanAction child inside the
 // active replay frame (used during shrink-time precondition drop).
 func (c *ReplayCursor) SkipNextActionSpan() bool {
-	actionPos, ok := c.findNextActionSpanPos()
+	_, _, spanEnd, ok, _ := c.findDirectChildSpan(ir.SpanAction, "")
 	if !ok {
 		return false
 	}
-	_, spanEnd := c.spanBounds(actionPos)
 	c.stack[len(c.stack)-1].pos = spanEnd
 	return true
 }
