@@ -174,6 +174,7 @@ type choiceTreeHooks struct {
 	digestKeys    func() int
 
 	mark         func(w *WalkCursor) Mark
+	rewind       func(w *WalkCursor, m Mark) bool
 	rewindReject func(w *WalkCursor, m Mark) bool
 	abort        func(w *WalkCursor)
 	commit       func(w *WalkCursor)
@@ -199,6 +200,7 @@ func prodChoiceTreeHooks(raw *Tree) choiceTreeHooks {
 		internalNodes: raw.InternalNodes,
 		digestKeys:    raw.DigestKeys,
 		mark:          func(w *WalkCursor) Mark { return w.Mark() },
+		rewind:        func(w *WalkCursor, m Mark) bool { return w.Rewind(m) },
 		rewindReject:  func(w *WalkCursor, m Mark) bool { return w.RewindReject(m) },
 		abort:         func(w *WalkCursor) { w.Abort() },
 		commit:        func(w *WalkCursor) { w.Commit() },
@@ -386,14 +388,13 @@ func (ct *checkedTree) recordCommittedPath(steps []string, pending []pendingChoi
 }
 
 type checkedCursor struct {
-	ct              *checkedTree
-	raw             *WalkCursor
-	mustExh         bool
-	aborted         bool
-	abortExhSnap    bool
-	abortInternSnap int
-	steps           []string
-	pendingChoices  []pendingChoiceStep
+	ct             *checkedTree
+	raw            *WalkCursor
+	mustExh        bool
+	aborted        bool
+	abortSnap      trieStateSnap
+	steps          []string
+	pendingChoices []pendingChoiceStep
 }
 
 func (w *checkedCursor) assertActiveCursor(where string) {
@@ -445,13 +446,153 @@ func (w *checkedCursor) Mark() checkedMark {
 	}
 }
 
+func (w *checkedCursor) validateMarkBounds(where string, m checkedMark) {
+	w.ct.r.Helper()
+	if m.stepLen > len(w.steps) || m.choicesLen > len(w.pendingChoices) {
+		w.ct.r.Fatalf("%s mark (%d,%d) exceeds current cursor lengths (%d,%d)",
+			where, m.stepLen, m.choicesLen, len(w.steps), len(w.pendingChoices))
+	}
+}
+
+func (w *checkedCursor) verifyLocalExhausted(where string, localExh, rootExh bool) {
+	w.ct.r.Helper()
+	if len(w.steps) == 0 && localExh != rootExh {
+		w.ct.r.Fatalf("%s at root reported localExhausted=%v while Exhausted()=%v",
+			where, localExh, rootExh)
+	}
+	if !localExh {
+		return
+	}
+	pref := strings.Join(w.steps, "|")
+	hasCommitted := false
+	for p := range w.ct.distinctPaths {
+		if pref == "" || p == pref || strings.HasPrefix(p, pref+"|") {
+			hasCommitted = true
+			break
+		}
+	}
+	if !hasCommitted {
+		w.ct.r.Fatalf("%s at prefix %q reported localExhausted=true with zero committed paths in subtree",
+			where, pref)
+	}
+	for childPref, obs := range w.ct.choiceNodes {
+		if obs.diverged {
+			continue
+		}
+		inSubtree := pref == "" || childPref == pref || strings.HasPrefix(childPref, pref+"|")
+		if !inSubtree {
+			continue
+		}
+		for _, arm := range obs.posArms {
+			if !obs.visited[arm] {
+				w.ct.r.Fatalf("%s at prefix %q reported localExhausted=true while descendant %q positive-weight arm %d (swarmMasked=%v) remains unvisited",
+					where, pref, childPref, arm, obs.masked[arm])
+			}
+		}
+	}
+}
+
+func mixTrieU64(h, x uint64) uint64 {
+	h ^= x
+	h *= 1099511628211
+	return h ^ (h >> 32)
+}
+
+func mixTrieBool(h uint64, b bool) uint64 {
+	if b {
+		return mixTrieU64(h, 1)
+	}
+	return mixTrieU64(h, 0)
+}
+
+func rawTrieDigest(t *Tree) uint64 {
+	if t == nil {
+		return 0
+	}
+	h := mixTrieU64(14695981039346656037, uint64(t.root))
+	h = mixTrieU64(h, uint64(len(t.nodes)))
+	h = mixTrieU64(h, uint64(len(t.prefixSlab)))
+	h = mixTrieU64(h, uint64(len(t.zeroSlab)))
+	for _, s := range t.prefixSlab {
+		h = mixTrieU64(h, uint64(s.key))
+		h = mixTrieU64(h, s.domLo)
+		h = mixTrieU64(h, s.domHi)
+		h = mixTrieU64(h, uint64(s.zeroOff))
+		h = mixTrieU64(h, uint64(s.zeroLen))
+		h = mixTrieBool(h, s.finite)
+		h = mixTrieBool(h, s.isValue)
+	}
+	for _, z := range t.zeroSlab {
+		h = mixTrieU64(h, z)
+	}
+	for i := range t.nodes {
+		nd := &t.nodes[i]
+		h = mixTrieBool(h, nd.isLeaf)
+		h = mixTrieBool(h, nd.branchExh)
+		h = mixTrieBool(h, nd.exhausted)
+		h = mixTrieBool(h, nd.finite)
+		h = mixTrieBool(h, nd.isValue)
+		h = mixTrieBool(h, nd.hasExhausted)
+		h = mixTrieU64(h, uint64(nd.prefixOff))
+		h = mixTrieU64(h, uint64(nd.prefixLen))
+		h = mixTrieU64(h, nd.domLo)
+		h = mixTrieU64(h, nd.domHi)
+		for _, e := range nd.smallEdges {
+			h = mixTrieU64(h, uint64(e.key))
+			h = mixTrieU64(h, uint64(e.child))
+		}
+		var bigMix uint64
+		for k, ch := range nd.bigEdges {
+			bigMix ^= mixTrieU64(uint64(k)+0x9e3779b97f4a7c15, uint64(ch))
+		}
+		h = mixTrieU64(h, uint64(len(nd.bigEdges)))
+		h = mixTrieU64(h, bigMix)
+		for _, iv := range nd.exhaustedInts.spans {
+			h = mixTrieU64(h, iv.Lo)
+			h = mixTrieU64(h, iv.Hi)
+		}
+	}
+	return h
+}
+
+type trieStateSnap struct {
+	exhausted     bool
+	internalNodes int
+	digestKeys    int
+	rawDigest     uint64
+}
+
+func (ct *checkedTree) snapshotTrie(where string) trieStateSnap {
+	ct.r.Helper()
+	return trieStateSnap{
+		exhausted:     ct.auditExhausted(where),
+		internalNodes: ct.hooks.internalNodes(),
+		digestKeys:    ct.hooks.digestKeys(),
+		rawDigest:     rawTrieDigest(ct.raw),
+	}
+}
+
+func (w *checkedCursor) Rewind(m checkedMark) bool {
+	w.ct.r.Helper()
+	w.assertActiveCursor("Rewind")
+	w.validateMarkBounds("Rewind", m)
+	snapBefore := w.ct.snapshotTrie("Rewind:pre")
+	localExh := w.ct.hooks.rewind(w.raw, m.raw)
+	w.steps = w.steps[:m.stepLen]
+	w.pendingChoices = w.pendingChoices[:m.choicesLen]
+	w.assertStepAlignment("Rewind")
+	snapAfter := w.ct.snapshotTrie("Rewind:post")
+	if snapAfter != snapBefore {
+		w.ct.r.Fatalf("Rewind mutated trie state: %+v -> %+v", snapBefore, snapAfter)
+	}
+	w.verifyLocalExhausted("Rewind", localExh, snapAfter.exhausted)
+	return localExh
+}
+
 func (w *checkedCursor) RewindReject(m checkedMark) bool {
 	w.ct.r.Helper()
 	w.assertActiveCursor("RewindReject")
-	if m.stepLen > len(w.steps) || m.choicesLen > len(w.pendingChoices) {
-		w.ct.r.Fatalf("RewindReject mark (%d,%d) exceeds current cursor lengths (%d,%d)",
-			m.stepLen, m.choicesLen, len(w.steps), len(w.pendingChoices))
-	}
+	w.validateMarkBounds("RewindReject", m)
 	rejectedSteps := slices.Clone(w.steps)
 	rejectedChoices := slices.Clone(w.pendingChoices)
 	localExh := w.ct.hooks.rewindReject(w.raw, m.raw)
@@ -459,44 +600,24 @@ func (w *checkedCursor) RewindReject(m checkedMark) bool {
 	w.pendingChoices = w.pendingChoices[:m.choicesLen]
 	w.assertStepAlignment("RewindReject")
 	w.ct.recordCommittedPath(rejectedSteps, rejectedChoices, "RewindReject")
-	if localExh {
-		pref := strings.Join(w.steps, "|")
-		for childPref, obs := range w.ct.choiceNodes {
-			if obs.diverged {
-				continue
-			}
-			inSubtree := pref == "" || childPref == pref || strings.HasPrefix(childPref, pref+"|")
-			if !inSubtree {
-				continue
-			}
-			for _, arm := range obs.posArms {
-				if !obs.visited[arm] {
-					w.ct.r.Fatalf("RewindReject at prefix %q reported localExhausted=true while descendant %q positive-weight arm %d (swarmMasked=%v) remains unvisited",
-						pref, childPref, arm, obs.masked[arm])
-				}
-			}
-		}
-	}
+	rootExh := w.ct.auditExhausted("RewindReject:post")
+	w.verifyLocalExhausted("RewindReject", localExh, rootExh)
 	return localExh
 }
 
 func (w *checkedCursor) Abort() {
 	w.ct.r.Helper()
 	w.assertActiveCursor("Abort")
-	exhBefore := w.ct.auditExhausted("Abort:pre")
-	internBefore := w.ct.hooks.internalNodes()
+	snapBefore := w.ct.snapshotTrie("Abort:pre")
 	w.ct.hooks.abort(w.raw)
 	w.aborted = true
-	w.abortExhSnap = exhBefore
-	w.abortInternSnap = internBefore
+	w.abortSnap = snapBefore
 	w.steps = w.steps[:0]
 	w.pendingChoices = w.pendingChoices[:0]
 	w.assertStepAlignment("Abort")
-	exhAfter := w.ct.auditExhausted("Abort:post")
-	internAfter := w.ct.hooks.internalNodes()
-	if exhAfter != exhBefore || internAfter != internBefore {
-		w.ct.r.Fatalf("Abort mutated trie state: exhausted %v->%v, internalNodes %d->%d",
-			exhBefore, exhAfter, internBefore, internAfter)
+	snapAfter := w.ct.snapshotTrie("Abort:post")
+	if snapAfter != snapBefore {
+		w.ct.r.Fatalf("Abort mutated trie state: %+v -> %+v", snapBefore, snapAfter)
 	}
 }
 
@@ -505,11 +626,9 @@ func (w *checkedCursor) Commit() {
 	w.assertActiveCursor("Commit")
 	if w.aborted {
 		w.ct.hooks.commit(w.raw)
-		exhAfter := w.ct.auditExhausted("Commit(after Abort)")
-		internAfter := w.ct.hooks.internalNodes()
-		if exhAfter != w.abortExhSnap || internAfter != w.abortInternSnap {
-			w.ct.r.Fatalf("Commit after Abort mutated trie state: exhausted %v->%v, internalNodes %d->%d",
-				w.abortExhSnap, exhAfter, w.abortInternSnap, internAfter)
+		snapAfter := w.ct.snapshotTrie("Commit(after Abort)")
+		if snapAfter != w.abortSnap {
+			w.ct.r.Fatalf("Commit after Abort mutated trie state: %+v -> %+v", w.abortSnap, snapAfter)
 		}
 		return
 	}
@@ -1219,7 +1338,7 @@ func auditExhaustGrammar(r ctFailReporter, ct *checkedTree, g *genGrammarNode, b
 		if cfg.hints && (trials%2 == 0) {
 			w.SetHint(randomAdversarialHint(hintRNG))
 		}
-		tr, ok, capAb := evalGrammarOnCheckedCursor(r, g, w, cfg.mustExh, cfg.retryCap, cfg.swarm, swarmRNG)
+		tr, ok, _ := evalGrammarOnCheckedCursor(r, g, w, cfg.mustExh, cfg.retryCap, cfg.swarm, swarmRNG)
 		if ok {
 			w.Commit()
 			if gotAccepted[tr] {
@@ -1238,7 +1357,7 @@ func auditExhaustGrammar(r ctFailReporter, ct *checkedTree, g *genGrammarNode, b
 				r.Fatalf("%s (MustExhaust) trial %d: rejected leaf %q absent from BruteForceTree", cfg.name, trials, tr)
 			}
 			gotRejected[tr] = true
-		} else if !capAb {
+		} else {
 			w.Abort()
 		}
 		trials++
@@ -1367,7 +1486,16 @@ func evalGrammarOnCheckedCursor(
 			mark := w.Mark()
 			ct, ok, capAb := evalGrammarOnCheckedCursor(r, g.child, w, false, retryCap, useSwarm, swarmRNG)
 			if capAb {
-				return fmt.Sprintf("Fl(%s)", ct), false, true
+				if w.Rewind(mark) {
+					r.Fatalf("Rewind after inner retry-cap unwind unexpectedly reported localExhausted=true")
+				}
+				if attempt+1 == retryCap {
+					if wasHint {
+						w.SetHintEnabled(true)
+					}
+					return fmt.Sprintf("Fl(%s)/CAP", ct), false, true
+				}
+				continue
 			}
 			if ok && int(traceHashParity(ct)%uint64(g.rejectMod)) != g.rejectRem {
 				if wasHint {
@@ -1385,7 +1513,9 @@ func evalGrammarOnCheckedCursor(
 				return fmt.Sprintf("Fl(%s)/REJ", ct), false, false
 			}
 			if attempt+1 == retryCap {
-				w.Abort()
+				if wasHint {
+					w.SetHintEnabled(true)
+				}
 				return fmt.Sprintf("Fl(%s)/CAP", ct), false, true
 			}
 		}
@@ -1428,6 +1558,10 @@ func TestChoiceTreeHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 		w0 := ct.StartTrial(rng, 0, 2, false)
 		m := w0.Mark()
 		_, _ = w0.ChooseBool(0.5)
+		if w0.Rewind(m) {
+			r.Fatalf("baseline Rewind on uncommitted tree reported localExhausted=true")
+		}
+		_, _ = w0.ChooseBool(0.5)
 		_ = w0.RewindReject(m)
 		_, _ = w0.ChooseChoice([]uint32{0, 1, 1}, []bool{false, true, false}, 0)
 		_, _ = w0.ChooseBytes(260, 260, LenSmall, ir.FullByteAlphabet())
@@ -1437,6 +1571,35 @@ func TestChoiceTreeHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 		_, _ = w1.ChooseInt(-2, 2, 0, DistBiased)
 		w1.Abort()
 		w1.Commit()
+
+		// Positive root & exact-leaf Rewind baseline controls:
+		// 1. Exhausted 2-leaf Bool tree reports Rewind(rootMark) == true.
+		// 2. Exact leaf path ("U(0)") committed without child steps reports Rewind(mAtU0) == true.
+		ctBool := newCheckedTreeWithReporter(r)
+		for i := range 2 {
+			wb := ctBool.StartTrial(rng, i, 2, true)
+			_, _ = wb.ChooseBool(0.5)
+			wb.Commit()
+		}
+		wbRoot := ctBool.StartTrial(rng, 2, 0, false)
+		if !wbRoot.Rewind(wbRoot.Mark()) {
+			r.Fatalf("baseline Rewind at exhausted root returned false")
+		}
+		wbRoot.Abort()
+
+		ctExact := newCheckedTreeWithReporter(r)
+		we0 := ctExact.StartTrial(rng, 0, 10, false)
+		_, _ = we0.ChooseUint(0, 1, 0, DistBiased) // commits exact "U(0)"
+		we0.Commit()
+		we1 := ctExact.StartTrial(rng, 1, 10, false)
+		we1.SetHint(&stubHintSource{uints: []uint64{0}})
+		// Step manually onto "U(0)" via advance so we sit at exact committed leaf "U(0)" and Rewind(m) == true.
+		we1.raw.advance(prefixStep{key: 0, domLo: 0, domHi: 1, finite: true})
+		we1.steps = append(we1.steps, "U(0)")
+		if !we1.Rewind(we1.Mark()) {
+			r.Fatalf("baseline Rewind at exact committed leaf \"U(0)\" returned false")
+		}
+		we1.Abort()
 
 		bf := enumerateBruteForceTree(r, intGrammar)
 		ctExh := newCheckedTreeWithReporter(r)
@@ -1596,7 +1759,7 @@ func TestChoiceTreeHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 		}
 		ct := newCheckedTreeWithHooks(r, raw, hooks)
 		w := ct.StartTrial(rng, 0, 10, false)
-		_, _ = w.ChooseUint(0, 3, 0, DistUniform) // U(0), keeping sibling root values 1..3 unexhausted
+		_, _ = w.ChooseUint(0, 3, 0, DistBiased) // U(0), keeping sibling root values 1..3 unexhausted
 		m := w.Mark()
 		_, _ = w.ChooseBool(0.5) // B(false) on boundary trial 0
 		_, _ = w.ChooseChoice([]uint32{0, 1, 1}, []bool{false, true, false}, 0)
@@ -1634,6 +1797,245 @@ func TestChoiceTreeHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 		wOld := ct.StartTrial(rng, 0, 0, false)
 		_ = ct.StartTrial(rng, 1, 0, false)
 		_, _ = wOld.ChooseBool(0.5)
+	})
+
+	// 6f. Invalid mark bounds passed to Rewind (stepLen or choicesLen exceeding current cursor depth).
+	mustDetect("invalid_rewind_mark_step_bounds", "Rewind mark (2,0) exceeds current cursor lengths (1,0)", func(r ctFailReporter) {
+		ct := newCheckedTreeWithReporter(r)
+		w := ct.StartTrial(rng, 0, 0, false)
+		_, _ = w.ChooseBool(0.5)
+		_ = w.Rewind(checkedMark{stepLen: 2})
+	})
+	mustDetect("invalid_rewind_mark_choice_bounds", "Rewind mark (0,2) exceeds current cursor lengths (1,1)", func(r ctFailReporter) {
+		ct := newCheckedTreeWithReporter(r)
+		w := ct.StartTrial(rng, 0, 0, false)
+		_, _ = w.ChooseChoice([]uint32{1, 1}, nil, 0)
+		_ = w.Rewind(checkedMark{choicesLen: 2})
+	})
+
+	// 6g. Non-committing Rewind illegally mutating Tree state (exhausted, internalNodes, leaf allocation on an already-split branch, or in-place branchExh).
+	mustDetect("rewind_illegal_trie_exhaustion_mutation", "Rewind mutated trie state", func(r ctFailReporter) {
+		raw := NewTree()
+		hooks := prodChoiceTreeHooks(raw)
+		rewound := false
+		hooks.rewind = func(w *WalkCursor, m Mark) bool {
+			res := w.Rewind(m)
+			rewound = true
+			return res
+		}
+		hooks.exhausted = func() bool {
+			return rewound
+		}
+		ct := newCheckedTreeWithHooks(r, raw, hooks)
+		w := ct.StartTrial(rng, 0, 0, false)
+		m := w.Mark()
+		_ = w.Rewind(m)
+	})
+	mustDetect("rewind_illegal_trie_internal_node_mutation", "Rewind mutated trie state", func(r ctFailReporter) {
+		raw := NewTree()
+		hooks := prodChoiceTreeHooks(raw)
+		rewound := false
+		hooks.rewind = func(w *WalkCursor, m Mark) bool {
+			rewound = true
+			return w.Rewind(m)
+		}
+		hooks.internalNodes = func() int {
+			if rewound {
+				return raw.InternalNodes() + 1
+			}
+			return raw.InternalNodes()
+		}
+		ct := newCheckedTreeWithHooks(r, raw, hooks)
+		w := ct.StartTrial(rng, 0, 0, false)
+		_, _ = w.ChooseBool(0.5)
+		w.Commit()
+		w2 := ct.StartTrial(rng, 1, 0, false)
+		m := w2.Mark()
+		_, _ = w2.ChooseBool(0.5)
+		_ = w2.Rewind(m)
+	})
+	mustDetect("rewind_illegal_existing_branch_leaf_commit", "Rewind mutated trie state", func(r ctFailReporter) {
+		raw := NewTree()
+		hooks := prodChoiceTreeHooks(raw)
+		hooks.rewind = func(w *WalkCursor, m Mark) bool {
+			return w.RewindReject(m) // commits C(2) under already-split 4-arm root (exhausted=false, internalNodes=1, nodesLen 3->4)!
+		}
+		ct := newCheckedTreeWithHooks(r, raw, hooks)
+		for i := range 2 {
+			wi := ct.StartTrial(rng, i, 10, false)
+			_, _ = wi.ChooseChoice([]uint32{1, 1, 1, 1}, nil, 0)
+			wi.Commit()
+		}
+		w2 := ct.StartTrial(rng, 2, 10, false)
+		m := w2.Mark()
+		_, _ = w2.ChooseChoice([]uint32{1, 1, 1, 1}, nil, 0)
+		_ = w2.Rewind(m)
+	})
+	mustDetect("rewind_illegal_inplace_branchExh_flip", "Rewind mutated trie state", func(r ctFailReporter) {
+		// Build an internal root with prefixLen == 1 ([U(0)]) and 3 children (2 committed, 1 open -> branchExh == false):
+		raw := NewTree()
+		hooks := prodChoiceTreeHooks(raw)
+		hooks.rewind = func(w *WalkCursor, m Mark) bool {
+			res := w.Rewind(m)
+			raw.nodes[raw.root].branchExh = true // prefixLen==1 so Exhausted() stays false and nodesLen/internalNodes stay unchanged!
+			return res
+		}
+		ct := newCheckedTreeWithHooks(r, raw, hooks)
+		for i := range 2 {
+			wi := ct.StartTrial(rng, i, 0, false)
+			wi.SetHint(&stubHintSource{uints: []uint64{0, uint64(i)}})
+			_, _ = wi.ChooseUint(0, 3, 0, DistUniform)
+			_, _ = wi.ChooseUint(0, 2, 0, DistUniform)
+			wi.Commit()
+		}
+		w3 := ct.StartTrial(rng, 2, 0, false)
+		w3.SetHint(&stubHintSource{uints: []uint64{0, 2}})
+		_, _ = w3.ChooseUint(0, 3, 0, DistUniform)
+		m := w3.Mark()
+		_, _ = w3.ChooseUint(0, 2, 0, DistUniform)
+		_ = w3.Rewind(m)
+	})
+	mustDetect("rewind_illegal_digest_keys_mutation", "Rewind mutated trie state", func(r ctFailReporter) {
+		raw := NewTree()
+		hooks := prodChoiceTreeHooks(raw)
+		rewound := false
+		hooks.rewind = func(w *WalkCursor, m Mark) bool {
+			rewound = true
+			return w.Rewind(m)
+		}
+		hooks.digestKeys = func() int {
+			if rewound {
+				return raw.DigestKeys() + 1
+			}
+			return raw.DigestKeys()
+		}
+		ct := newCheckedTreeWithHooks(r, raw, hooks)
+		w := ct.StartTrial(rng, 0, 0, false)
+		m := w.Mark()
+		_ = w.Rewind(m)
+	})
+	mustDetect("rewind_illegal_inplace_interval_edge_exhaustion", "Rewind mutated trie state", func(r ctFailReporter) {
+		// 4-way branch [0..3] with {0, 1} committed and {2, 3} open (exhausted=false, internalNodes=1, branchExh=false):
+		// illegally marking edge 2 in root.exhaustedInts during Rewind leaves 3 open so branchExh stays false,
+		// and MUST be caught by rawTrieDigest!
+		raw := NewTree()
+		hooks := prodChoiceTreeHooks(raw)
+		hooks.rewind = func(w *WalkCursor, m Mark) bool {
+			res := w.Rewind(m)
+			raw.markChildExhausted(raw.root, 2)
+			return res
+		}
+		ct := newCheckedTreeWithHooks(r, raw, hooks)
+		for i := range 2 {
+			wi := ct.StartTrial(rng, i, 0, false)
+			wi.SetHint(&stubHintSource{uints: []uint64{uint64(i)}})
+			_, _ = wi.ChooseUint(0, 3, 0, DistUniform)
+			wi.Commit()
+		}
+		w2 := ct.StartTrial(rng, 2, 0, false)
+		w2.SetHint(&stubHintSource{uints: []uint64{2}})
+		m := w2.Mark()
+		_, _ = w2.ChooseUint(0, 3, 0, DistUniform)
+		_ = w2.Rewind(m)
+	})
+
+	// 6h. Premature localExhausted=true from Rewind when zero paths in the rewound subtree were ever committed
+	// (even when a sibling subtree "U(1)|B(false)" is already committed in distinctPaths!).
+	mustDetect("rewind_premature_uncommitted_exhaustion", "Rewind at prefix \"U(0)\" reported localExhausted=true with zero committed paths in subtree", func(r ctFailReporter) {
+		raw := NewTree()
+		hooks := prodChoiceTreeHooks(raw)
+		hooks.rewind = func(w *WalkCursor, m Mark) bool {
+			_ = w.Rewind(m)
+			return true
+		}
+		ct := newCheckedTreeWithHooks(r, raw, hooks)
+		wSib := ct.StartTrial(rng, 0, 0, false)
+		wSib.SetHint(&stubHintSource{uints: []uint64{1}, bools: []bool{false}})
+		_, _ = wSib.ChooseUint(0, 3, 0, DistUniform)
+		_, _ = wSib.ChooseBool(0.5)
+		wSib.Commit()
+
+		w := ct.StartTrial(rng, 1, 0, false)
+		w.SetHint(&stubHintSource{uints: []uint64{0}})
+		_, _ = w.ChooseUint(0, 3, 0, DistUniform)
+		m := w.Mark()
+		_, _ = w.ChooseBool(0.5)
+		_ = w.Rewind(m)
+	})
+
+	// 6i. Premature localExhausted=true from Rewind when a committed descendant Choice node still has an unvisited positive-weight arm.
+	mustDetect("rewind_premature_partial_subtree_exhaustion", "Rewind at prefix \"U(0)\" reported localExhausted=true while descendant \"U(0)|B(false)\"", func(r ctFailReporter) {
+		raw := NewTree()
+		hooks := prodChoiceTreeHooks(raw)
+		hooks.rewind = func(w *WalkCursor, m Mark) bool {
+			_ = w.Rewind(m)
+			return true
+		}
+		ct := newCheckedTreeWithHooks(r, raw, hooks)
+		w := ct.StartTrial(rng, 0, 10, false)
+		_, _ = w.ChooseUint(0, 3, 0, DistBiased) // U(0)
+		mOuter := w.Mark()
+		_, _ = w.ChooseBool(0.5) // B(false)
+		mInner := w.Mark()
+		_, _ = w.ChooseChoice([]uint32{0, 1, 1}, []bool{false, true, false}, 0)
+		_ = w.RewindReject(mInner) // commits U(0)|B(false)|C(1), leaving arm 2 unvisited!
+		_ = w.Rewind(mOuter)
+	})
+
+	// 6j. Root localExhausted != Exhausted() mismatch (both false-positive on non-Choice tree with 1 of 4 leaves committed,
+	//     and false-negative at exhausted root) plus pendingChoices rollback across Rewind.
+	mustDetect("rewind_root_false_positive_local_exhausted", "Rewind at root reported localExhausted=true while Exhausted()=false", func(r ctFailReporter) {
+		raw := NewTree()
+		hooks := prodChoiceTreeHooks(raw)
+		hooks.rewind = func(w *WalkCursor, m Mark) bool {
+			_ = w.Rewind(m)
+			return true
+		}
+		ct := newCheckedTreeWithHooks(r, raw, hooks)
+		w0 := ct.StartTrial(rng, 0, 10, false)
+		_, _ = w0.ChooseUint(0, 3, 0, DistBiased) // commits "U(0)", non-empty distinctPaths, zero Choice nodes, Exhausted()==false
+		w0.Commit()
+		w1 := ct.StartTrial(rng, 1, 10, false)
+		mRoot := w1.Mark()
+		_, _ = w1.ChooseUint(0, 3, 0, DistBiased)
+		_ = w1.Rewind(mRoot)
+	})
+	mustDetect("rewind_root_false_negative_local_exhausted", "Rewind at root reported localExhausted=false while Exhausted()=true", func(r ctFailReporter) {
+		raw := NewTree()
+		hooks := prodChoiceTreeHooks(raw)
+		hooks.rewind = func(w *WalkCursor, m Mark) bool {
+			_ = w.Rewind(m)
+			return false
+		}
+		ct := newCheckedTreeWithHooks(r, raw, hooks)
+		for i := range 2 {
+			wi := ct.StartTrial(rng, i, 2, true)
+			_, _ = wi.ChooseBool(0.5)
+			wi.Commit()
+		}
+		w2 := ct.StartTrial(rng, 2, 0, false)
+		_ = w2.Rewind(w2.Mark())
+	})
+	mustDetect("rewind_rolls_back_pending_choices", "premature exhaustion at prefix \"\": positive-weight arm 1", func(r ctFailReporter) {
+		raw := NewTree()
+		hooks := prodChoiceTreeHooks(raw)
+		committed := false
+		hooks.commit = func(w *WalkCursor) {
+			w.Commit()
+			committed = true
+		}
+		hooks.exhausted = func() bool {
+			return committed
+		}
+		ct := newCheckedTreeWithHooks(r, raw, hooks)
+		w := ct.StartTrial(rng, 0, 0, false)
+		w.SetHint(&stubHintSource{choices: []uint64{1}})
+		m := w.Mark()
+		_, _ = w.ChooseChoice([]uint32{1, 1}, nil, 0) // tentatively draws arm 1
+		_ = w.Rewind(m)                               // rolls back uncommitted arm 1 from pendingChoices!
+		w.SetHint(nil)
+		_, _ = w.ChooseChoice([]uint32{1, 1}, []bool{true, false}, 0) // commits only arm 0
+		w.Commit()                                                    // premature Exhausted()==true MUST detect unvisited arm 1!
 	})
 
 	// 7. Missing enumerated leaf upon finite exhaustion against BruteForceTree (AUTO mode so trial-count check does not mask set-equality check).

@@ -109,16 +109,24 @@ func (w *WalkCursor) Mark() Mark {
 	}
 }
 
-// RewindReject commits the rejected attempt's path into Tree, rewinds the
-// cursor back to m, and reports whether the local subtree rooted at m is now
-// completely exhausted (including 0-choice singleton rejections at m).
-func (w *WalkCursor) RewindReject(m Mark) (localExhausted bool) {
-	w.tree.commitPath(w.path, w.zeroScratch)
+// Rewind rewinds the cursor back to m without committing the suffix drawn
+// since m into Tree (keeping already-committed inner leaves intact while
+// leaving the parent prefix at m unmarked), and reports whether the local
+// subtree rooted at m is already completely exhausted.
+func (w *WalkCursor) Rewind(m Mark) (localExhausted bool) {
 	w.path = w.path[:m.pathLen]
 	w.zeroScratch = w.zeroScratch[:m.zeroLen]
 	w.nodeDepth = m.nodeDepth
 	w.resyncFromRoot()
 	return w.isCurrentSubtreeExhausted()
+}
+
+// RewindReject commits the rejected attempt's path into Tree, rewinds the
+// cursor back to m, and reports whether the local subtree rooted at m is now
+// completely exhausted (including 0-choice singleton rejections at m).
+func (w *WalkCursor) RewindReject(m Mark) (localExhausted bool) {
+	w.tree.commitPath(w.path, w.zeroScratch)
+	return w.Rewind(m)
 }
 
 // Abort abandons the trial walk without marking the current parent prefix
@@ -141,8 +149,8 @@ func (w *WalkCursor) Commit() {
 	w.tree.commitPath(w.path, w.zeroScratch)
 }
 
-// resyncFromRoot repositions the cursor to the exact committed prefix w.path
-// immediately following RewindReject's commitPath call.
+// resyncFromRoot repositions the cursor along w.path from t.root after Rewind
+// or RewindReject.
 func (w *WalkCursor) resyncFromRoot() {
 	w.cur = w.tree.root
 	w.prefIdx = 0

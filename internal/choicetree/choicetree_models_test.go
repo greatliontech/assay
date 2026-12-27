@@ -1133,6 +1133,202 @@ func TestFilterMarkRewindRejectAndAbortSoundness(t *testing.T) {
 		t.Fatalf("tree7 failed to exhaust after c=1")
 	}
 	w7.Abort()
+
+	// Case 8: Non-committing Rewind(m) for nested retry-cap unwinds (REQ-eng-filter-modes):
+	// (a) Outer Filter over OneOf(hardFilteredArm, easyArm): when inner Filter on arm 0 hits
+	//     its local retry cap (2 attempts over [0..4] rejecting < 4), inner RewindReject commits
+	//     the 2 attempted inner leaves [0, v0] and [0, v1], while outer Rewind(mOuter) rewinds
+	//     [0] back to root WITHOUT marking arm 0 exhausted — allowing the outer retry to explore
+	//     arm 1 immediately and subsequent trials to finish exhausting all remaining leaves under arm 0.
+	tree8 := newCheckedTree(t)
+	rng8 := rand.New(rand.NewPCG(707, 808))
+	seen8 := make(map[string]bool)
+	sawOuterRetryToEasy := false
+	for trial := 0; !tree8.Exhausted(); trial++ {
+		if trial > 20 {
+			t.Fatalf("nested retry-cap Rewind tree8 failed to exhaust")
+		}
+		w8 := tree8.StartTrial(rng8, trial, 0, false)
+		if trial == 0 {
+			// Force outerTry=0 onto arm 0 (tries {0, 1} -> hits inner retry cap -> Rewind(mOuter8)),
+			// then outerTry=1 onto arm 1 -> proves arm 0 stayed unmarked AND outer retry immediately succeeds!
+			w8.SetHint(&stubHintSource{choices: []uint64{0, 1}, uints: []uint64{0, 1}})
+		}
+		acceptedTrial := false
+		for outerTry := range 4 {
+			mOuter8 := w8.Mark()
+			arm, err := w8.ChooseChoice([]uint32{1, 1}, nil, 0)
+			if err != nil {
+				t.Fatalf("tree8 trial %d outerTry %d ChooseChoice: %v", trial, outerTry, err)
+			}
+			if arm == 1 {
+				if outerTry > 0 {
+					sawOuterRetryToEasy = true
+				}
+				seen8["arm1"] = true
+				acceptedTrial = true
+				break
+			}
+			// Arm 0: inner Filter with retryCap = 2 accepting only interior non-boundary v == 3 over [0..4]
+			// (so boundary trial 0 attempts {0, 4} and hits the inner retry cap!).
+			innerOK := false
+			innerExh := false
+			for range 2 {
+				mInner8 := w8.Mark()
+				v, err := w8.ChooseUint(0, 4, 0, DistBiased)
+				if err != nil {
+					t.Fatalf("tree8 trial %d arm0 ChooseUint: %v", trial, err)
+				}
+				if v == 3 {
+					seen8["arm0:3"] = true
+					innerOK = true
+					break
+				}
+				seen8[fmt.Sprintf("arm0:%d:rej", v)] = true
+				if w8.RewindReject(mInner8) {
+					innerExh = true
+					break
+				}
+			}
+			if innerOK {
+				acceptedTrial = true
+				break
+			}
+			if innerExh {
+				if w8.RewindReject(mOuter8) {
+					break
+				}
+				continue
+			}
+			// Inner retry cap fired before arm 0 exhausted: unwind to mOuter8 WITHOUT committing [0]!
+			if w8.Rewind(mOuter8) {
+				t.Fatalf("tree8 Rewind(mOuter8) falsely reported root exhausted after partial arm 0")
+			}
+		}
+		if acceptedTrial {
+			w8.Commit()
+		} else {
+			w8.Abort()
+		}
+	}
+	if !sawOuterRetryToEasy {
+		t.Fatalf("tree8 never exercised outer retry after inner retry-cap Rewind")
+	}
+	want8 := []string{"arm1", "arm0:0:rej", "arm0:1:rej", "arm0:2:rej", "arm0:3", "arm0:4:rej"}
+	for _, k := range want8 {
+		if !seen8[k] {
+			t.Fatalf("tree8 missing expected leaf %q (seen=%v)", k, seen8)
+		}
+	}
+
+	// (b) Non-zero outer Mark preservation across Rewind: preserves outer pathLen, outer zeroScratch
+	//     (so post-rewind zero-weight Choice does not overwrite outer zeroOff), and outer nodeDepth
+	//     (so off-diagonal boundary-phase draws after Rewind use restored nodeDepth), and reports
+	//     localExhausted == true when inner RewindRejects already exhausted the marked subtree.
+	tree8b := newCheckedTree(t)
+	w8b := tree8b.StartTrial(rng8, 3, 10, false) // trialIdx=3 >= nb=3 -> off-diagonal boundaryStartIdx(3, nodeDepth, 3)!
+	outerArm, err := w8b.ChooseChoice([]uint32{0, 1, 1}, nil, 0)
+	if err != nil || outerArm != 1 {
+		t.Fatalf("tree8b outer ChooseChoice = (%d,%v), want 1", outerArm, err)
+	}
+	mMid := w8b.Mark() // pathLen=1, zeroLen=1 ([0]), nodeDepth=1
+	if _, err := w8b.ChooseChoice([]uint32{1, 0, 1}, nil, 0); err != nil {
+		t.Fatalf("tree8b inner discarded ChooseChoice: %v", err)
+	}
+	if w8b.Rewind(mMid) {
+		t.Fatalf("tree8b Rewind(mMid) on uncommitted subtree returned localExhausted=true")
+	}
+	// Post-rewind ChooseChoice runs at restored nodeDepth=2 ((3+2)%2 == 1 -> arms[1] == 1),
+	// and off-diagonal 3-arm ChooseChoice([1,1,1]) runs at nodeDepth=3 ((3+3)%3 == 0 -> arm 0,
+	// whereas stale nodeDepth=4 gives arm 1 and zeroed nodeDepth=2 gives arm 2).
+	if postArm, err := w8b.ChooseChoice([]uint32{1, 1, 0}, nil, 0); err != nil || postArm != 1 {
+		t.Fatalf("tree8b post-rewind ChooseChoice = (%d,%v), want 1", postArm, err)
+	}
+	if bArm, err := w8b.ChooseChoice([]uint32{1, 1, 1}, nil, 0); err != nil || bArm != 0 {
+		t.Fatalf("tree8b post-rewind 3-arm boundary ChooseChoice = (%d,%v), want 0 (restored nodeDepth)", bArm, err)
+	}
+	w8b.Commit()
+
+	// Verify outer zeroScratch integrity directly by exhausting all 4 legal leaves (outer in {1,2} x inner in {0,1}):
+	// if Rewind truncated zeroScratch to 0 instead of m.zeroLen, post-rewind ChooseChoice([1,1,0]) would overwrite
+	// outer zeroScratch[0] from 0 to 2, leaving outer arm 0 unexhausted!
+	tree8z := newCheckedTree(t)
+	wz0 := tree8z.StartTrial(rng8, 0, 0, false)
+	_, _ = wz0.ChooseChoice([]uint32{0, 1, 1}, nil, 0) // outer zeroScratch=[0]; boundary off -> picks 1 or 2
+	mZ := wz0.Mark()
+	_, _ = wz0.ChooseChoice([]uint32{1, 0, 1}, nil, 0) // appends 1 at zeroScratch[1]
+	if wz0.Rewind(mZ) {
+		t.Fatalf("tree8z Rewind(mZ) = true, want false")
+	}
+	_, _ = wz0.ChooseChoice([]uint32{1, 1, 0}, nil, 0) // appends 2 at zeroScratch[1] (would overwrite [0] if zeroLen zeroed!)
+	wz0.Commit()
+	for step := range 3 {
+		if tree8z.Exhausted() {
+			t.Fatalf("tree8z exhausted too early at step %d", step)
+		}
+		wz := tree8z.StartTrial(rng8, step+1, 0, true)
+		armZ, err := wz.ChooseChoice([]uint32{0, 1, 1}, nil, 0)
+		if err != nil {
+			t.Fatalf("tree8z step %d outer ChooseChoice: %v", step, err)
+		}
+		if _, err := wz.ChooseChoice([]uint32{1, 1, 0}, nil, 0); err != nil {
+			t.Fatalf("tree8z step %d inner ChooseChoice (arm=%d): %v", step, armZ, err)
+		}
+		wz.Commit()
+	}
+	if !tree8z.Exhausted() {
+		t.Fatalf("tree8z failed to exhaust after all 4 legal (outer in {1,2} x inner in {0,1}) leaves — outer zeroScratch corrupted!")
+	}
+
+	// Verify Rewind(m) returns localExhausted == true once inner RewindRejects have exhausted m's subtree.
+	tree8e := newCheckedTree(t)
+	we := tree8e.StartTrial(rng8, 0, 0, false)
+	_, _ = we.ChooseBool(0.5)
+	mSub := we.Mark()
+	for range 2 {
+		mLeaf := we.Mark()
+		_, _ = we.ChooseBool(0.5)
+		_ = we.RewindReject(mLeaf)
+	}
+	if !we.Rewind(mSub) {
+		t.Fatalf("Rewind(mSub) = false after inner RewindRejects exhausted mSub's subtree, want true")
+	}
+	we.Abort()
+
+	// (c) Direct mid-prefix unsplit-leaf Rewind after a diverged draw (0 < prefIdx < nd.prefixLen,
+	//     w.diverged: true -> false): Trial 0 commits 2-step compressed leaf [U(0), B(false)];
+	//     Trial 1 steps U(0) (prefIdx == 1 < prefixLen == 2), marks m, draws B(true) (diverged == true),
+	//     calls Rewind(m) (restoring prefIdx == 1 and diverged == false without splitting the leaf),
+	//     and verifies a subsequent hinted ChooseBool(0.5) (HintBool -> false) avoids exhausted B(false).
+	tree8m := newCheckedTree(t)
+	wm80 := tree8m.StartTrial(rng8, 0, 0, false)
+	wm80.SetHint(&stubHintSource{uints: []uint64{0}, bools: []bool{false}})
+	_, _ = wm80.ChooseUint(0, 3, 0, DistUniform)
+	_, _ = wm80.ChooseBool(0.5)
+	wm80.Commit()
+
+	wm81 := tree8m.StartTrial(rng8, 1, 0, false)
+	wm81.SetHint(&stubHintSource{uints: []uint64{0}, bools: []bool{true, false}})
+	if u, err := wm81.ChooseUint(0, 3, 0, DistUniform); err != nil || u != 0 {
+		t.Fatalf("tree8m ChooseUint = (%d,%v), want 0", u, err)
+	}
+	if wm81.raw.prefIdx != 1 || wm81.raw.diverged {
+		t.Fatalf("tree8m before diverged Bool: prefIdx=%d diverged=%v, want 1 false", wm81.raw.prefIdx, wm81.raw.diverged)
+	}
+	mPref := wm81.Mark()
+	if b, err := wm81.ChooseBool(0.5); err != nil || !b || !wm81.raw.diverged {
+		t.Fatalf("tree8m diverged ChooseBool = (%v,%v) diverged=%v, want true nil true", b, err, wm81.raw.diverged)
+	}
+	if wm81.Rewind(mPref) {
+		t.Fatalf("tree8m mid-prefix Rewind returned localExhausted=true, want false")
+	}
+	if wm81.raw.prefIdx != 1 || wm81.raw.diverged {
+		t.Fatalf("tree8m after mid-prefix Rewind: prefIdx=%d diverged=%v, want 1 false", wm81.raw.prefIdx, wm81.raw.diverged)
+	}
+	if bAfter, err := wm81.ChooseBool(0.5); err != nil || !bAfter {
+		t.Fatalf("tree8m post-Rewind ChooseBool with false hint chose exhausted B(false): (%v,%v)", bAfter, err)
+	}
+	wm81.Commit()
 }
 
 func TestLargeChoiceSHA256DigestKeyingAndValueSetDedup(t *testing.T) {
