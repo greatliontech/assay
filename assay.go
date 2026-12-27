@@ -218,13 +218,11 @@ func RequireCoverage(label string, pct float64) Option {
 
 // Gen is an immutable, explicitly bounded, concurrency-safe value generator.
 type Gen[V any] struct {
-	id   *byte
 	draw func(*T) V
 }
 
 func newGen[V any](draw func(*T) V) *Gen[V] {
 	return &Gen[V]{
-		id:   new(byte),
 		draw: draw,
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"unicode"
 
 	"github.com/greatliontech/assay/internal/choicetree"
 	"github.com/greatliontech/assay/internal/ir"
@@ -1351,16 +1352,23 @@ type nonExitingTB struct {
 	*spyTB
 }
 
-func (n nonExitingTB) Fatal(args ...any)                 { n.recordError("fatal", strings.TrimSuffix(fmt.Sprintln(args...), "\n")) }
-func (n nonExitingTB) Fatalf(format string, args ...any) { n.recordError("fatal", strings.TrimSuffix(fmt.Sprintf(format, args...), "\n")) }
-func (n nonExitingTB) FailNow()                          { n.recordError("failnow", "") }
+func (n nonExitingTB) Fatal(args ...any) {
+	n.recordError("fatal", strings.TrimSuffix(fmt.Sprintln(args...), "\n"))
+}
+func (n nonExitingTB) Fatalf(format string, args ...any) {
+	n.recordError("fatal", strings.TrimSuffix(fmt.Sprintf(format, args...), "\n"))
+}
+func (n nonExitingTB) FailNow() { n.recordError("failnow", "") }
 
 // TestTLifecycleAndGoroutinePhaseMatrix verifies the closed Matrix B over
 // {*T phases: active trial goroutine, active child goroutine, active standalone Goexiting TB,
-//  active standalone non-Goexiting TB, OnFailure durably-joined worker goroutine (in synctest),
-//  post-completion leaked *T, zero-value &T{}} x
+//
+//	active standalone non-Goexiting TB, OnFailure durably-joined worker goroutine (in synctest),
+//	post-completion leaked *T, zero-value &T{}} x
+//
 // {read-only inspection, Helper() caller-site attribution, TempDir failure, exiting Fatal/Discard,
-//  and all 18 requireActive-guarded operations}.
+//
+//	and all 18 requireActive-guarded operations}.
 func TestTLifecycleAndGoroutinePhaseMatrix(t *testing.T) {
 	// 1. Custom non-Goexiting TB: standalone Draw, Discard, Fatal, Fatalf, and FailNow
 	//    must preserve Helper() attribution, short-circuit Draw before evaluating g.draw,
@@ -1418,7 +1426,7 @@ func TestTLifecycleAndGoroutinePhaseMatrix(t *testing.T) {
 	runMakeFuzzTarget(fuzzSpy, func(at *T) {
 		at.Fatal("fuzz-boom")
 	}, []byte{1, 2, 3})
-	fuzzSpy.requireFail(t, spyFailMakeFuzz, "at runner_faults_test.go:", "fuzz-boom")
+	fuzzSpy.requireFail(t, spyFailMakeFuzz, "at assay_faults_test.go:", "fuzz-boom")
 
 	// 2. Child goroutine TempDir() failure MUST NOT unwind the child goroutine via runtime.Goexit(),
 	//    while failing the trial with a non-shrinkable contract error.
@@ -1620,5 +1628,198 @@ func TestTLifecycleAndGoroutinePhaseMatrix(t *testing.T) {
 		for _, op := range inactiveOps {
 			assertPanics(t, fmt.Sprintf("inactive #%d %s", idx, op.wantOp), op.fn, op.wantOp+" called on inactive *T")
 		}
+	}
+}
+
+func TestGeneratorAndOptionPanicPreconditionMatrix(t *testing.T) {
+	intG := Int[int]()
+	var nilIntGen *Gen[int]
+
+	// 1. Option constructor panics.
+	assertPanics(t, "ByteAlphabet nil", func() { _ = ByteAlphabet(nil) }, "ByteAlphabet requires non-empty")
+	assertPanics(t, "ByteAlphabet empty", func() { _ = ByteAlphabet([]byte{}) }, "ByteAlphabet requires non-empty")
+	assertPanics(t, "ByteRange lo > hi", func() { _ = ByteRange('z', 'a') }, "ByteRange requires lo <= hi")
+	assertPanics(t, "Alphabet empty", func() { _ = Alphabet("") }, "Alphabet requires non-empty valid UTF-8")
+	assertPanics(t, "Alphabet invalid UTF-8", func() { _ = Alphabet("ab\xffcd") }, "Alphabet requires non-empty valid UTF-8")
+	assertPanics(t, "RuneTable empty", func() { _ = RuneTable() }, "RuneTable requires at least one RangeTable")
+	assertPanics(t, "RuneTable nil entry", func() { _ = RuneTable(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 'a', Hi: 'b', Stride: 1}}}, nil) }, "RuneTable received nil RangeTable")
+	assertPanics(t, "RuneTable R16 Stride 0", func() { _ = RuneTable(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 'a', Hi: 'b', Stride: 0}}}) }, "Range16 with Stride == 0")
+	assertPanics(t, "RuneTable R32 Stride 0", func() {
+		_ = RuneTable(&unicode.RangeTable{R32: []unicode.Range32{{Lo: 0x10000, Hi: 0x10005, Stride: 0}}})
+	}, "Range32 with Stride == 0")
+	assertPanics(t, "RuneTable surrogate-only", func() {
+		_ = RuneTable(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 0xD800, Hi: 0xDFFF, Stride: 1}}})
+	}, "assay: RuneTable produced empty legal scalar union")
+	assertPanics(t, "RuneTable 0xDFFF upper surrogate singleton", func() {
+		_ = RuneTable(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 0xDFFF, Hi: 0xDFFF, Stride: 1}}})
+	}, "assay: RuneTable produced empty legal scalar union")
+	assertPanics(t, "RuneTable surrogate stride skip", func() {
+		_ = RuneTable(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 0xD800, Hi: 0xE000, Stride: 0x801}}})
+	}, "empty legal scalar union")
+	assertPanics(t, "RuneTable >MaxRune only", func() {
+		_ = RuneTable(&unicode.RangeTable{R32: []unicode.Range32{{Lo: 0x110000, Hi: 0x110005, Stride: 1}}})
+	}, "empty legal scalar union")
+	assertPanics(t, "RuneTable stride jumps past MaxRune inside Hi", func() {
+		_ = RuneTable(&unicode.RangeTable{R32: []unicode.Range32{{Lo: 0xD800, Hi: 0x120000, Stride: 0x110000}}})
+	}, "empty legal scalar union")
+	assertPanics(t, "RuneTable Lo>Hi only", func() { _ = RuneTable(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 20, Hi: 10, Stride: 1}}}) }, "empty legal scalar union")
+
+	// Positive boundary controls on RuneTable: Lo==Hi singleton, 0xD7FF..0xD800, 0xDFFF..0xE000, stride crossing 0xD800..0xE000, and 0x10FFFF!
+	_ = RuneTable(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 'x', Hi: 'x', Stride: 1}}})
+	_ = RuneTable(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 0xD7FF, Hi: 0xD800, Stride: 1}}})
+	_ = RuneTable(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 0xDFFF, Hi: 0xE000, Stride: 1}}})
+	_ = RuneTable(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 0xE000, Hi: 0xE000, Stride: 1}}})
+	_ = RuneTable(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 0xD800, Hi: 0xE000, Stride: 0x800}}})
+	_ = RuneTable(&unicode.RangeTable{R32: []unicode.Range32{{Lo: 0x10FFFF, Hi: 0x110005, Stride: 1}}})
+
+	// 2. Nil option elements across every option-accepting generator constructor.
+	assertPanics(t, "Int nil opt", func() { _ = Int[int](nil) }, "Int received nil IntOption")
+	assertPanics(t, "Range nil opt", func() { _ = Range(0, 10, nil) }, "Range received nil IntOption")
+	assertPanics(t, "Float nil opt", func() { _ = Float[float64](nil) }, "Float received nil FloatOption")
+	assertPanics(t, "FloatRange nil opt", func() { _ = FloatRange(0.0, 1.0, nil) }, "FloatRange received nil FloatRangeOption")
+	assertPanics(t, "Bytes nil opt", func() { _ = Bytes(0, 4, nil) }, "Bytes received nil BytesOption")
+	assertPanics(t, "String nil opt", func() { _ = String(0, 4, nil) }, "String received nil StringOption")
+	assertPanics(t, "Rune nil opt", func() { _ = Rune(nil) }, "Rune received nil RuneOption")
+	assertPanics(t, "Slice nil opt", func() { _ = Slice(intG, 0, 4, nil) }, "Slice received nil LenOption")
+	assertPanics(t, "DepSlice nil opt", func() { _ = DepSlice(func(*T, []int) int { return 0 }, 0, 4, nil) }, "DepSlice received nil LenOption")
+	assertPanics(t, "UniqueSlice nil opt", func() { _ = UniqueSlice(intG, 0, 4, nil) }, "UniqueSlice received nil LenOption")
+	assertPanics(t, "UniqueSliceBy nil opt", func() { _ = UniqueSliceBy(intG, 0, 4, func(v int) int { return v }, nil) }, "UniqueSliceBy received nil LenOption")
+	assertPanics(t, "MapOf nil opt", func() { _ = MapOf(intG, intG, 0, 4, nil) }, "MapOf received nil LenOption")
+	assertPanics(t, "Subslice nil opt", func() { _ = Subslice([]int{1, 2}, 0, 2, nil) }, "Subslice received nil LenOption")
+
+	// 3. Chance, Range, ShrinkTo (cross-type signed/unsigned & every-supplied-target validation), Fraction.Index, FloatRange.
+	assertPanics(t, "Chance NaN", func() { _ = Chance(math.NaN()) }, "Chance requires 0 <= p <= 1")
+	assertPanics(t, "Chance < 0", func() { _ = Chance(-0.0001) }, "Chance requires 0 <= p <= 1")
+	assertPanics(t, "Chance > 1", func() { _ = Chance(1.0001) }, "Chance requires 0 <= p <= 1")
+	assertPanics(t, "Range min > max signed", func() { _ = Range(5, 4) }, "Range requires min <= max")
+	assertPanics(t, "Range min > max unsigned", func() { _ = Range[uint](5, 4) }, "Range requires min <= max")
+	assertPanics(t, "Int8 ShrinkTo 128", func() { _ = Int[int8](ShrinkTo(128)) }, "assay: Int ShrinkTo target outside [min, max]")
+	assertPanics(t, "Int8 ShrinkTo -129", func() { _ = Int[int8](ShrinkTo(-129)) }, "assay: Int ShrinkTo target outside [min, max]")
+	assertPanics(t, "Int64 ShrinkTo MaxUint64", func() { _ = Int[int64](ShrinkTo(uint64(math.MaxUint64))) }, "assay: Int ShrinkTo target outside [min, max]")
+	assertPanics(t, "Int64 ShrinkTo MaxInt64+1", func() { _ = Int[int64](ShrinkTo(uint64(math.MaxInt64) + 1)) }, "assay: Int ShrinkTo target outside [min, max]")
+	assertPanics(t, "Uint64 ShrinkTo -1", func() { _ = Int[uint64](ShrinkTo(-1)) }, "assay: Int ShrinkTo target outside [min, max]")
+	assertPanics(t, "Range unsigned ShrinkTo < min", func() { _ = Range[uint32](10, 20, ShrinkTo(uint32(9))) }, "assay: Range ShrinkTo target outside [min, max]")
+	assertPanics(t, "Range unsigned ShrinkTo > max", func() { _ = Range[uint32](10, 20, ShrinkTo(uint32(21))) }, "assay: Range ShrinkTo target outside [min, max]")
+	assertPanics(t, "Range early invalid ShrinkTo before valid ShrinkTo", func() {
+		_ = Range(0, 10, ShrinkTo(11), ShrinkTo(5))
+	}, "assay: Range ShrinkTo target outside [min, max]")
+
+	// Positive boundary controls on ShrinkTo across 0, 1, exact min/max, MinInt64, and MaxInt64.
+	_ = Range[uint](0, 10, ShrinkTo(uint(0)))
+	_ = Range[uint](0, 10, ShrinkTo(uint(1)))
+	_ = Int[int64](ShrinkTo(int64(math.MaxInt64)))
+	_ = Int[int64](ShrinkTo(int64(math.MinInt64)))
+	_ = Range(10, 20, ShrinkTo(10))
+	_ = Range(10, 20, ShrinkTo(20))
+	_ = Range[uint32](10, 20, ShrinkTo(uint32(10)))
+	_ = Range[uint32](10, 20, ShrinkTo(uint32(20)))
+
+	assertPanics(t, "Fraction.Index(0)", func() { _ = Fraction(0).Index(0) }, "Fraction.Index requires n > 0")
+	assertPanics(t, "Fraction.Index(-3)", func() { _ = Fraction(10).Index(-3) }, "Fraction.Index requires n > 0")
+
+	negZero64 := math.Copysign(0, -1)
+	negZero32 := float32(negZero64)
+	assertPanics(t, "FloatRange64 NaN min", func() { _ = FloatRange(math.NaN(), 1.0) }, "FloatRange requires finite ordered")
+	assertPanics(t, "FloatRange64 +Inf max", func() { _ = FloatRange(0.0, math.Inf(1)) }, "FloatRange requires finite ordered")
+	assertPanics(t, "FloatRange64 -Inf min", func() { _ = FloatRange(math.Inf(-1), 0.0) }, "FloatRange requires finite ordered")
+	assertPanics(t, "FloatRange64 +0.0 > -0.0", func() { _ = FloatRange(0.0, negZero64) }, "FloatRange requires finite ordered")
+	assertPanics(t, "FloatRange32 +0.0 > -0.0", func() { _ = FloatRange(float32(0.0), negZero32) }, "FloatRange requires finite ordered")
+	assertPanics(t, "FloatRange64 subnormal-only without WithSubnormal", func() {
+		_ = FloatRange(math.SmallestNonzeroFloat64, math.Float64frombits(10))
+	}, "FloatRange requires finite ordered")
+	assertPanics(t, "FloatRange32 subnormal-only without WithSubnormal", func() {
+		_ = FloatRange(float32(math.SmallestNonzeroFloat32), math.Float32frombits(10))
+	}, "FloatRange requires finite ordered")
+
+	// 4. Bytes, String, Collection, and Composition constructor panics.
+	assertPanics(t, "Bytes min < 0", func() { _ = Bytes(-1, 2) }, "Bytes requires 0 <= minBytes <= maxBytes")
+	assertPanics(t, "Bytes max < min", func() { _ = Bytes(3, 2) }, "Bytes requires 0 <= minBytes <= maxBytes")
+	assertPanics(t, "String min < 0", func() { _ = String(-1, 2) }, "String requires 0 <= minRunes <= maxRunes")
+	assertPanics(t, "String max < min", func() { _ = String(3, 2) }, "String requires 0 <= minRunes <= maxRunes")
+
+	assertPanics(t, "Slice nil elem", func() { _ = Slice(nilIntGen, 0, 2) }, "Slice requires non-nil element *Gen")
+	assertPanics(t, "Slice min < 0", func() { _ = Slice(intG, -1, 2) }, "Slice requires 0 <= min <= max")
+	assertPanics(t, "Slice max < min", func() { _ = Slice(intG, 3, 2) }, "Slice requires 0 <= min <= max")
+
+	assertPanics(t, "DepSlice nil fn", func() { _ = DepSlice[int](nil, 0, 2) }, "DepSlice requires non-nil element callback")
+	assertPanics(t, "DepSlice min < 0", func() { _ = DepSlice(func(*T, []int) int { return 0 }, -1, 2) }, "DepSlice requires 0 <= min <= max")
+	assertPanics(t, "DepSlice max < min", func() { _ = DepSlice(func(*T, []int) int { return 0 }, 3, 2) }, "DepSlice requires 0 <= min <= max")
+
+	assertPanics(t, "UniqueSlice nil elem", func() { _ = UniqueSlice(nilIntGen, 0, 2) }, "UniqueSlice requires non-nil element *Gen")
+	assertPanics(t, "UniqueSlice min < 0", func() { _ = UniqueSlice(intG, -1, 2) }, "UniqueSlice requires 0 <= min <= max")
+	assertPanics(t, "UniqueSlice max < min", func() { _ = UniqueSlice(intG, 3, 2) }, "UniqueSlice requires 0 <= min <= max")
+
+	assertPanics(t, "UniqueSliceBy nil keyFn", func() { _ = UniqueSliceBy[int, int](intG, 0, 2, nil) }, "UniqueSliceBy requires non-nil key callback")
+	assertPanics(t, "UniqueSliceBy nil elem", func() { _ = UniqueSliceBy(nilIntGen, 0, 2, func(v int) int { return v }) }, "UniqueSliceBy requires non-nil element *Gen")
+	assertPanics(t, "UniqueSliceBy min < 0", func() { _ = UniqueSliceBy(intG, -1, 2, func(v int) int { return v }) }, "UniqueSliceBy requires 0 <= min <= max")
+	assertPanics(t, "UniqueSliceBy max < min", func() { _ = UniqueSliceBy(intG, 3, 2, func(v int) int { return v }) }, "UniqueSliceBy requires 0 <= min <= max")
+
+	assertPanics(t, "MapOf nil key", func() { _ = MapOf(nilIntGen, intG, 0, 2) }, "MapOf requires non-nil key *Gen")
+	assertPanics(t, "MapOf nil val", func() { _ = MapOf(intG, nilIntGen, 0, 2) }, "MapOf requires non-nil value *Gen")
+	assertPanics(t, "MapOf min < 0", func() { _ = MapOf(intG, intG, -1, 2) }, "MapOf requires 0 <= min <= max")
+	assertPanics(t, "MapOf max < min", func() { _ = MapOf(intG, intG, 3, 2) }, "MapOf requires 0 <= min <= max")
+
+	assertPanics(t, "Subslice min < 0", func() { _ = Subslice([]int{1, 2}, -1, 1) }, "Subslice requires 0 <= min <= max <= len(items)")
+	assertPanics(t, "Subslice max < min", func() { _ = Subslice([]int{1, 2}, 2, 1) }, "Subslice requires 0 <= min <= max <= len(items)")
+	assertPanics(t, "Subslice max > len", func() { _ = Subslice([]int{1, 2}, 0, 3) }, "Subslice requires 0 <= min <= max <= len(items)")
+
+	assertPanics(t, "Sample empty", func() { _ = Sample[int]() }, "Sample requires at least one value")
+	assertPanics(t, "Alt nil gen", func() { _ = Alt(1, nilIntGen) }, "Alt requires non-nil *Gen")
+	assertPanics(t, "OneOf empty", func() { _ = OneOf[int]() }, "OneOf requires at least one *Gen")
+	assertPanics(t, "OneOf nil elem", func() { _ = OneOf(intG, nilIntGen) }, "assay: OneOf received nil *Gen")
+	assertPanics(t, "Weighted empty", func() { _ = Weighted[int]() }, "Weighted requires at least one alternative")
+	assertPanics(t, "Weighted zero-value WeightedAlt", func() { _ = Weighted(Alt(1, intG), WeightedAlt[int]{}) }, "Weighted received nil *Gen")
+	assertPanics(t, "Weighted zero total weight", func() { _ = Weighted(Alt(0, intG), Alt(0, intG)) }, "Weighted requires positive total weight")
+
+	// Paired positive control: 4 arms of weight 1<<30 sum to 1<<32 (0 mod 2^32, > 0 in uint64) and MUST NOT panic!
+	heavyGen := Weighted(
+		Alt(1<<30, Just(1)),
+		Alt(1<<30, Just(2)),
+		Alt(1<<30, Just(3)),
+		Alt(1<<30, Just(4)),
+	)
+	spyHeavy := newSpyTB(t, "TestWeightedUint64SumNoWrap")
+	Check(spyHeavy, func(at *T) {
+		v := heavyGen.Draw(at, "h")
+		if v < 1 || v > 4 {
+			at.Fatalf("heavyGen drew %d", v)
+		}
+	}, MustExhaust(4), WithEnv(nil))
+	spyHeavy.requirePass(t)
+
+	assertPanics(t, "Map nil gen", func() { _ = Map(nilIntGen, func(v int) int { return v }) }, "Map requires non-nil *Gen")
+	assertPanics(t, "Map nil fn", func() { _ = Map[int, int](intG, nil) }, "Map requires non-nil transform callback")
+	assertPanics(t, "Deferred nil fn", func() { _ = Deferred[int](nil) }, "Deferred requires non-nil callback")
+
+	// Deferred callback returning nil *Gen MUST panic on EVERY draw attempt while invoking fn() only once!
+	nilDefCalls := 0
+	nilDefGen := Deferred(func() *Gen[int] {
+		nilDefCalls++
+		return nil
+	})
+	for attempt := 1; attempt <= 2; attempt++ {
+		spyDefNil := newSpyTB(t, "TestDeferredNilReturn")
+		Check(spyDefNil, func(at *T) {
+			_ = nilDefGen.Draw(at, "bad_def")
+		}, WithChecks(1), WithShrinkTrials(0), WithEnv(nil))
+		spyDefNil.requireFail(t, spyFailProperty, "panic: assay: Deferred callback returned nil *Gen")
+	}
+	if nilDefCalls != 1 {
+		t.Fatalf("Deferred sync.Once invoked nil-returning callback %d times, want exact 1", nilDefCalls)
+	}
+
+	// Unsatisfiable UniqueSlice, UniqueSliceBy, and MapOf report attributed discard sites in discard-exhaustion healthcheck.
+	for _, dc := range []struct {
+		name string
+		gen  func(*T)
+		want string
+	}{
+		{"UniqueSlice", func(at *T) { _ = UniqueSlice(Just(1), 2, 2).Draw(at, "u") }, "unique@"},
+		{"UniqueSliceBy", func(at *T) { _ = UniqueSliceBy(Just(1), 2, 2, func(v int) int { return v }).Draw(at, "ub") }, "uniqueby@"},
+		{"MapOf", func(at *T) { _ = MapOf(Just(1), Just(1), 2, 2).Draw(at, "m") }, "mapof@"},
+	} {
+		spyDisc := newSpyTB(t, "TestUniquenessDiscardSite_"+dc.name)
+		Check(spyDisc, dc.gen, WithChecks(5), WithEnv(nil))
+		spyDisc.requireFail(t, spyFailHealthDiscardExhaustion, dc.want)
 	}
 }

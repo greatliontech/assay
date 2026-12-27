@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/greatliontech/assay/internal/choicetree"
 	"github.com/greatliontech/assay/internal/ir"
@@ -647,7 +649,7 @@ func TestVerdictIdentityInliningAndShrinkingModels(t *testing.T) {
 			_ = ir.ByteRangeAlphabet('y', 'b') // Site 2: distinct user site; must NOT hijack shrink to 5!
 		}
 	}, WithChecks(20), WithSeed(11), WithEnv(nil))
-	msgIntPanic := spyInternalPanic.requireFail(t, spyFailProperty, "runner_models_test.go:")
+	msgIntPanic := spyInternalPanic.requireFail(t, spyFailProperty, "assay_models_test.go:")
 	if finalPanicX != 20 || strings.Contains(msgIntPanic, "alphabet.go:") {
 		t.Fatalf("panic inside internal/ir collapsed call sites or leaked internal frame: finalX=%d msg=%s",
 			finalPanicX, msgIntPanic)
@@ -708,7 +710,7 @@ func TestVerdictIdentityInliningAndShrinkingModels(t *testing.T) {
 	if err != nil || tokP2C.IsPrefix {
 		t.Fatalf("prefix->complete shrunk token decode failed: isPrefix=%v err=%v tok=%q", tokP2C.IsPrefix, err, tokP2CStr)
 	}
-		spyP2CReplay := newSpyTB(t, "TestPrefixToComplete")
+	spyP2CReplay := newSpyTB(t, "TestPrefixToComplete")
 	runPrefixToComplete(spyP2CReplay, mapEnv(map[string]string{"ASSAY_REPLAY": tokP2CStr}))
 	msgP2CRep := spyP2CReplay.requireFail(t, spyFailProperty, "bad-p2c=10")
 	if strings.Contains(msgP2CRep, "failed on check #") || strings.Contains(msgP2CRep, "contract error:") {
@@ -769,7 +771,7 @@ func TestVerdictIdentityInliningAndShrinkingModels(t *testing.T) {
 		_, _, callerLine, _ = runtime.Caller(0)
 		nonInlinedTrialHelperError(at, "helper-forwarded-err")
 	}, WithChecks(1), WithShrinkTrials(0), WithEnv(nil))
-	wantCallerSite := fmt.Sprintf("runner_models_test.go:%d", callerLine+1)
+	wantCallerSite := fmt.Sprintf("assay_models_test.go:%d", callerLine+1)
 	spyHelperSkip.requireFail(t, spyFailProperty, "at "+wantCallerSite, "helper-forwarded-err")
 
 	elevenWeights := []uint32{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 50}
@@ -812,7 +814,9 @@ func nonInlinedTrialHelperError(at *T, msg string) {
 // TestFilterModesAndOutcomeInteractionMatrix verifies the closed Cartesian product of
 // {prior trial state: clean vs non-fatal Error} x
 // {Filter behavior: retry-then-match, nested-Filter retry/exhaust, recovered mid-span panic on retry,
-//  new Error/Fatal/panic on retry, finite local-subtree exhaustion, maxFilterRetries cap} x
+//
+//	new Error/Fatal/panic on retry, finite local-subtree exhaustion, maxFilterRetries cap} x
+//
 // {AUTO + Shrink + verifyFlakyReplay, MustExhaust, ASSAY_REPLAY complete & prefix continuation, MakeFuzz},
 // including per-attempt Driver/draw telemetry rewinding on every rejected attempt.
 func TestFilterModesAndOutcomeInteractionMatrix(t *testing.T) {
@@ -1612,4 +1616,1221 @@ func runAssertShrinksSeedDerivationProbe(t *testing.T, fault func(int64) bool) (
 		t.Fatalf("parse ASSAY_SEED %q: %v", rest, err)
 	}
 	return seed, fr.Function
+}
+
+func TestGeneratorDistributionsSwarmAndMetaShrinkingModels(t *testing.T) {
+	// 1. Option left-to-right last-wins precedence across every independent dimension,
+	//    plus additive/idempotent float special flags.
+	spyPrec := newSpyTB(t, "TestGenOptionPrecedence")
+	Check(spyPrec, func(at *T) {
+		// Last-wins ShrinkTo(7) overrides ShrinkTo(2); Uniform() overrides biased.
+		_ = Range(0, 10, ShrinkTo(2), Uniform(), ShrinkTo(7)).Draw(at, "i")
+		// Last-wins ByteRange('x','y') overrides ByteAlphabet; UniformLen overrides SmallLen/BoundaryLen.
+		bs := Bytes(1, 3, ByteAlphabet([]byte("ab")), SmallLen(), BoundaryLen(), UniformLen(), ByteRange('x', 'y')).Draw(at, "bs")
+		for _, b := range bs {
+			if b != 'x' && b != 'y' {
+				at.Fatalf("ByteRange last-wins violated: %q", bs)
+			}
+		}
+		// Last-wins Alphabet("12") overrides UTF8/AdversarialUTF8/ASCII.
+		rs := String(1, 3, UTF8(), AdversarialUTF8(), ASCII(), SmallLen(), BoundaryLen(), Alphabet("12")).Draw(at, "rs")
+		for _, r := range rs {
+			if r != '1' && r != '2' {
+				at.Fatalf("String Alphabet last-wins violated: %q", rs)
+			}
+		}
+		rn := Rune(UTF8(), ASCII(), Alphabet("Z")).Draw(at, "rn")
+		if rn != 'Z' {
+			at.Fatalf("Rune last-wins violated: %U", rn)
+		}
+	}, WithChecks(20), WithSeed(11), WithEnv(nil))
+	spyPrec.requirePass(t)
+
+	// Verify ShrinkTo(7) won over ShrinkTo(2), and FloatRange(-10, -0.0) clamps shrink target to -0.0!
+	spyShrinkTo := newSpyTB(t, "TestShrinkToLastWins")
+	AssertShrinks(spyShrinkTo,
+		Range(0, 20, ShrinkTo(2), ShrinkTo(15)),
+		func(v int) bool { return v <= 10 },
+		func(v int) bool { return v == 10 },
+		WithSeed(3), WithEnv(nil),
+	)
+	spyShrinkTo.requirePass(t)
+
+	negZero := math.Copysign(0, -1)
+	spyNegZeroTgt := newSpyTB(t, "TestFloatRangeNegZeroTarget")
+	AssertShrinks(spyNegZeroTgt,
+		FloatRange(-100.0, negZero),
+		func(v float64) bool { return v <= 0.0 },
+		func(v float64) bool { return v == 0.0 && math.Signbit(v) },
+		WithSeed(5), WithEnv(nil),
+	)
+	spyNegZeroTgt.requirePass(t)
+
+	// Additive & idempotent Float flags (WithNaN + WithInf + WithSubnormal).
+	spyFloatFlags := newSpyTB(t, "TestFloatAdditiveFlags")
+	var sawNaN, sawPosInf, sawNegInf, sawSub bool
+	fAllGen := Float[float64](WithNaN(), WithInf(), WithSubnormal(), WithNaN(), WithInf(), WithSubnormal())
+	Check(spyFloatFlags, func(at *T) {
+		x := fAllGen.Draw(at, "f")
+		switch {
+		case math.IsNaN(x):
+			sawNaN = true
+		case math.IsInf(x, 1):
+			sawPosInf = true
+		case math.IsInf(x, -1):
+			sawNegInf = true
+		case x != 0 && math.Abs(x) < math.Float64frombits(0x0010000000000000):
+			sawSub = true
+		}
+	}, WithChecks(80), WithSeed(42), WithEnv(nil))
+	spyFloatFlags.requirePass(t)
+	if !sawNaN || !sawPosInf || !sawNegInf || !sawSub {
+		t.Fatalf("Float additive flags missed boundary specials: nan=%v +inf=%v -inf=%v sub=%v",
+			sawNaN, sawPosInf, sawNegInf, sawSub)
+	}
+
+	// Subnormal-only FloatRange succeeds when WithSubnormal() is active (both float64 and float32).
+	spySubRange := newSpyTB(t, "TestSubnormalOnlyFloatRange")
+	AssertShrinks(spySubRange,
+		FloatRange(math.SmallestNonzeroFloat64, math.Float64frombits(200), WithSubnormal()),
+		func(v float64) bool { return v >= math.Float64frombits(5) },
+		func(v float64) bool { return math.Float64bits(v) == 5 },
+		WithChecks(40), WithSeed(9), WithEnv(nil),
+	)
+	spySubRange.requirePass(t)
+
+	spySubRange32 := newSpyTB(t, "TestSubnormalOnlyFloatRange32")
+	AssertShrinks(spySubRange32,
+		FloatRange(float32(math.SmallestNonzeroFloat32), math.Float32frombits(200), WithSubnormal()),
+		func(v float32) bool { return v >= math.Float32frombits(5) },
+		func(v float32) bool { return math.Float32bits(v) == 5 },
+		WithChecks(40), WithSeed(9), WithEnv(nil),
+	)
+	spySubRange32.requirePass(t)
+
+	// Real-interval uniform FloatRange distribution across [-100, 100] (both float64 and float32).
+	spyUnifFloat := newSpyTB(t, "TestFloatRangeRealUniformQuartiles")
+	var fq64, fq32 [4]int
+	fr64U := FloatRange(-100.0, 100.0, Uniform())
+	fr32U := FloatRange[float32](-100.0, 100.0, Uniform())
+	Check(spyUnifFloat, func(at *T) {
+		x64 := fr64U.Draw(at, "f64")
+		x32 := fr32U.Draw(at, "f32")
+		switch {
+		case x64 < -50:
+			fq64[0]++
+		case x64 < 0:
+			fq64[1]++
+		case x64 < 50:
+			fq64[2]++
+		default:
+			fq64[3]++
+		}
+		switch {
+		case x32 < -50:
+			fq32[0]++
+		case x32 < 0:
+			fq32[1]++
+		case x32 < 50:
+			fq32[2]++
+		default:
+			fq32[3]++
+		}
+	}, WithChecks(200), WithSeed(1234), WithEnv(nil))
+	spyUnifFloat.requirePass(t)
+	for i := range 4 {
+		if fq64[i] < 25 || fq64[i] > 80 || fq32[i] < 25 || fq32[i] > 80 {
+			t.Fatalf("FloatRange(-100,100,Uniform()) quartile %d skewed: q64=%v q32=%v", i, fq64, fq32)
+		}
+	}
+
+	// 2. Anti-collapse distribution checks:
+	//    - Perm([0,1,2]): 6 permutations ~1/6 each across 600 fresh seeds (or single-run non-deduped large space:
+	//      use Perm([0..7]) first element distribution across 400 checks: each of 8 elements appears ~50 times!).
+	spyPermDist := newSpyTB(t, "TestPermAntiCollapse")
+	var firstCounts [8]int
+	perm8 := Perm([]int{0, 1, 2, 3, 4, 5, 6, 7})
+	Check(spyPermDist, func(at *T) {
+		p := perm8.Draw(at, "p")
+		firstCounts[p[0]]++
+	}, WithChecks(400), WithSeed(101), WithEnv(nil))
+	spyPermDist.requirePass(t)
+	for elem, c := range firstCounts {
+		if c < 20 || c > 85 {
+			t.Fatalf("Perm(8) first-element distribution skewed at %d: counts=%v", elem, firstCounts)
+		}
+	}
+
+	//    - Subslice([0..9], 3, 3): C(10,3)=120 combinations; each element 0..9 has exact inclusion probability 3/10 = 30%.
+	spySubDist := newSpyTB(t, "TestSubsliceUniformCombination")
+	var incCounts [10]int
+	sub10 := Subslice([]int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}, 3, 3)
+	stSub10 := Check(spySubDist, func(at *T) {
+		xs := sub10.Draw(at, "sub")
+		for _, v := range xs {
+			incCounts[v]++
+		}
+	}, MustExhaust(120), WithEnv(nil))
+	spySubDist.requirePass(t)
+	if stSub10.Checks != 120 {
+		t.Fatalf("Subslice(10,3,3) exhausted in %d checks, want 120", stSub10.Checks)
+	}
+	for elem, c := range incCounts {
+		// Exact combinatorial symmetry: every element appears in C(9,2) = 36 subsets!
+		if c != 36 {
+			t.Fatalf("Subslice(10,3,3) element %d appeared %d times across all 120 subsets, want exact 36", elem, c)
+		}
+	}
+
+	// AUTO-mode non-exhausted Subslice([0..29], 3, 3) (C(30,3)=4060): Knuth Algorithm S skip-coin
+	// probabilities (avail-rem)/avail must sample all three index thirds [0..9], [10..19], [20..29]
+	// uniformly (~200 picks each across 200 trials) rather than front-loading early elements.
+	items30 := make([]int, 30)
+	for i := range items30 {
+		items30[i] = i
+	}
+	sub30 := Subslice(items30, 3, 3)
+	var subThirds [3]int
+	spySubAuto := newSpyTB(t, "TestSubsliceAutoModeKnuthSUniformThirds")
+	Check(spySubAuto, func(at *T) {
+		for _, v := range sub30.Draw(at, "s30") {
+			subThirds[v/10]++
+		}
+	}, WithChecks(200), WithSeed(404), WithEnv(nil))
+	spySubAuto.requirePass(t)
+	for th, c := range subThirds {
+		if c < 130 || c > 270 {
+			t.Fatalf("AUTO-mode Subslice(30,3,3) third %d skewed (counts=%v)", th, subThirds)
+		}
+	}
+
+	// Multi-table RuneTable variadic union (including a leading table with only ignored Lo > Hi entries):
+	// exhausts exact union {'b', 'c', 'x', 'y'} (4 scalars) and shrinks toward smallest legal rune 'b'.
+	tblIgnoredOnly := &unicode.RangeTable{R16: []unicode.Range16{{Lo: 30, Hi: 10, Stride: 1}}}
+	tblBC := &unicode.RangeTable{R16: []unicode.Range16{{Lo: 'b', Hi: 'c', Stride: 1}}}
+	tblXY := &unicode.RangeTable{R16: []unicode.Range16{{Lo: 'x', Hi: 'y', Stride: 1}}}
+	multiRuneG := Rune(RuneTable(tblIgnoredOnly, tblBC, tblXY))
+	seenMultiRune := make(map[rune]bool, 4)
+	spyMultiRT := newSpyTB(t, "TestMultiTableRuneTableUnionExhaust")
+	stMultiRT := Check(spyMultiRT, func(at *T) {
+		seenMultiRune[multiRuneG.Draw(at, "mr")] = true
+	}, MustExhaust(8), WithEnv(nil))
+	spyMultiRT.requirePass(t)
+	if stMultiRT.Checks != 4 || !seenMultiRune['b'] || !seenMultiRune['c'] || !seenMultiRune['x'] || !seenMultiRune['y'] {
+		t.Fatalf("multi-table RuneTable union exhausted %d checks with %v, want 4 checks over {b,c,x,y}",
+			stMultiRT.Checks, seenMultiRune)
+	}
+	spyMultiRTShrink := newSpyTB(t, "TestMultiTableRuneTableShrink")
+	AssertShrinks(spyMultiRTShrink,
+		multiRuneG,
+		func(r rune) bool { return r >= 'x' },
+		func(r rune) bool { return r == 'x' },
+		WithChecks(10), WithSeed(5), WithEnv(nil),
+	)
+	spyMultiRTShrink.requirePass(t)
+
+	//    - AdversarialUTF8 vs ASCII vs RuneTable (stripping surrogates & >0x10FFFF, 'a'-present vs non-'a' shrink target).
+	advPool := make(map[rune]bool)
+	for _, r := range ir.AdversarialRunes() {
+		advPool[r] = true
+	}
+	spyAdv := newSpyTB(t, "TestAdversarialUTF8PoolBias")
+	advHits, plainHits, defStrHits := 0, 0, 0
+	advRuneHits, plainRuneHits, defRuneHits := 0, 0, 0
+	advStrGen := String(8, 8, AdversarialUTF8())
+	plainStrGen := String(8, 8, UTF8())
+	defPlainStrGen := String(8, 8)
+	advRuneGen := Rune(AdversarialUTF8())
+	plainRuneGen := Rune(UTF8())
+	defPlainRuneGen := Rune()
+	Check(spyAdv, func(at *T) {
+		s := advStrGen.Draw(at, "s")
+		if !utf8.ValidString(s) {
+			at.Fatalf("AdversarialUTF8 emitted invalid UTF-8: %x", s)
+		}
+		for _, r := range s {
+			if advPool[r] {
+				advHits++
+			}
+		}
+		for _, r := range plainStrGen.Draw(at, "p") {
+			if advPool[r] {
+				plainHits++
+			}
+		}
+		for _, r := range defPlainStrGen.Draw(at, "ds8") {
+			if advPool[r] {
+				defStrHits++
+			}
+		}
+		for range 8 {
+			if advPool[advRuneGen.Draw(at, "ar")] {
+				advRuneHits++
+			}
+			if advPool[plainRuneGen.Draw(at, "pr")] {
+				plainRuneHits++
+			}
+			if advPool[defPlainRuneGen.Draw(at, "dr8")] {
+				defRuneHits++
+			}
+		}
+	}, WithChecks(120), WithSeed(33), WithEnv(nil))
+	spyAdv.requirePass(t)
+	if advHits < 450 || advHits <= 2*plainHits || advHits <= 2*defStrHits {
+		t.Fatalf("String AdversarialUTF8 vs UTF8/default separation failed: adv=%d utf8=%d def=%d (960 runes)",
+			advHits, plainHits, defStrHits)
+	}
+	if advRuneHits < 450 || advRuneHits <= 2*plainRuneHits || advRuneHits <= 2*defRuneHits {
+		t.Fatalf("Rune AdversarialUTF8 vs UTF8/default separation failed: adv=%d utf8=%d def=%d (960 runes)",
+			advRuneHits, plainRuneHits, defRuneHits)
+	}
+
+	rawTbl := &unicode.RangeTable{
+		R16: []unicode.Range16{
+			{Lo: 0x0050, Hi: 0x0040, Stride: 1}, // Lo > Hi ignored
+			{Lo: 'd', Hi: 'g', Stride: 1},
+			{Lo: 0xD800, Hi: 0xDFFF, Stride: 1}, // surrogates stripped
+		},
+		R32: []unicode.Range32{
+			{Lo: 0x10FFFE, Hi: 0x110010, Stride: 1}, // > 0x10FFFF stripped, keeping 0x10FFFE..0x10FFFF
+		},
+	}
+	rtOpt := RuneTable(rawTbl)
+	rawTbl.R16[1].Lo = 'z' // Mutating caller RangeTable after RuneTable() MUST NOT leak!
+	spyRT := newSpyTB(t, "TestRuneTableStrippingAndTarget")
+	AssertShrinks(spyRT,
+		Rune(rtOpt),
+		func(r rune) bool { return r >= 'e' },
+		func(r rune) bool { return r == 'e' }, // shrinks toward 'd' (smallest legal rune since 'a' absent)
+		MustExhaust(10), WithEnv(nil),
+	)
+	spyRT.requirePass(t)
+
+	// RuneTable containing 'a' shrinks toward 'a' (not smallest rune '0')!
+	rtWithA := RuneTable(&unicode.RangeTable{
+		R16: []unicode.Range16{{Lo: '0', Hi: '2', Stride: 1}, {Lo: 'a', Hi: 'c', Stride: 1}},
+	})
+	spyRTA := newSpyTB(t, "TestRuneTableWithATarget")
+	var minRTA rune
+	Check(spyRTA, func(at *T) {
+		r := Rune(rtWithA).Draw(at, "r")
+		minRTA = r
+		at.Error("always-fail-to-find-shrink-origin")
+	}, WithChecks(5), WithSeed(1), WithEnv(nil))
+	spyRTA.requireFail(t, spyFailProperty)
+	if minRTA != 'a' {
+		t.Fatalf("RuneTable containing 'a' shrunk to %q, want 'a'", minRTA)
+	}
+
+	// 3. WithSwarm() across Sample (>=2), OneOf, and Weighted + outside-then-inside-SpanRecursive
+	//    lowest-arm guarantee + mutual Deferred recursion depth-16 forcing
+	//    and two-tier SpanRecursive lifting (Tier-1 same-GenID prioritized before Tier-2 same-type-tag!).
+	//    Use 2-arm generators drawn 30 times per trial: without Swarm P(single value in 30 draws) = 2^-29 (~0/40 trials),
+	//    whereas with Swarm 75% of trials (~30/40) mask onto 1 arm!
+	spySwarmGen := newSpyTB(t, "TestSwarmAcrossSampleOneOfWeighted")
+	samp2 := Sample(0, 1)
+	oneOf2 := OneOf(Just(0), Just(1))
+	weighted2 := Weighted(Alt(0, Just(-1)), Alt(1, Just(0)), Alt(1, Just(1)))
+	maskedSample, maskedOneOf, maskedWeighted := 0, 0, 0
+	allSeenSample := make(map[int]bool)
+	allSeenOneOf := make(map[int]bool)
+	allSeenWeighted := make(map[int]bool)
+	Check(spySwarmGen, func(at *T) {
+		tsS, tsO, tsW := make(map[int]bool), make(map[int]bool), make(map[int]bool)
+		for range 30 {
+			sv := samp2.Draw(at, "s")
+			ov := oneOf2.Draw(at, "o")
+			wv := weighted2.Draw(at, "w")
+			tsS[sv], allSeenSample[sv] = true, true
+			tsO[ov], allSeenOneOf[ov] = true, true
+			tsW[wv], allSeenWeighted[wv] = true, true
+		}
+		if len(tsS) == 1 {
+			maskedSample++
+		}
+		if len(tsO) == 1 {
+			maskedOneOf++
+		}
+		if len(tsW) == 1 {
+			maskedWeighted++
+		}
+	}, WithChecks(40), WithSeed(71), WithSwarm(), WithEnv(nil))
+	spySwarmGen.requirePass(t)
+	if maskedSample < 12 || len(allSeenSample) != 2 ||
+		maskedOneOf < 12 || len(allSeenOneOf) != 2 ||
+		maskedWeighted < 12 || len(allSeenWeighted) != 2 {
+		t.Fatalf("WithSwarm 2-arm subset masking or full coverage failed: sample=(%d,%d) oneOf=(%d,%d) weighted=(%d,%d)",
+			maskedSample, len(allSeenSample), maskedOneOf, len(allSeenOneOf), maskedWeighted, len(allSeenWeighted))
+	}
+
+	// Drawing a 2-positive-arm Weighted generator FIRST outside SpanRecursive 30 times (where ~37.5% of trials
+	// mask arm 1 off completely across all 30 draws, vs 2^-30 without Swarm) and THEN inside SpanRecursive must
+	// still keep its lowest-index positive base arm enabled inside SpanRecursive (REQ-eng-swarm)!
+	var sharedRec *Gen[int]
+	var sharedArmGen *Gen[int]
+	sharedRec = Deferred(func() *Gen[int] {
+		return sharedArmGen
+	})
+	sharedArmGen = Weighted(
+		Alt(0, Just(-99)),
+		Alt(1, Just(0)), // lowest-index positive arm (index 1)
+		Alt(1, Custom(func(at *T) int {
+			if at.recSpanDepth == 0 {
+				return 1
+			}
+			return sharedRec.draw(at) + 1
+		})),
+	)
+	spyOutThenIn := newSpyTB(t, "TestSwarmOutsideThenInsideSpanRecursive")
+	outsideMaskedBaseTrials := 0
+	insideEarlyBaseWhenOutsideMasked := 0
+	Check(spyOutThenIn, func(at *T) {
+		sawBaseOutside := false
+		for range 30 {
+			if sharedArmGen.Draw(at, "out") == 0 {
+				sawBaseOutside = true
+			}
+		}
+		if !sawBaseOutside {
+			outsideMaskedBaseTrials++
+			for range 10 {
+				if sharedRec.Draw(at, "in") < 16 {
+					insideEarlyBaseWhenOutsideMasked++
+				}
+			}
+		}
+	}, WithChecks(40), WithSeed(313), WithSwarm(), WithEnv(nil))
+	spyOutThenIn.requirePass(t)
+	if outsideMaskedBaseTrials < 5 || insideEarlyBaseWhenOutsideMasked == 0 {
+		t.Fatalf("outside-then-inside SpanRecursive Swarm check failed: outsideMasked=%d insideEarly=%d",
+			outsideMaskedBaseTrials, insideEarlyBaseWhenOutsideMasked)
+	}
+
+	// Mutual recursion A -> B -> A bounded at total enclosing SpanRecursive depth 16!
+	var mutualA, mutualB *Gen[int]
+	mutualA = Deferred(func() *Gen[int] {
+		return Weighted(
+			Alt(1, Just(1)),
+			Alt(1000, Map(mutualB, func(d int) int { return d + 1 })),
+		)
+	})
+	mutualB = Deferred(func() *Gen[int] {
+		return Weighted(
+			Alt(1, Just(1)),
+			Alt(1000, Map(mutualA, func(d int) int { return d + 1 })),
+		)
+	})
+	spyMutual := newSpyTB(t, "TestMutualDeferredDepth16")
+	maxMutualDepth := 0
+	Check(spyMutual, func(at *T) {
+		d := mutualA.Draw(at, "mutual")
+		if d > maxMutualDepth {
+			maxMutualDepth = d
+		}
+		if d > 16 {
+			at.Fatalf("mutual Deferred recursion exceeded depth 16: %d", d)
+		}
+	}, WithChecks(25), WithSeed(19), WithSwarm(), WithEnv(nil))
+	spyMutual.requirePass(t)
+	if maxMutualDepth != 16 {
+		t.Fatalf("mutual Deferred max depth = %d, want exact 16", maxMutualDepth)
+	}
+
+	// Sample inside SpanRecursive strictly at depth >= 16 remains a terminal leaf choice
+	// (emitting EvChoice and exhausting all values without recursion-depth forcing, REQ-eng-swarm)!
+	deep16Sample := Sample("L", "R")
+	for range 16 {
+		inner := deep16Sample
+		deep16Sample = Deferred(func() *Gen[string] { return inner })
+	}
+	spyD16Sample := newSpyTB(t, "TestDepth16SampleLeafNoForcing")
+	seenD16Sample := make(map[string]bool)
+	stD16Sample := Check(spyD16Sample, func(at *T) {
+		seenD16Sample[deep16Sample.Draw(at, "d16s")] = true
+	}, MustExhaust(4), WithEnv(nil))
+	spyD16Sample.requirePass(t)
+	if stD16Sample.Checks != 2 || !seenD16Sample["L"] || !seenD16Sample["R"] {
+		t.Fatalf("Sample at exact recursion depth 16 forced arm instead of exhausting 2 leaf values: checks=%d seen=%v",
+			stD16Sample.Checks, seenD16Sample)
+	}
+
+	// UniformLen vs SmallLen distribution effects across Slice, Bytes, and String on [0, 1000],
+	// Uniform() integer distribution effect, Frac() shrinking to exact 0, Float[float32](WithInf()) reaching -Inf,
+	// and signed Range(-50, -5) recording exact clamped shrink target -5 in EventMeta.
+	spyDistEffects := newSpyTB(t, "TestUniformLenUniformIntFracAndFloat32NegInf")
+	sumSliceU, sumBytesU, sumStrU, highIntU := 0, 0, 0, 0
+	sawNegInf32 := false
+	slU := Slice(Just(0), 0, 1000, UniformLen())
+	bsU := Bytes(0, 1000, UniformLen())
+	stU := String(0, 1000, ASCII(), UniformLen())
+	intU := Range(0, 1_000_000, Uniform())
+	fl32Inf := Float[float32](WithInf())
+	negClampRange := Range(-50, -5)
+	firstNegDraw := 0
+	sawFirstNeg := false
+	Check(spyDistEffects, func(at *T) {
+		nv := negClampRange.Draw(at, "neg")
+		if !sawFirstNeg {
+			firstNegDraw = nv
+			sawFirstNeg = true
+		}
+		sumSliceU += len(slU.Draw(at, "sl"))
+		sumBytesU += len(bsU.Draw(at, "bs"))
+		sumStrU += len(stU.Draw(at, "st"))
+		if intU.Draw(at, "iu") >= 100_000 {
+			highIntU++
+		}
+		if math.IsInf(float64(fl32Inf.Draw(at, "f32")), -1) {
+			sawNegInf32 = true
+		}
+	}, WithChecks(80), WithSeed(55), WithEnv(nil))
+	spyDistEffects.requirePass(t)
+	if firstNegDraw != -5 {
+		t.Fatalf("Range(-50, -5) boundary trial 0 = %d, want clamped shrink target -5", firstNegDraw)
+	}
+	if sumSliceU/80 < 350 || sumBytesU/80 < 350 || sumStrU/80 < 350 {
+		t.Fatalf("UniformLen collapsed to SmallLen mean on [0,1000]: slice=%d bytes=%d str=%d",
+			sumSliceU/80, sumBytesU/80, sumStrU/80)
+	}
+	if highIntU < 45 {
+		t.Fatalf("Range(0, 1e6, Uniform()) drew >=100k only %d/80 times", highIntU)
+	}
+	if !sawNegInf32 {
+		t.Fatalf("Float[float32](WithInf()) never reached rank 0 (-Inf)")
+	}
+
+	spyFracZero := newSpyTB(t, "TestFracShrinksToExactZero")
+	var minFrac Fraction
+	Check(spyFracZero, func(at *T) {
+		minFrac = Frac().Draw(at, "f")
+		at.Error("shrink-frac-to-origin")
+	}, WithChecks(5), WithSeed(2), WithEnv(nil))
+	spyFracZero.requireFail(t, spyFailProperty)
+	if minFrac != 0 {
+		t.Fatalf("Frac() shrunk to %d, want exact 0", minFrac)
+	}
+
+	// Two distinct Deferred[*recContractTree] instances share the same Go type tag while owning distinct in-memory GenIDs.
+	// Direct Choice(1 -> 0) arm switching on twoTierGen defaults arm 0 to shrink target 0 (< 105, passing),
+	// so flattening Next != nil -> Next == nil while preserving Leaf >= 105 requires Tier-2 type-tag lifting!
+	var otherTreeGen *Gen[*recContractTree]
+	otherTreeGen = Deferred(func() *Gen[*recContractTree] {
+		return OneOf(
+			Map(Range(105, 115), func(n int) *recContractTree { return &recContractTree{Leaf: n} }),
+			Map(otherTreeGen, func(inner *recContractTree) *recContractTree { return &recContractTree{Leaf: inner.Leaf, Next: inner} }),
+		)
+	})
+	var twoTierGen *Gen[*recContractTree]
+	twoTierGen = Deferred(func() *Gen[*recContractTree] {
+		return Weighted(
+			Alt(1, Map(Range(0, 115), func(n int) *recContractTree { return &recContractTree{Leaf: n} })),
+			Alt(50, Map(otherTreeGen, func(inner *recContractTree) *recContractTree { return &recContractTree{Leaf: inner.Leaf, Next: inner} })),
+			Alt(50, Map(twoTierGen, func(inner *recContractTree) *recContractTree { return &recContractTree{Leaf: inner.Leaf, Next: inner} })),
+		)
+	})
+	spyTwoTier := newSpyTB(t, "TestTwoTierDeferredShrink")
+	sawWrappedTwoTier := false
+	AssertShrinks(spyTwoTier,
+		twoTierGen,
+		func(tr *recContractTree) bool {
+			if tr.Next != nil && tr.Leaf >= 105 {
+				sawWrappedTwoTier = true
+			}
+			return tr.Leaf >= 105
+		},
+		func(tr *recContractTree) bool { return tr.Next == nil && tr.Leaf == 105 },
+		WithChecks(60), WithSeed(23), WithEnv(nil),
+	)
+	spyTwoTier.requirePass(t)
+	if !sawWrappedTwoTier {
+		t.Fatalf("TestTwoTierDeferredShrink never observed wrapped Next!=nil witness from otherTreeGen")
+	}
+
+	// 4. Adversarial meta-shrinking: coupled equal draws & paired-delta sum conservation (a + b == 100).
+	spyCoupled := newSpyTB(t, "TestMetaShrinkPairedDelta")
+	var minA, minB int
+	Check(spyCoupled, func(at *T) {
+		a := Range(0, 200).Draw(at, "a")
+		b := Range(0, 200).Draw(at, "b")
+		if a+b >= 100 && a >= 20 {
+			minA, minB = a, b
+			at.Error("sum-threshold")
+		}
+	}, WithChecks(80), WithSeed(13), WithEnv(nil))
+	spyCoupled.requireFail(t, spyFailProperty, "sum-threshold")
+	if minA != 20 || minB != 80 {
+		t.Fatalf("paired-delta meta-shrink got (%d, %d), want (20, 80)", minA, minB)
+	}
+
+	// 5. Tier-1 per-instance Deferred GenID prioritization ahead of Tier-2 type-tag lifting:
+	//    On a depth>=3 witness tierA -> ... -> tierA -> tierB(Leaf>=105), Pass 1A Tier 1 (matching tierA's
+	//    distinct non-zero GenID) skips deepest child tierB and lifts the deepest inner tierA on shrink trial #1
+	//    (stopping at exact depth 2 under WithShrinkTrials(1)), whereas WithShrinkTrials(50) continues to Tier 2
+	//    lifting tierB down to depth 1 (Leaf == 105, Next == nil). Arm 0 of tierA is Range(0, 110) so Tier-2
+	//    lifting of tierB's tagged arm "0" replays Leaf == 105 cleanly.
+	var tierA, tierB *Gen[*recContractTree]
+	tierB = Deferred(func() *Gen[*recContractTree] {
+		return OneOf(
+			Map(Range(105, 110), func(n int) *recContractTree { return &recContractTree{Leaf: n} }),
+			Map(tierB, func(inner *recContractTree) *recContractTree { return &recContractTree{Leaf: inner.Leaf, Next: inner} }),
+		)
+	})
+	tierA = Deferred(func() *Gen[*recContractTree] {
+		return Weighted(
+			Alt(1, Map(Range(0, 110), func(n int) *recContractTree { return &recContractTree{Leaf: n} })),
+			Alt(20, Map(tierB, func(inner *recContractTree) *recContractTree { return &recContractTree{Leaf: inner.Leaf, Next: inner} })),
+			Alt(400, Map(tierA, func(inner *recContractTree) *recContractTree { return &recContractTree{Leaf: inner.Leaf, Next: inner} })),
+		)
+	})
+	runTierPriority := func(budget int) *recContractTree {
+		spy := newSpyTB(t, "TestTier1BeforeTier2")
+		var got *recContractTree
+		Check(spy, func(at *T) {
+			tr := tierA.Draw(at, "t")
+			if tr.Leaf >= 105 {
+				got = tr
+				at.Error("tier-priority-fault")
+			}
+		}, WithChecks(50), WithSeed(41), WithShrinkTrials(budget), WithEnv(nil))
+		spy.requireFail(t, spyFailProperty, "tier-priority-fault")
+		return got
+	}
+	initWitness := runTierPriority(0)
+	if initWitness == nil || initWitness.Next == nil || initWitness.Next.Next == nil {
+		t.Fatalf("expected initial witness depth >= 3 for seed 41, got %#v", initWitness)
+	}
+	afterOneTrial := runTierPriority(1)
+	if afterOneTrial == nil || afterOneTrial.Next == nil || afterOneTrial.Next.Next != nil {
+		t.Fatalf("Tier-1 GenID priority violated under WithShrinkTrials(1): want exact depth 2 (tierA->tierB), got %#v", afterOneTrial)
+	}
+	afterFullShrink := runTierPriority(50)
+	if afterFullShrink == nil || afterFullShrink.Next != nil || afterFullShrink.Leaf != 105 {
+		t.Fatalf("Tier-2 fallback after Tier-1 failed under WithShrinkTrials(50): got %#v", afterFullShrink)
+	}
+
+	// 6. Default domains (zero-option Rune/String/Bytes & last-wins UTF8 after ASCII, ASCII 'a' shrink target),
+	//    isolated Float special flags (<==>) & zero-option Float/FloatRange non-subnormal finiteness + inward clamping,
+	//    SmallLen override + BoundaryLen concentration + LenOption forwarding across DepSlice/UniqueSlice/UniqueSliceBy/MapOf/Subslice,
+	//    Bool vs Chance Bernoulli rates, and ASSAY_REPLAY post-EOF continuation SampleFloatRank uniformity.
+	spyDefaults := newSpyTB(t, "TestGeneratorDefaultsIsolatedFlagsAndOverrides")
+	sawHighByte, sawZeroByte := false, false
+	sawDefRuneNonASCII, sawDefStrSupp, sawUTF8OverrideNonASCII, sawUTF8OverrideSupp := false, false, false, false
+	smallOverrideSum, boundaryExactHits := 0, 0
+	depLenSum, uniqLenSum, uniqByLenSum, mapLenSum, subLenSum := 0, 0, 0, 0, 0
+	sawEmptyVarCol := false
+	boolTrue, lowChanceTrue, highChanceTrue := 0, 0, 0
+
+	defBytesG := Bytes(4, 16)
+	defRuneG := Rune()
+	defStrG := String(4, 16)
+	utf8OverRuneG := Rune(ASCII(), UTF8())
+	utf8OverStrG := String(4, 16, ASCII(), UTF8())
+	smallOverSliceG := Slice(Just(0), 0, 1000, UniformLen(), SmallLen())
+	boundSliceG := Slice(Just(0), 0, 1000, BoundaryLen())
+
+	base200 := make([]int, 200)
+	for i := range base200 {
+		base200[i] = i
+	}
+	depU := DepSlice(func(_ *T, p []int) int { return len(p) }, 0, 200, UniformLen())
+	uniqU := UniqueSlice(Range(0, 1_000_000, Uniform()), 0, 100, UniformLen())
+	uniqByU := UniqueSliceBy(Range(0, 1_000_000, Uniform()), 0, 100, func(v int) int { return v }, UniformLen())
+	mapU := MapOf(Range(0, 1_000_000, Uniform()), Just(1), 0, 100, UniformLen())
+	subU := Subslice(base200, 0, 200, UniformLen())
+	depZeroable := DepSlice(func(*T, []int) int { return 1 }, 0, 3)
+
+	defF32 := Float[float32]()
+	defF64 := Float[float64]()
+	defFR32 := FloatRange[float32](-1.0, 1.0)
+	defFR64 := FloatRange(-1.0, 1.0)
+	onlyNaNG := Float[float64](WithNaN())
+	onlyInfG := Float[float64](WithInf())
+	onlySubG := Float[float64](WithSubnormal())
+	var sawOnlyNaN, sawOnlyPosInf, sawOnlyNegInf, sawOnlySub bool
+
+	boolG := Bool()
+	lowCG := Chance(0.15)
+	highCG := Chance(0.85)
+
+	isSub64 := func(x float64) bool {
+		return x != 0 && !math.IsNaN(x) && !math.IsInf(x, 0) && math.Abs(x) < 0x1p-1022
+	}
+	isSub32 := func(x float32) bool {
+		return x != 0 && !math.IsNaN(float64(x)) && !math.IsInf(float64(x), 0) && math.Abs(float64(x)) < 0x1p-126
+	}
+
+	Check(spyDefaults, func(at *T) {
+		for _, b := range defBytesG.Draw(at, "db") {
+			if b >= 0x80 {
+				sawHighByte = true
+			}
+			if b == 0 {
+				sawZeroByte = true
+			}
+		}
+		if r := defRuneG.Draw(at, "dr"); r > 0x7f {
+			sawDefRuneNonASCII = true
+		}
+		for _, r := range defStrG.Draw(at, "ds") {
+			if r > 0xffff {
+				sawDefStrSupp = true
+			}
+		}
+		if r := utf8OverRuneG.Draw(at, "uor"); r > 0x7f {
+			sawUTF8OverrideNonASCII = true
+		}
+		for _, r := range utf8OverStrG.Draw(at, "uos") {
+			if r > 0xffff {
+				sawUTF8OverrideSupp = true
+			}
+		}
+
+		smallOverrideSum += len(smallOverSliceG.Draw(at, "sm"))
+		bl := len(boundSliceG.Draw(at, "bd"))
+		if bl == 0 || bl == 1 || bl == 500 || bl == 999 || bl == 1000 {
+			boundaryExactHits++
+		}
+
+		depLenSum += len(depU.Draw(at, "du"))
+		uniqLenSum += len(uniqU.Draw(at, "uu"))
+		uniqByLenSum += len(uniqByU.Draw(at, "ubu"))
+		mapLenSum += len(mapU.Draw(at, "mu"))
+		subLenSum += len(subU.Draw(at, "su"))
+		if dz := depZeroable.Draw(at, "dz"); dz == nil {
+			at.Fatalf("DepSlice returned nil slice")
+		} else if len(dz) == 0 {
+			sawEmptyVarCol = true
+		}
+
+		// Zero-option Float & FloatRange MUST exclude NaN, +/-Inf, and subnormals!
+		x32 := defF32.Draw(at, "df32")
+		x64 := defF64.Draw(at, "df64")
+		xr32 := defFR32.Draw(at, "dfr32")
+		xr64 := defFR64.Draw(at, "dfr64")
+		if math.IsNaN(float64(x32)) || math.IsInf(float64(x32), 0) || isSub32(x32) {
+			at.Fatalf("Float[float32]() emitted forbidden special/subnormal: %v", x32)
+		}
+		if math.IsNaN(x64) || math.IsInf(x64, 0) || isSub64(x64) {
+			at.Fatalf("Float[float64]() emitted forbidden special/subnormal: %v", x64)
+		}
+		if math.IsNaN(float64(xr32)) || math.IsInf(float64(xr32), 0) || isSub32(xr32) {
+			at.Fatalf("FloatRange[float32](-1,1) emitted forbidden special/subnormal: %v", xr32)
+		}
+		if math.IsNaN(xr64) || math.IsInf(xr64, 0) || isSub64(xr64) {
+			at.Fatalf("FloatRange(-1,1) emitted forbidden special/subnormal: %v", xr64)
+		}
+
+		// Isolated single-flag Float checks (<==>).
+		fn := onlyNaNG.Draw(at, "onan")
+		if math.IsInf(fn, 0) || isSub64(fn) {
+			at.Fatalf("Float(WithNaN()) leaked Inf/subnormal: %v", fn)
+		}
+		if math.IsNaN(fn) {
+			sawOnlyNaN = true
+		}
+		fi := onlyInfG.Draw(at, "oinf")
+		if math.IsNaN(fi) || isSub64(fi) {
+			at.Fatalf("Float(WithInf()) leaked NaN/subnormal: %v", fi)
+		}
+		if math.IsInf(fi, 1) {
+			sawOnlyPosInf = true
+		} else if math.IsInf(fi, -1) {
+			sawOnlyNegInf = true
+		}
+		fs := onlySubG.Draw(at, "osub")
+		if math.IsNaN(fs) || math.IsInf(fs, 0) {
+			at.Fatalf("Float(WithSubnormal()) leaked NaN/Inf: %v", fs)
+		}
+		if isSub64(fs) {
+			sawOnlySub = true
+		}
+
+		for range 4 {
+			if boolG.Draw(at, "b") {
+				boolTrue++
+			}
+			if lowCG.Draw(at, "lc") {
+				lowChanceTrue++
+			}
+			if highCG.Draw(at, "hc") {
+				highChanceTrue++
+			}
+		}
+	}, WithChecks(80), WithSeed(909), WithEnv(nil))
+	spyDefaults.requirePass(t)
+
+	if !sawHighByte || !sawZeroByte {
+		t.Fatalf("default Bytes missed high/zero bytes: high=%v zero=%v", sawHighByte, sawZeroByte)
+	}
+	if !sawDefRuneNonASCII || !sawDefStrSupp || !sawUTF8OverrideNonASCII || !sawUTF8OverrideSupp {
+		t.Fatalf("default/override UTF8 missed non-ASCII or supplementary scalars: defRune=%v defStr=%v overRune=%v overStr=%v",
+			sawDefRuneNonASCII, sawDefStrSupp, sawUTF8OverrideNonASCII, sawUTF8OverrideSupp)
+	}
+	if smallOverrideSum/80 > 260 {
+		t.Fatalf("SmallLen() failed to override UniformLen(): mean=%d", smallOverrideSum/80)
+	}
+	if boundaryExactHits < 45 {
+		t.Fatalf("BoundaryLen() hit boundary points only %d/80 times", boundaryExactHits)
+	}
+	if depLenSum/80 < 70 || uniqLenSum/80 < 35 || uniqByLenSum/80 < 35 || mapLenSum/80 < 35 || subLenSum/80 < 70 {
+		t.Fatalf("UniformLen forwarding broken on collection/subslice: dep=%d uniq=%d uniqBy=%d map=%d sub=%d",
+			depLenSum/80, uniqLenSum/80, uniqByLenSum/80, mapLenSum/80, subLenSum/80)
+	}
+	if !sawEmptyVarCol {
+		t.Fatalf("variable-length 0..3 DepSlice never drew n==0 empty non-nil slice")
+	}
+	if !sawOnlyNaN || !sawOnlyPosInf || !sawOnlyNegInf || !sawOnlySub {
+		t.Fatalf("isolated Float special flags missed target class: nan=%v +inf=%v -inf=%v sub=%v",
+			sawOnlyNaN, sawOnlyPosInf, sawOnlyNegInf, sawOnlySub)
+	}
+	// Out of 320 Bernoulli draws each: Bool ~160, Chance(0.15) ~48, Chance(0.85) ~272.
+	if boolTrue < 110 || boolTrue > 210 || lowChanceTrue > 90 || highChanceTrue < 230 {
+		t.Fatalf("Bool/Chance empirical rates skewed (N=320): bool=%d low=%d high=%d",
+			boolTrue, lowChanceTrue, highChanceTrue)
+	}
+
+	// ASCII() shrink target is 'a': faults below 'a' (r <= 'N') MUST shrink UPWARD to 'N'!
+	spyASCIIUp := newSpyTB(t, "TestASCIIShrinkUpwardTowardA")
+	AssertShrinks(spyASCIIUp,
+		Rune(ASCII()),
+		func(r rune) bool { return r <= 'N' },
+		func(r rune) bool { return r == 'N' },
+		WithChecks(100), WithSeed(7), WithEnv(nil),
+	)
+	spyASCIIUp.requirePass(t)
+
+	// Inward-clamped subnormal-zero FloatRange singletons without WithSubnormal() (REQ-eng-float-rank):
+	// [-SmallestNonzeroFloat64, -0.0] clamps to singleton -0.0; [+0.0, +SmallestNonzeroFloat64] clamps to singleton +0.0.
+	spyClampNegZ := newSpyTB(t, "TestFloatRangeInwardClampNegZeroSingleton")
+	stClampNegZ := Check(spyClampNegZ, func(at *T) {
+		v := FloatRange(-math.SmallestNonzeroFloat64, negZero).Draw(at, "nz")
+		if v != 0 || !math.Signbit(v) {
+			at.Fatalf("got %v (signbit=%v), want -0.0", v, math.Signbit(v))
+		}
+	}, MustExhaust(4), WithEnv(nil))
+	spyClampNegZ.requirePass(t)
+	if !stClampNegZ.Exhausted || stClampNegZ.Checks != 1 {
+		t.Fatalf("inward-clamped [-eps, -0.0] stats = %+v, want Checks=1 Exhausted=true", stClampNegZ)
+	}
+
+	spyClampPosZ := newSpyTB(t, "TestFloatRangeInwardClampPosZeroSingleton")
+	stClampPosZ := Check(spyClampPosZ, func(at *T) {
+		v := FloatRange(0.0, math.SmallestNonzeroFloat64).Draw(at, "pz")
+		if v != 0 || math.Signbit(v) {
+			at.Fatalf("got %v (signbit=%v), want +0.0", v, math.Signbit(v))
+		}
+	}, MustExhaust(4), WithEnv(nil))
+	spyClampPosZ.requirePass(t)
+	if !stClampPosZ.Exhausted || stClampPosZ.Checks != 1 {
+		t.Fatalf("inward-clamped [+0.0, +eps] stats = %+v, want Checks=1 Exhausted=true", stClampPosZ)
+	}
+
+	// ASSAY_REPLAY post-EOF prefix continuation on FloatRange(..., Uniform()) MUST use real-interval
+	// uniform SampleFloatRank (choice_modes.go:517), not rank-uniform SampleU64 (which clusters >99% in |x|<1).
+	var contFlush bytes.Buffer
+	spyContRec := newSpyTB(t, "TestFloatContinuationRealUniform")
+	Check(spyContRec, func(at *T) {
+		at.FlushRepro()
+		_ = Bool().Draw(at, "b")
+	}, WithChecks(1), WithSeed(17), WithEagerOutput(&contFlush), WithEnv(nil))
+	spyContRec.requirePass(t)
+	contPreTok, ok := extractReplayToken(contFlush.String())
+	if !ok {
+		t.Fatalf("missing FlushRepro prefix token: %q", contFlush.String())
+	}
+	spyContRun := newSpyTB(t, "TestFloatContinuationRealUniform")
+	far64, far32 := 0, 0
+	contFR64 := FloatRange(-100.0, 100.0, Uniform())
+	contFR32 := FloatRange[float32](-100.0, 100.0, Uniform())
+	Check(spyContRun, func(at *T) {
+		for range 60 {
+			if math.Abs(contFR64.Draw(at, "cf64")) >= 20.0 {
+				far64++
+			}
+			if math.Abs(float64(contFR32.Draw(at, "cf32"))) >= 20.0 {
+				far32++
+			}
+		}
+	}, WithSeed(17), mapEnv(map[string]string{"ASSAY_REPLAY": contPreTok}))
+	spyContRun.requirePass(t)
+	if far64 < 30 || far32 < 30 {
+		t.Fatalf("post-EOF prefix continuation FloatRange(..., Uniform()) collapsed near 0: far64=%d/60 far32=%d/60",
+			far64, far32)
+	}
+
+	// Zero-option default SmallLen() concentration across String, Bytes, Slice, DepSlice,
+	// UniqueSlice, UniqueSliceBy, MapOf, and Subslice, zero-option default FloatRange(-1000, 1000)
+	// rank-biased concentration near 0.0, and unsigned Range[uint64] biased default vs Uniform().
+	spyZeroOptBias := newSpyTB(t, "TestZeroOptionSmallLenFloatRangeAndUintDistDefaults")
+	defSliceSum, defBytesSum, defStrSum := 0, 0, 0
+	defDepSum, defUniqSum, defUniqBySum, defMapSum, defSubSum := 0, 0, 0, 0, 0
+	nearZero64, nearZero32 := 0, 0
+	smallBiasedU64, highUniformU64 := 0, 0
+	defSl1000 := Slice(Just(0), 0, 1000)
+	defBs1000 := Bytes(0, 1000)
+	defSt1000 := String(0, 1000, ASCII())
+	defDep200 := DepSlice(func(_ *T, p []int) int { return len(p) }, 0, 200)
+	defUniq200 := UniqueSlice(Range(0, 1_000_000, Uniform()), 0, 200)
+	defUniqBy200 := UniqueSliceBy(Range(0, 1_000_000, Uniform()), 0, 200, func(v int) int { return v })
+	defMap200 := MapOf(Range(0, 1_000_000, Uniform()), Just(1), 0, 200)
+	defSub200 := Subslice(base200, 0, 200)
+	defBiasedFR64 := FloatRange(-1000.0, 1000.0)
+	defBiasedFR32 := FloatRange[float32](-1000.0, 1000.0)
+	biasedU64G := Range[uint64](0, 1_000_000)
+	uniformU64G := Range[uint64](0, 1_000_000, Uniform())
+	Check(spyZeroOptBias, func(at *T) {
+		defSliceSum += len(defSl1000.Draw(at, "dsl"))
+		defBytesSum += len(defBs1000.Draw(at, "dbs"))
+		defStrSum += len(defSt1000.Draw(at, "dst"))
+		defDepSum += len(defDep200.Draw(at, "ddep"))
+		defUniqSum += len(defUniq200.Draw(at, "duniq"))
+		defUniqBySum += len(defUniqBy200.Draw(at, "duby"))
+		defMapSum += len(defMap200.Draw(at, "dmap"))
+		defSubSum += len(defSub200.Draw(at, "dsub"))
+		if math.Abs(defBiasedFR64.Draw(at, "bfr64")) <= 1.0 {
+			nearZero64++
+		}
+		if math.Abs(float64(defBiasedFR32.Draw(at, "bfr32"))) <= 1.0 {
+			nearZero32++
+		}
+		if biasedU64G.Draw(at, "bu64") <= 1024 {
+			smallBiasedU64++
+		}
+		if uniformU64G.Draw(at, "uu64") >= 100_000 {
+			highUniformU64++
+		}
+	}, WithChecks(80), WithSeed(314), WithEnv(nil))
+	spyZeroOptBias.requirePass(t)
+	if defSliceSum/80 >= 260 || defBytesSum/80 >= 260 || defStrSum/80 >= 260 {
+		t.Fatalf("zero-option SmallLen() default drifted to uniform mean on [0,1000]: slice=%d bytes=%d str=%d",
+			defSliceSum/80, defBytesSum/80, defStrSum/80)
+	}
+	if defDepSum/80 >= 68 || defUniqSum/80 >= 68 || defUniqBySum/80 >= 68 || defMapSum/80 >= 68 || defSubSum/80 >= 68 {
+		t.Fatalf("zero-option SmallLen() default drifted on collections [0,200]: dep=%d uniq=%d uniqBy=%d map=%d sub=%d",
+			defDepSum/80, defUniqSum/80, defUniqBySum/80, defMapSum/80, defSubSum/80)
+	}
+	if nearZero64 < 20 || nearZero32 < 20 {
+		t.Fatalf("zero-option FloatRange(-1000,1000) failed biased near-zero concentration: f64=%d/80 f32=%d/80",
+			nearZero64, nearZero32)
+	}
+	if smallBiasedU64 < 20 || highUniformU64 < 45 {
+		t.Fatalf("unsigned Range[uint64] biased/Uniform separation failed: smallBiased=%d/80 highUniform=%d/80",
+			smallBiasedU64, highUniformU64)
+	}
+
+	// Isolated Float[float32] special-flag checks (<==>), cross-dimension option non-interference
+	// when UniformLen()/Uniform() precedes an orthogonal option (Bytes, String, Range, FloatRange),
+	// non-Swarm AUTO sampling weights on Sample, OneOf, and Weighted, and DepSlice forked-prefix isolation.
+	onlyNaN32G := Float[float32](WithNaN())
+	onlyInf32G := Float[float32](WithInf())
+	onlySub32G := Float[float32](WithSubnormal())
+	var sawNaN32, sawPosInf32, sawNegInf32Iso, sawSub32 bool
+	spyF32Flags := newSpyTB(t, "TestFloat32IsolatedSpecialFlags")
+	Check(spyF32Flags, func(at *T) {
+		fn := onlyNaN32G.Draw(at, "nan32")
+		if math.IsInf(float64(fn), 0) || isSub32(fn) {
+			at.Fatalf("Float[float32](WithNaN()) leaked Inf/subnormal: %v", fn)
+		}
+		if math.IsNaN(float64(fn)) {
+			sawNaN32 = true
+		}
+		fi := onlyInf32G.Draw(at, "inf32")
+		if math.IsNaN(float64(fi)) || isSub32(fi) {
+			at.Fatalf("Float[float32](WithInf()) leaked NaN/subnormal: %v", fi)
+		}
+		if math.IsInf(float64(fi), 1) {
+			sawPosInf32 = true
+		} else if math.IsInf(float64(fi), -1) {
+			sawNegInf32Iso = true
+		}
+		fs := onlySub32G.Draw(at, "sub32")
+		if math.IsNaN(float64(fs)) || math.IsInf(float64(fs), 0) {
+			at.Fatalf("Float[float32](WithSubnormal()) leaked NaN/Inf: %v", fs)
+		}
+		if isSub32(fs) {
+			sawSub32 = true
+		}
+	}, WithChecks(80), WithSeed(717), WithEnv(nil))
+	spyF32Flags.requirePass(t)
+	if !sawNaN32 || !sawPosInf32 || !sawNegInf32Iso || !sawSub32 {
+		t.Fatalf("Float[float32] isolated special flags missed target class: nan=%v +inf=%v -inf=%v sub=%v",
+			sawNaN32, sawPosInf32, sawNegInf32Iso, sawSub32)
+	}
+
+	crossBytesG := Bytes(0, 1000, UniformLen(), ByteRange('a', 'z'))
+	crossBytesRevG := Bytes(0, 1000, ByteRange('a', 'z'), UniformLen())
+	crossStrG := String(0, 1000, UniformLen(), ASCII())
+	crossStrRevG := String(0, 1000, ASCII(), UniformLen())
+	crossIntG := Range(0, 1_000_000, Uniform(), ShrinkTo(5))
+	crossFloatG := FloatRange(-100.0, 100.0, Uniform(), WithSubnormal())
+	subOnlyF64A := FloatRange(math.SmallestNonzeroFloat64, math.Float64frombits(10_000), WithSubnormal(), Uniform())
+	subOnlyF64B := FloatRange(math.SmallestNonzeroFloat64, math.Float64frombits(10_000), Uniform(), WithSubnormal())
+	subOnlyF32A := FloatRange(float32(math.SmallestNonzeroFloat32), math.Float32frombits(10_000), WithSubnormal(), Uniform())
+	subOnlyF32B := FloatRange(float32(math.SmallestNonzeroFloat32), math.Float32frombits(10_000), Uniform(), WithSubnormal())
+	crossBytesSum, crossBytesRevSum, crossStrSum, crossStrRevSum, crossIntHigh, crossFloatFar := 0, 0, 0, 0, 0, 0
+	subUpper64A, subUpper64B, subUpper32A, subUpper32B := 0, 0, 0, 0
+	spyCrossOpts := newSpyTB(t, "TestCrossDimensionOptionNonInterference")
+	Check(spyCrossOpts, func(at *T) {
+		cb := crossBytesG.Draw(at, "cb")
+		for _, b := range cb {
+			if b < 'a' || b > 'z' {
+				at.Fatalf("Bytes ByteRange after UniformLen leaked %d", b)
+			}
+		}
+		crossBytesSum += len(cb)
+		cbr := crossBytesRevG.Draw(at, "cbr")
+		for _, b := range cbr {
+			if b < 'a' || b > 'z' {
+				at.Fatalf("Bytes UniformLen after ByteRange leaked %d", b)
+			}
+		}
+		crossBytesRevSum += len(cbr)
+		cs := crossStrG.Draw(at, "cs")
+		for _, r := range cs {
+			if r > 0x7f {
+				at.Fatalf("String ASCII after UniformLen leaked %U", r)
+			}
+		}
+		crossStrSum += len(cs)
+		csr := crossStrRevG.Draw(at, "csr")
+		for _, r := range csr {
+			if r > 0x7f {
+				at.Fatalf("String UniformLen after ASCII leaked %U", r)
+			}
+		}
+		crossStrRevSum += len(csr)
+		if crossIntG.Draw(at, "ci") >= 100_000 {
+			crossIntHigh++
+		}
+		if math.Abs(crossFloatG.Draw(at, "cf")) >= 20.0 {
+			crossFloatFar++
+		}
+		if subOnlyF64A.Draw(at, "sf64a") >= math.Float64frombits(5_000) {
+			subUpper64A++
+		}
+		if subOnlyF64B.Draw(at, "sf64b") >= math.Float64frombits(5_000) {
+			subUpper64B++
+		}
+		if subOnlyF32A.Draw(at, "sf32a") >= math.Float32frombits(5_000) {
+			subUpper32A++
+		}
+		if subOnlyF32B.Draw(at, "sf32b") >= math.Float32frombits(5_000) {
+			subUpper32B++
+		}
+	}, WithChecks(80), WithSeed(628), WithEnv(nil))
+	spyCrossOpts.requirePass(t)
+	if crossBytesSum/80 < 350 || crossBytesRevSum/80 < 350 || crossStrSum/80 < 350 || crossStrRevSum/80 < 350 || crossIntHigh < 45 || crossFloatFar < 40 {
+		t.Fatalf("cross-dimension option clobbered earlier option: bytes=(%d,%d) str=(%d,%d) intHigh=%d/80 floatFar=%d/80",
+			crossBytesSum/80, crossBytesRevSum/80, crossStrSum/80, crossStrRevSum/80, crossIntHigh, crossFloatFar)
+	}
+	if subUpper64A < 20 || subUpper64B < 20 || subUpper32A < 20 || subUpper32B < 20 {
+		t.Fatalf("subnormal-only FloatRange WithSubnormal/Uniform cross-order failed uniformity: f64=(%d,%d)/80 f32=(%d,%d)/80",
+			subUpper64A, subUpper64B, subUpper32A, subUpper32B)
+	}
+	spyCrossIntRev := newSpyTB(t, "TestCrossDimensionRangeShrinkToBeforeUniform")
+	AssertShrinks(spyCrossIntRev,
+		Range(0, 1_000, ShrinkTo(500), Uniform()),
+		func(v int) bool { return v <= 400 },
+		func(v int) bool { return v == 400 },
+		WithChecks(60), WithSeed(11), WithEnv(nil),
+	)
+	spyCrossIntRev.requirePass(t)
+
+	// UniformLen() -> SmallLen() last-wins override on Bytes and String, plus ByteRange -> ByteAlphabet last-wins on Bytes.
+	overSmallBytesG := Bytes(0, 1000, UniformLen(), SmallLen(), ByteRange('a', 'z'), ByteAlphabet([]byte{'1', '2'}))
+	overSmallStrG := String(0, 1000, UniformLen(), SmallLen(), ASCII())
+	overSmallBytesSum, overSmallStrSum := 0, 0
+	spyOverSmall := newSpyTB(t, "TestBytesStringSmallLenAndByteAlphabetLastWins")
+	Check(spyOverSmall, func(at *T) {
+		ob := overSmallBytesG.Draw(at, "ob")
+		for _, b := range ob {
+			if b != '1' && b != '2' {
+				at.Fatalf("ByteAlphabet failed to override ByteRange: %q", b)
+			}
+		}
+		overSmallBytesSum += len(ob)
+		overSmallStrSum += len(overSmallStrG.Draw(at, "os"))
+	}, WithChecks(80), WithSeed(919), WithEnv(nil))
+	spyOverSmall.requirePass(t)
+	if overSmallBytesSum/80 >= 260 || overSmallStrSum/80 >= 260 {
+		t.Fatalf("SmallLen() failed to override UniformLen() on Bytes/String: bytes=%d str=%d",
+			overSmallBytesSum/80, overSmallStrSum/80)
+	}
+
+	armWithTail := func(id int) *Gen[int] {
+		return Map(Int[uint64](Uniform()), func(uint64) int { return id })
+	}
+	sample4G := Sample(0, 1, 2, 3)
+	tailU64G := Int[uint64](Uniform())
+	oneOf4G := OneOf(armWithTail(0), armWithTail(1), armWithTail(2), armWithTail(3))
+	weighted19G := Weighted(Alt(1, armWithTail(0)), Alt(9, armWithTail(1)))
+	var sampleCounts, oneOfCounts [4]int
+	weightedHeavyHits := 0
+	spyChoiceWeights := newSpyTB(t, "TestSampleOneOfWeightedAutoEmpiricalWeights")
+	Check(spyChoiceWeights, func(at *T) {
+		sIdx := sample4G.Draw(at, "s4")
+		_ = tailU64G.Draw(at, "tail")
+		sampleCounts[sIdx]++
+		oneOfCounts[oneOf4G.Draw(at, "o4")]++
+		if weighted19G.Draw(at, "w19") == 1 {
+			weightedHeavyHits++
+		}
+	}, WithChecks(300), WithSeed(808), WithEnv(nil))
+	spyChoiceWeights.requirePass(t)
+	for arm := range 4 {
+		if sampleCounts[arm] < 45 || sampleCounts[arm] > 105 || oneOfCounts[arm] < 45 || oneOfCounts[arm] > 105 {
+			t.Fatalf("Sample/OneOf uniform arm %d skewed across 300 checks: sample=%v oneOf=%v",
+				arm, sampleCounts, oneOfCounts)
+		}
+	}
+	if weightedHeavyHits < 230 || weightedHeavyHits > 292 {
+		t.Fatalf("Weighted(1, 9) arm-1 hit %d/300 times, want ~270", weightedHeavyHits)
+	}
+
+	spyDepFork := newSpyTB(t, "TestDepSlicePrefixForkIsolation")
+	Check(spyDepFork, func(at *T) {
+		var forked [][]int
+		xs := DepSlice(func(_ *T, prefix []int) int {
+			forked = append(forked, append(prefix, -777))
+			return len(prefix) + 10
+		}, 3, 3).Draw(at, "dep_fork")
+		if len(xs) != 3 || xs[0] != 10 || xs[1] != 11 || xs[2] != 12 {
+			at.Fatalf("DepSlice drew %v, want [10 11 12]", xs)
+		}
+		if forked[0][0] != -777 || forked[1][1] != -777 || forked[2][2] != -777 {
+			at.Fatalf("DepSlice append to prefix aliased backing array: forked=%v", forked)
+		}
+	}, WithChecks(1), WithEnv(nil))
+	spyDepFork.requirePass(t)
+
+	// Per-*Gen-instance Swarm mask isolation: distinct Sample, OneOf, and Weighted instances of equal
+	// arity drawn inside the same trial MUST receive independent per-instance Swarm masks (REQ-eng-swarm).
+	swSampA, swSampB := Sample(0, 1), Sample(0, 1)
+	swOneA, swOneB := OneOf(armWithTail(0), armWithTail(1)), OneOf(armWithTail(0), armWithTail(1))
+	swWgtA, swWgtB := Weighted(Alt(1, armWithTail(0)), Alt(1, armWithTail(1))), Weighted(Alt(1, armWithTail(0)), Alt(1, armWithTail(1)))
+	sawDisjointSamp, sawDisjointOne, sawDisjointWgt := false, false, false
+	spySwarmIso := newSpyTB(t, "TestPerInstanceSwarmMaskIsolation")
+	Check(spySwarmIso, func(at *T) {
+		var maskSA, maskSB, maskOA, maskOB, maskWA, maskWB int
+		for range 16 {
+			maskSA |= 1 << swSampA.Draw(at, "sa")
+			_ = tailU64G.Draw(at, "tsa")
+			maskSB |= 1 << swSampB.Draw(at, "sb")
+			_ = tailU64G.Draw(at, "tsb")
+			maskOA |= 1 << swOneA.Draw(at, "oa")
+			maskOB |= 1 << swOneB.Draw(at, "ob")
+			maskWA |= 1 << swWgtA.Draw(at, "wa")
+			maskWB |= 1 << swWgtB.Draw(at, "wb")
+		}
+		if (maskSA == 1 && maskSB == 2) || (maskSA == 2 && maskSB == 1) {
+			sawDisjointSamp = true
+		}
+		if (maskOA == 1 && maskOB == 2) || (maskOA == 2 && maskOB == 1) {
+			sawDisjointOne = true
+		}
+		if (maskWA == 1 && maskWB == 2) || (maskWA == 2 && maskWB == 1) {
+			sawDisjointWgt = true
+		}
+	}, WithChecks(120), WithSeed(4242), WithSwarm(), WithEnv(nil))
+	spySwarmIso.requirePass(t)
+	if !sawDisjointSamp || !sawDisjointOne || !sawDisjointWgt {
+		t.Fatalf("distinct *Gen instances shared per-trial Swarm masks: sample=%v oneOf=%v weighted=%v",
+			sawDisjointSamp, sawDisjointOne, sawDisjointWgt)
+	}
+
+	// Concurrent first-draw resolution on an unresolved Deferred instance MUST block competing
+	// callers inside sync.Once until fn() finishes (never panicking with nil *Gen or double-calling fn).
+	var defInitCalls atomic.Int32
+	enteredOnce := make(chan struct{})
+	releaseOnce := make(chan struct{})
+	freshConcurrentDef := Deferred(func() *Gen[int] {
+		if defInitCalls.Add(1) == 1 {
+			close(enteredOnce)
+			<-releaseOnce
+		}
+		return Just(77)
+	})
+	g1Done := make(chan struct{})
+	spyConcDef1 := newSpyTB(t, "TestConcurrentUnresolvedDeferred1")
+	go func() {
+		defer close(g1Done)
+		Check(spyConcDef1, func(at *T) {
+			if got := freshConcurrentDef.Draw(at, "cd1"); got != 77 {
+				at.Fatalf("got %d, want 77", got)
+			}
+		}, WithChecks(1), WithEnv(nil))
+	}()
+	<-enteredOnce
+
+	g2Entering := make(chan struct{})
+	g2Done := make(chan struct{})
+	spyConcDef2 := newSpyTB(t, "TestConcurrentUnresolvedDeferred2")
+	go func() {
+		defer close(g2Done)
+		Check(spyConcDef2, func(at *T) {
+			close(g2Entering)
+			if got := freshConcurrentDef.Draw(at, "cd2"); got != 77 {
+				at.Fatalf("got %d, want 77", got)
+			}
+		}, WithChecks(1), WithEnv(nil))
+	}()
+	<-g2Entering
+	for range 64 {
+		runtime.Gosched()
+	}
+	close(releaseOnce)
+	<-g1Done
+	<-g2Done
+	spyConcDef1.requirePass(t)
+	spyConcDef2.requirePass(t)
+	if calls := defInitCalls.Load(); calls != 1 {
+		t.Fatalf("unresolved concurrent Deferred invoked fn() %d times, want exact 1", calls)
+	}
+
+	// Back-to-back Perm draws inside a single MapOf element span (no intermediate SpanDraw wrapper)
+	// must assign distinct PermMeta group IDs via nextPermGroup() so Pass 2's direct-identity probe
+	// collapses the first Perm to identity in 1 shrink trial without zeroing the second Perm.
+	toArr5 := func(xs []int) [5]int { return [5]int{xs[0], xs[1], xs[2], xs[3], xs[4]} }
+	backToBackMapPerm := MapOf(
+		Map(Perm([]int{1, 2, 3, 4, 5}), toArr5),
+		Perm([]int{10, 20, 30, 40, 50}),
+		1, 1,
+	)
+	spyAdjPerm1 := newSpyTB(t, "TestBackToBackPermDistinctGroupSingleTrialIdentity")
+	AssertShrinks(spyAdjPerm1,
+		backToBackMapPerm,
+		func(m map[[5]int][]int) bool {
+			for _, v := range m {
+				return v[0] > v[1]
+			}
+			return false
+		},
+		func(m map[[5]int][]int) bool {
+			for k, v := range m {
+				return k == [5]int{1, 2, 3, 4, 5} && v[0] > v[1]
+			}
+			return false
+		},
+		WithChecks(60), WithSeed(19), WithShrinkTrials(1), WithEnv(nil),
+	)
+	spyAdjPerm1.requirePass(t)
+
+	spyAdjPermFull := newSpyTB(t, "TestBackToBackPermInsideMapOfElementSpanFull")
+	AssertShrinks(spyAdjPermFull,
+		backToBackMapPerm,
+		func(m map[[5]int][]int) bool {
+			for k, v := range m {
+				return k[0] > k[1] && v[1] > v[2]
+			}
+			return false
+		},
+		func(m map[[5]int][]int) bool {
+			for k, v := range m {
+				return k == [5]int{2, 1, 3, 4, 5} && len(v) == 5 && v[0] == 10 && v[1] == 30 && v[2] == 20 && v[3] == 40 && v[4] == 50
+			}
+			return false
+		},
+		WithChecks(60), WithSeed(19), WithEnv(nil),
+	)
+	spyAdjPermFull.requirePass(t)
 }

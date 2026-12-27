@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"slices"
 	"testing"
+	"unicode"
 
 	"github.com/greatliontech/assay/internal/choicetree"
 	"github.com/greatliontech/assay/internal/ir"
@@ -309,5 +310,276 @@ func TestInternalHelperTotalityAndEdgeContracts(t *testing.T) {
 	}, WithChecks(500), WithSeed(31415), WithEnv(nil))
 	if spyScale.Failed() || stScale.Checks != 500 {
 		t.Fatalf("500-trial scaling check failed: stats=%+v err=%s", stScale, spyScale.joinedErrors())
+	}
+}
+
+type (
+	customSigned16  int16
+	customUnsigned8 uint8
+	customFloat32   float32
+	customFloat64   float64
+)
+
+func TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract(t *testing.T) {
+	// 1. Closed 12x12 compile-time option subtyping adjacency matrix (REQ-gen-options-sealing, REQ-run-tb-surface)
+	//    plus closed 17x12 concrete-option & static-signature verification (REQ-arch-packages).
+	tRunOpt := reflect.TypeFor[Option]()
+	tDrvOpt := reflect.TypeFor[DriverOption]()
+	tSwarmOpt := reflect.TypeFor[SwarmOption]()
+	tIntOpt := reflect.TypeFor[IntOption]()
+	tFloatOpt := reflect.TypeFor[FloatOption]()
+	tFloatRangeOpt := reflect.TypeFor[FloatRangeOption]()
+	tBytesOpt := reflect.TypeFor[BytesOption]()
+	tStringOpt := reflect.TypeFor[StringOption]()
+	tLenOpt := reflect.TypeFor[LenOption]()
+	tRuneOpt := reflect.TypeFor[RuneOption]()
+	tUnifOpt := reflect.TypeFor[UniformOption]()
+	tSubOpt := reflect.TypeFor[SubnormalOption]()
+
+	allOptionIfaces := []reflect.Type{
+		tRunOpt, tDrvOpt, tSwarmOpt,
+		tIntOpt, tFloatOpt, tFloatRangeOpt,
+		tBytesOpt, tStringOpt, tLenOpt, tRuneOpt,
+		tUnifOpt, tSubOpt,
+	}
+	wantEmbeds := map[reflect.Type][]reflect.Type{
+		tSwarmOpt: {tRunOpt, tDrvOpt},
+		tLenOpt:   {tBytesOpt, tStringOpt, tDrvOpt},
+		tRuneOpt:  {tStringOpt},
+		tUnifOpt:  {tIntOpt, tFloatRangeOpt},
+		tSubOpt:   {tFloatOpt, tFloatRangeOpt},
+	}
+	for _, sub := range allOptionIfaces {
+		for _, sup := range allOptionIfaces {
+			want := sub == sup || slices.Contains(wantEmbeds[sub], sup)
+			if got := sub.Implements(sup); got != want {
+				t.Fatalf("closed 12x12 matrix: %v.Implements(%v) = %v, want %v", sub, sup, got, want)
+			}
+		}
+	}
+
+	// Exercise sealed marker methods and DriverOption LenDist bridge directly.
+	Uniform().sealUniformOption()
+	WithSubnormal().sealSubnormalOption()
+	var dCfg driverConfig
+	UniformLen().applyDriverOption(&dCfg)
+	if dCfg.lenDist != choicetree.LenUniform {
+		t.Fatalf("UniformLen.applyDriverOption lenDist = %v, want LenUniform", dCfg.lenDist)
+	}
+	BoundaryLen().applyDriverOption(&dCfg)
+	if dCfg.lenDist != choicetree.LenBoundary {
+		t.Fatalf("BoundaryLen.applyDriverOption lenDist = %v, want LenBoundary", dCfg.lenDist)
+	}
+	SmallLen().applyDriverOption(&dCfg)
+	if dCfg.lenDist != choicetree.LenSmall {
+		t.Fatalf("SmallLen.applyDriverOption lenDist = %v, want LenSmall", dCfg.lenDist)
+	}
+
+	// Every concrete option value must implement strictly the exact supertype closure of its
+	// constructor's exported static return interface across all 12 option interfaces (<==>).
+	optionConstructors := []struct {
+		name string
+		fn   any
+		val  any
+		want reflect.Type
+	}{
+		{"ShrinkTo", ShrinkTo[int], ShrinkTo(0), tIntOpt},
+		{"Uniform", Uniform, Uniform(), tUnifOpt},
+		{"WithNaN", WithNaN, WithNaN(), tFloatOpt},
+		{"WithInf", WithInf, WithInf(), tFloatOpt},
+		{"WithSubnormal", WithSubnormal, WithSubnormal(), tSubOpt},
+		{"SmallLen", SmallLen, SmallLen(), tLenOpt},
+		{"BoundaryLen", BoundaryLen, BoundaryLen(), tLenOpt},
+		{"UniformLen", UniformLen, UniformLen(), tLenOpt},
+		{"ByteAlphabet", ByteAlphabet, ByteAlphabet([]byte("ab")), tBytesOpt},
+		{"ByteRange", ByteRange, ByteRange('a', 'b'), tBytesOpt},
+		{"UTF8", UTF8, UTF8(), tRuneOpt},
+		{"ASCII", ASCII, ASCII(), tRuneOpt},
+		{"AdversarialUTF8", AdversarialUTF8, AdversarialUTF8(), tRuneOpt},
+		{"Alphabet", Alphabet, Alphabet("ab"), tRuneOpt},
+		{"RuneTable", RuneTable, RuneTable(unicode.ASCII_Hex_Digit), tRuneOpt},
+		{"WithSwarm", WithSwarm, WithSwarm(), tSwarmOpt},
+		{"WithChecks", WithChecks, WithChecks(1), tRunOpt},
+	}
+	for _, oc := range optionConstructors {
+		ft := reflect.TypeOf(oc.fn)
+		if ft.NumOut() != 1 || ft.Out(0) != oc.want {
+			t.Fatalf("constructor %s static return type = %v, want exact exported %v", oc.name, ft.Out(0), oc.want)
+		}
+		vt := reflect.TypeOf(oc.val)
+		for _, iface := range allOptionIfaces {
+			want := oc.want.Implements(iface)
+			if got := vt.Implements(iface); got != want {
+				t.Fatalf("concrete %s (%v).Implements(%v) = %v, want %v (from static %v)",
+					oc.name, vt, iface, got, want, oc.want)
+			}
+		}
+	}
+
+	// 2. All 11 built-in Go Integer types + named ~ signed/unsigned/float derivatives execute and shrink cleanly
+	//    across both 64-bit and 32-bit GOARCH=386!
+	spyTypes := newSpyTB(t, "TestAll11IntegerAndFloatTypes")
+	Check(spyTypes, func(at *T) {
+		_ = Int[int]().Draw(at, "int")
+		_ = Int[int8]().Draw(at, "int8")
+		_ = Int[int16]().Draw(at, "int16")
+		_ = Int[int32]().Draw(at, "int32")
+		_ = Int[int64]().Draw(at, "int64")
+		_ = Int[uint]().Draw(at, "uint")
+		_ = Int[uint8]().Draw(at, "uint8")
+		_ = Int[uint16]().Draw(at, "uint16")
+		_ = Int[uint32]().Draw(at, "uint32")
+		_ = Int[uint64]().Draw(at, "uint64")
+		_ = Int[uintptr]().Draw(at, "uintptr")
+
+		s16 := Range[customSigned16](-20, -5).Draw(at, "cs16")
+		u8 := Range[customUnsigned8](10, 20, ShrinkTo(customUnsigned8(15))).Draw(at, "cu8")
+		f32 := Float[customFloat32](WithSubnormal()).Draw(at, "cf32")
+		f64 := FloatRange[customFloat64](-2.5, 2.5, WithSubnormal(), Uniform()).Draw(at, "cf64")
+		if s16 < -20 || s16 > -5 || u8 < 10 || u8 > 20 || math.IsNaN(float64(f32)) || f64 < -2.5 || f64 > 2.5 {
+			at.Fatalf("custom derivative bounds violated: s16=%d u8=%d f32=%v f64=%v", s16, u8, f32, f64)
+		}
+	}, WithChecks(25), WithSeed(88), WithEnv(nil))
+	spyTypes.requirePass(t)
+
+	// Negative-only signed Range(-20, -5) defaults shrink target to clamp(0, -20, -5) == -5,
+	// and positive-only signed Range(5, 20) defaults shrink target to clamp(0, 5, 20) == 5!
+	spyNegClamp := newSpyTB(t, "TestSignedDefaultClampTargetNeg")
+	AssertShrinks(spyNegClamp,
+		Range[customSigned16](-50, -5),
+		func(v customSigned16) bool { return v <= -12 },
+		func(v customSigned16) bool { return v == -12 },
+		WithSeed(3), WithEnv(nil),
+	)
+	spyNegClamp.requirePass(t)
+
+	spyPosClamp := newSpyTB(t, "TestSignedDefaultClampTargetPos")
+	AssertShrinks(spyPosClamp,
+		Range(5, 50),
+		func(v int) bool { return v >= 12 },
+		func(v int) bool { return v == 12 },
+		WithSeed(3), WithEnv(nil),
+	)
+	spyPosClamp.requirePass(t)
+
+	// Defensive cloning on OneOf and Weighted input slices after construction.
+	arms := []*Gen[int]{Just(1), Just(2)}
+	oo := OneOf(arms...)
+	arms[0] = nil
+	alts := []WeightedAlt[int]{Alt(1, Just(10)), Alt(1, Just(20))}
+	wt := Weighted(alts...)
+	alts[0] = WeightedAlt[int]{}
+	spyClone := newSpyTB(t, "TestOneOfWeightedDefensiveClone")
+	Check(spyClone, func(at *T) {
+		if v := oo.Draw(at, "oo"); v != 1 && v != 2 {
+			at.Fatalf("OneOf mutated: %d", v)
+		}
+		if v := wt.Draw(at, "wt"); v != 10 && v != 20 {
+			at.Fatalf("Weighted mutated: %d", v)
+		}
+	}, MustExhaust(4), WithEnv(nil))
+	spyClone.requirePass(t)
+
+	// 1-arm OneOf(Deferred(...)) and Weighted(Alt(1, Deferred(...))) unwrap d.draw directly,
+	// dropping the outer *Gen[V] reference; Deferred's closure MUST retain its GenID anchor
+	// across GC cycles via runtime.KeepAlive so SpanRecursive EventMeta.GenID() values never
+	// collide via recycled tiny-allocator addresses.
+	wrappedDefs := make([]*Gen[int], 64)
+	for i := range wrappedDefs {
+		val := i
+		if i%2 == 0 {
+			wrappedDefs[i] = OneOf(Deferred(func() *Gen[int] { return Just(val) }))
+		} else {
+			wrappedDefs[i] = Weighted(Alt(1, Deferred(func() *Gen[int] { return Just(val) })))
+		}
+		if i%8 == 7 {
+			runtime.GC()
+		}
+	}
+	runtime.GC()
+	runtime.GC()
+
+	seenGenIDs := make(map[uintptr]int, len(wrappedDefs))
+	spyGenID := newSpyTB(t, "TestDeferredUnwrappedGenIDGCLiveness")
+	Check(spyGenID, func(at *T) {
+		for idx, g := range wrappedDefs {
+			mark := at.tapeLen()
+			if got := g.Draw(at, "d"); got != idx {
+				at.Fatalf("wrapped Deferred #%d drew %d, want %d", idx, got, idx)
+			}
+			runtime.GC()
+			// tape[mark] is SpanDraw; tape[mark+1] is SpanRecursive carrying RecursiveMeta(genID).
+			gid := at.tape.MetaAt(mark + 1).GenID()
+			if gid == 0 {
+				at.Fatalf("wrapped Deferred #%d recorded zero GenID", idx)
+			}
+			if prev, dup := seenGenIDs[gid]; dup {
+				at.Fatalf("wrapped Deferred #%d collided on recycled GenID 0x%x with #%d", idx, gid, prev)
+			}
+			seenGenIDs[gid] = idx
+		}
+	}, WithChecks(1), WithEnv(nil))
+	spyGenID.requirePass(t)
+	if len(seenGenIDs) != len(wrappedDefs) {
+		t.Fatalf("recorded %d distinct Deferred GenIDs, want %d", len(seenGenIDs), len(wrappedDefs))
+	}
+
+	// Direct standalone skip-coin probability contract across exact 53-bit IEEE-754 onset
+	// ((1<<53)+1 where float64(avail-1)/float64(avail) == 1.0), 1<<54, and MaxUint64 (valid on both
+	// 32-bit and 64-bit targets), paired with 64-bit public Subslice MakeFuzz and ASSAY_REPLAY checks.
+	if got := subsliceSkipProb(2, 1); got != 0.5 {
+		t.Fatalf("subsliceSkipProb(2, 1) = %v, want 0.5", got)
+	}
+	if got := subsliceSkipProb(1<<53, 1); got <= 0 || got >= 1 || got != 1.0-0x1p-53 {
+		t.Fatalf("subsliceSkipProb(1<<53, 1) = %.17g, want 1 - 2^-53", got)
+	}
+	for _, hugeAvail := range []uint64{(uint64(1) << 53) + 1, uint64(1) << 54, math.MaxUint64} {
+		got := subsliceSkipProb(hugeAvail, 1)
+		if got <= 0 || got >= 1 || got != math.Nextafter(1, 0) {
+			t.Fatalf("subsliceSkipProb(%d, 1) = %.17g, want math.Nextafter(1, 0) in (0, 1)", hugeAvail, got)
+		}
+	}
+
+	uv54 := uint64(1) << 54
+	if uint64(math.MaxInt) > uv54 {
+		hugeN := int(uv54)
+		hugeZeroItems := make([]struct{}, hugeN)
+		hugeSubGen := Subslice(hugeZeroItems, 1, 1)
+
+		fuzzHugeSpy := newSpyTB(t, "TestSubsliceHugeMakeFuzzEmpty")
+		runMakeFuzzTarget(fuzzHugeSpy, func(at *T) {
+			if got := hugeSubGen.Draw(at, "huge_sub"); len(got) != 1 {
+				at.Fatalf("MakeFuzz huge Subslice len=%d, want 1", len(got))
+			}
+		}, nil)
+		fuzzHugeSpy.requirePass(t)
+
+		var hugeCapID ir.TargetID
+		runHugeProp := func(tb TB, env map[string]string) {
+			Check(tb, func(at *T) {
+				if env == nil {
+					hugeCapID = at.env.id.targetID
+					return
+				}
+				if got := hugeSubGen.Draw(at, "huge_sub"); len(got) != 1 {
+					at.Fatalf("ASSAY_REPLAY huge Subslice len=%d, want 1", len(got))
+				}
+			}, WithChecks(1), mapEnv(env))
+		}
+		spyHugeID := newSpyTB(t, "TestSubsliceHuge54BitReplay")
+		runHugeProp(spyHugeID, nil)
+		hugeTok := ir.EncodeToken(ir.Token{
+			Target: hugeCapID,
+			Events: []ir.Event{
+				ir.PushSpanEvent(ir.SpanDraw, "huge_sub"),
+				ir.PushSpanEvent(ir.SpanSubslice, ""),
+				ir.BoolEvent(false),
+				ir.PopSpanEvent(),
+				ir.PopSpanEvent(),
+			},
+		})
+		spyHugeRep := newSpyTB(t, "TestSubsliceHuge54BitReplay")
+		runHugeProp(spyHugeRep, map[string]string{"ASSAY_REPLAY": hugeTok})
+		spyHugeRep.requirePass(t)
 	}
 }

@@ -514,8 +514,7 @@ func (t *T) chooseFloatRank(bits uint8, flags ir.FloatFlags, minRank, maxRank ui
 		r = t.adaptive.FloatRank(bits, flags, minRank, maxRank)
 	case modeStrictReplay:
 		if t.strict.inContinuation() {
-			tgt, _ := ir.FloatShrinkTargetRank(bits, flags, minRank, maxRank)
-			r = choicetree.SampleU64(t.rng, minRank, maxRank, tgt, dist)
+			r = choicetree.SampleFloatRank(t.rng, bits, flags, minRank, maxRank, dist)
 		} else if bits == 32 {
 			ev := t.consumeStrictEvent(ir.EvFloat32)
 			var ok bool

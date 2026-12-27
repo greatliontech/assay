@@ -84,3 +84,1062 @@ bindings {
   shape_hash: "bdc197c6de927dc1f0a84980eb112f0a1bbe87da0e77307543b910721eb893fb"
   clause_label: "transforms-and-recursion"
 }
+
+bindings {
+  requirement_id: "REQ-gen-options-sealing"
+  content_hash: "9d3a6ac3dfcd3e36d255932119657ca58573dedb1640350cc71242c14de91c01"
+  source_hash: "daa7f973c0b5118cdcdf2c9dcc8dca77517b8467569126989625c2680f0419c8"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.ShrinkTo"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "0eb5c2aac14fb41b9af5049876d7b186812cbc1893f39a1658afcc064c6fcb73"
+}
+
+bindings {
+  requirement_id: "REQ-gen-option-resolution"
+  content_hash: "0737aa1b2284d82b484339cedacd953c848e4706a469e6491895abd40a6e6935"
+  source_hash: "5d7e3465e15bd77113fd33eab3a678f46baa98580b8217ab3f1a745dd37e3fe9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.ShrinkTo"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "0eb5c2aac14fb41b9af5049876d7b186812cbc1893f39a1658afcc064c6fcb73"
+}
+
+bindings {
+  requirement_id: "REQ-gen-options-sealing"
+  content_hash: "9d3a6ac3dfcd3e36d255932119657ca58573dedb1640350cc71242c14de91c01"
+  source_hash: "daa7f973c0b5118cdcdf2c9dcc8dca77517b8467569126989625c2680f0419c8"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Uniform"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "e7b6f9f85f98b5f9f0715cd1d49fdb675d526184239722df93a1aca02f0bd2d9"
+}
+
+bindings {
+  requirement_id: "REQ-gen-option-resolution"
+  content_hash: "0737aa1b2284d82b484339cedacd953c848e4706a469e6491895abd40a6e6935"
+  source_hash: "5d7e3465e15bd77113fd33eab3a678f46baa98580b8217ab3f1a745dd37e3fe9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Uniform"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "e7b6f9f85f98b5f9f0715cd1d49fdb675d526184239722df93a1aca02f0bd2d9"
+}
+
+bindings {
+  requirement_id: "REQ-gen-options-sealing"
+  content_hash: "9d3a6ac3dfcd3e36d255932119657ca58573dedb1640350cc71242c14de91c01"
+  source_hash: "daa7f973c0b5118cdcdf2c9dcc8dca77517b8467569126989625c2680f0419c8"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.WithNaN"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "950964b42d4572412b79e1e951e2647bfc56283811fdc5151797e12ef062e02d"
+}
+
+bindings {
+  requirement_id: "REQ-gen-option-resolution"
+  content_hash: "0737aa1b2284d82b484339cedacd953c848e4706a469e6491895abd40a6e6935"
+  source_hash: "5d7e3465e15bd77113fd33eab3a678f46baa98580b8217ab3f1a745dd37e3fe9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.WithNaN"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "950964b42d4572412b79e1e951e2647bfc56283811fdc5151797e12ef062e02d"
+}
+
+bindings {
+  requirement_id: "REQ-gen-options-sealing"
+  content_hash: "9d3a6ac3dfcd3e36d255932119657ca58573dedb1640350cc71242c14de91c01"
+  source_hash: "daa7f973c0b5118cdcdf2c9dcc8dca77517b8467569126989625c2680f0419c8"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.WithInf"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "da4aa6701bf72a6f83c24e0fad4303b212c345afbff5af67a998d47c71f6dc7d"
+}
+
+bindings {
+  requirement_id: "REQ-gen-option-resolution"
+  content_hash: "0737aa1b2284d82b484339cedacd953c848e4706a469e6491895abd40a6e6935"
+  source_hash: "5d7e3465e15bd77113fd33eab3a678f46baa98580b8217ab3f1a745dd37e3fe9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.WithInf"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "da4aa6701bf72a6f83c24e0fad4303b212c345afbff5af67a998d47c71f6dc7d"
+}
+
+bindings {
+  requirement_id: "REQ-gen-options-sealing"
+  content_hash: "9d3a6ac3dfcd3e36d255932119657ca58573dedb1640350cc71242c14de91c01"
+  source_hash: "daa7f973c0b5118cdcdf2c9dcc8dca77517b8467569126989625c2680f0419c8"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.WithSubnormal"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "47783c2717d8e96efd13862131cb9520b1bbf9aae3e114895b5cb4d2c8a10976"
+}
+
+bindings {
+  requirement_id: "REQ-gen-option-resolution"
+  content_hash: "0737aa1b2284d82b484339cedacd953c848e4706a469e6491895abd40a6e6935"
+  source_hash: "5d7e3465e15bd77113fd33eab3a678f46baa98580b8217ab3f1a745dd37e3fe9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.WithSubnormal"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "47783c2717d8e96efd13862131cb9520b1bbf9aae3e114895b5cb4d2c8a10976"
+}
+
+bindings {
+  requirement_id: "REQ-gen-options-sealing"
+  content_hash: "9d3a6ac3dfcd3e36d255932119657ca58573dedb1640350cc71242c14de91c01"
+  source_hash: "daa7f973c0b5118cdcdf2c9dcc8dca77517b8467569126989625c2680f0419c8"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.SmallLen"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "c1ff7596e02fb73a4e69510a30de9070aa00e593fa20f8b2a85acf17fd90492f"
+}
+
+bindings {
+  requirement_id: "REQ-gen-option-resolution"
+  content_hash: "0737aa1b2284d82b484339cedacd953c848e4706a469e6491895abd40a6e6935"
+  source_hash: "5d7e3465e15bd77113fd33eab3a678f46baa98580b8217ab3f1a745dd37e3fe9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.SmallLen"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "c1ff7596e02fb73a4e69510a30de9070aa00e593fa20f8b2a85acf17fd90492f"
+}
+
+bindings {
+  requirement_id: "REQ-gen-options-sealing"
+  content_hash: "9d3a6ac3dfcd3e36d255932119657ca58573dedb1640350cc71242c14de91c01"
+  source_hash: "daa7f973c0b5118cdcdf2c9dcc8dca77517b8467569126989625c2680f0419c8"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.BoundaryLen"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "2eb2c5804e2a7b5040254284eb40a431cea310d17a704a9ff3140c6128766e62"
+}
+
+bindings {
+  requirement_id: "REQ-gen-option-resolution"
+  content_hash: "0737aa1b2284d82b484339cedacd953c848e4706a469e6491895abd40a6e6935"
+  source_hash: "5d7e3465e15bd77113fd33eab3a678f46baa98580b8217ab3f1a745dd37e3fe9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.BoundaryLen"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "2eb2c5804e2a7b5040254284eb40a431cea310d17a704a9ff3140c6128766e62"
+}
+
+bindings {
+  requirement_id: "REQ-gen-options-sealing"
+  content_hash: "9d3a6ac3dfcd3e36d255932119657ca58573dedb1640350cc71242c14de91c01"
+  source_hash: "daa7f973c0b5118cdcdf2c9dcc8dca77517b8467569126989625c2680f0419c8"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.UniformLen"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "9d10a7baab18b5177845febce86d04bbf41126f9426658576e985aecc7b31945"
+}
+
+bindings {
+  requirement_id: "REQ-gen-option-resolution"
+  content_hash: "0737aa1b2284d82b484339cedacd953c848e4706a469e6491895abd40a6e6935"
+  source_hash: "5d7e3465e15bd77113fd33eab3a678f46baa98580b8217ab3f1a745dd37e3fe9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.UniformLen"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "9d10a7baab18b5177845febce86d04bbf41126f9426658576e985aecc7b31945"
+}
+
+bindings {
+  requirement_id: "REQ-gen-options-sealing"
+  content_hash: "9d3a6ac3dfcd3e36d255932119657ca58573dedb1640350cc71242c14de91c01"
+  source_hash: "daa7f973c0b5118cdcdf2c9dcc8dca77517b8467569126989625c2680f0419c8"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.ByteAlphabet"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "6db162c2a9c5d856b81d6fc069c06c2b2f9ff53360045a4b8da370478a8da178"
+}
+
+bindings {
+  requirement_id: "REQ-gen-option-resolution"
+  content_hash: "0737aa1b2284d82b484339cedacd953c848e4706a469e6491895abd40a6e6935"
+  source_hash: "5d7e3465e15bd77113fd33eab3a678f46baa98580b8217ab3f1a745dd37e3fe9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.ByteAlphabet"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "6db162c2a9c5d856b81d6fc069c06c2b2f9ff53360045a4b8da370478a8da178"
+}
+
+bindings {
+  requirement_id: "REQ-gen-options-sealing"
+  content_hash: "9d3a6ac3dfcd3e36d255932119657ca58573dedb1640350cc71242c14de91c01"
+  source_hash: "daa7f973c0b5118cdcdf2c9dcc8dca77517b8467569126989625c2680f0419c8"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.ByteRange"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "bc087479ad69a4761e4c0cc1fed8d2f1a87ab86a1b62abe065b48ec1c71ed75f"
+}
+
+bindings {
+  requirement_id: "REQ-gen-option-resolution"
+  content_hash: "0737aa1b2284d82b484339cedacd953c848e4706a469e6491895abd40a6e6935"
+  source_hash: "5d7e3465e15bd77113fd33eab3a678f46baa98580b8217ab3f1a745dd37e3fe9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.ByteRange"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "bc087479ad69a4761e4c0cc1fed8d2f1a87ab86a1b62abe065b48ec1c71ed75f"
+}
+
+bindings {
+  requirement_id: "REQ-gen-options-sealing"
+  content_hash: "9d3a6ac3dfcd3e36d255932119657ca58573dedb1640350cc71242c14de91c01"
+  source_hash: "daa7f973c0b5118cdcdf2c9dcc8dca77517b8467569126989625c2680f0419c8"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.UTF8"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "614bd237154ba4f821a0a5db4c30374f6f4f58961c076c6b12db9497d7c8267b"
+}
+
+bindings {
+  requirement_id: "REQ-gen-option-resolution"
+  content_hash: "0737aa1b2284d82b484339cedacd953c848e4706a469e6491895abd40a6e6935"
+  source_hash: "5d7e3465e15bd77113fd33eab3a678f46baa98580b8217ab3f1a745dd37e3fe9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.UTF8"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "614bd237154ba4f821a0a5db4c30374f6f4f58961c076c6b12db9497d7c8267b"
+}
+
+bindings {
+  requirement_id: "REQ-gen-options-sealing"
+  content_hash: "9d3a6ac3dfcd3e36d255932119657ca58573dedb1640350cc71242c14de91c01"
+  source_hash: "daa7f973c0b5118cdcdf2c9dcc8dca77517b8467569126989625c2680f0419c8"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.AdversarialUTF8"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "791a08bf29989d1cf6f2b9a92049be2ea4797a52ce492849e7c4871e10ebb99c"
+}
+
+bindings {
+  requirement_id: "REQ-gen-option-resolution"
+  content_hash: "0737aa1b2284d82b484339cedacd953c848e4706a469e6491895abd40a6e6935"
+  source_hash: "5d7e3465e15bd77113fd33eab3a678f46baa98580b8217ab3f1a745dd37e3fe9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.AdversarialUTF8"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "791a08bf29989d1cf6f2b9a92049be2ea4797a52ce492849e7c4871e10ebb99c"
+}
+
+bindings {
+  requirement_id: "REQ-gen-options-sealing"
+  content_hash: "9d3a6ac3dfcd3e36d255932119657ca58573dedb1640350cc71242c14de91c01"
+  source_hash: "daa7f973c0b5118cdcdf2c9dcc8dca77517b8467569126989625c2680f0419c8"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.ASCII"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "01139886d4ba1b03ca2a50edc07c8809d2241b9661db340eb59c2b6a4c09eabd"
+}
+
+bindings {
+  requirement_id: "REQ-gen-option-resolution"
+  content_hash: "0737aa1b2284d82b484339cedacd953c848e4706a469e6491895abd40a6e6935"
+  source_hash: "5d7e3465e15bd77113fd33eab3a678f46baa98580b8217ab3f1a745dd37e3fe9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.ASCII"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "01139886d4ba1b03ca2a50edc07c8809d2241b9661db340eb59c2b6a4c09eabd"
+}
+
+bindings {
+  requirement_id: "REQ-gen-options-sealing"
+  content_hash: "9d3a6ac3dfcd3e36d255932119657ca58573dedb1640350cc71242c14de91c01"
+  source_hash: "daa7f973c0b5118cdcdf2c9dcc8dca77517b8467569126989625c2680f0419c8"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Alphabet"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "f1b247d5ba2751ea715d7c7b4a9e34b01f9f02f891767ce1b05975c2408ccfc9"
+}
+
+bindings {
+  requirement_id: "REQ-gen-option-resolution"
+  content_hash: "0737aa1b2284d82b484339cedacd953c848e4706a469e6491895abd40a6e6935"
+  source_hash: "5d7e3465e15bd77113fd33eab3a678f46baa98580b8217ab3f1a745dd37e3fe9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Alphabet"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "f1b247d5ba2751ea715d7c7b4a9e34b01f9f02f891767ce1b05975c2408ccfc9"
+}
+
+bindings {
+  requirement_id: "REQ-gen-options-sealing"
+  content_hash: "9d3a6ac3dfcd3e36d255932119657ca58573dedb1640350cc71242c14de91c01"
+  source_hash: "daa7f973c0b5118cdcdf2c9dcc8dca77517b8467569126989625c2680f0419c8"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.RuneTable"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "d66b7574480d2a9eab84b8cdb52eb7ed149fd6650929e8118ba8c2fa9ef0e293"
+}
+
+bindings {
+  requirement_id: "REQ-gen-option-resolution"
+  content_hash: "0737aa1b2284d82b484339cedacd953c848e4706a469e6491895abd40a6e6935"
+  source_hash: "5d7e3465e15bd77113fd33eab3a678f46baa98580b8217ab3f1a745dd37e3fe9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.RuneTable"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "d66b7574480d2a9eab84b8cdb52eb7ed149fd6650929e8118ba8c2fa9ef0e293"
+}
+
+bindings {
+  requirement_id: "REQ-gen-options-sealing"
+  content_hash: "9d3a6ac3dfcd3e36d255932119657ca58573dedb1640350cc71242c14de91c01"
+  source_hash: "daa7f973c0b5118cdcdf2c9dcc8dca77517b8467569126989625c2680f0419c8"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "8298d370fa1b6d5968ef1a43cf7f37783c42a07c9d94a41b0e02d76193f0000a"
+}
+
+bindings {
+  requirement_id: "REQ-gen-option-resolution"
+  content_hash: "0737aa1b2284d82b484339cedacd953c848e4706a469e6491895abd40a6e6935"
+  source_hash: "5d7e3465e15bd77113fd33eab3a678f46baa98580b8217ab3f1a745dd37e3fe9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorAndOptionPanicPreconditionMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "036df5d403eaff90241aaa19e9ab669320825c1d01aaec3aee33ecead5387118"
+  clause_label: "nil-and-precedence"
+}
+
+bindings {
+  requirement_id: "REQ-gen-option-resolution"
+  content_hash: "0737aa1b2284d82b484339cedacd953c848e4706a469e6491895abd40a6e6935"
+  source_hash: "5d7e3465e15bd77113fd33eab3a678f46baa98580b8217ab3f1a745dd37e3fe9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorDistributionsSwarmAndMetaShrinkingModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "63e0317ebf188b8c797551ea15ce0ba945675e281d921a58252084a097908b70"
+  clause_label: "nil-and-precedence"
+}
+
+bindings {
+  requirement_id: "REQ-gen-option-resolution"
+  content_hash: "0737aa1b2284d82b484339cedacd953c848e4706a469e6491895abd40a6e6935"
+  source_hash: "5d7e3465e15bd77113fd33eab3a678f46baa98580b8217ab3f1a745dd37e3fe9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorDistributionsSwarmAndMetaShrinkingModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "63e0317ebf188b8c797551ea15ce0ba945675e281d921a58252084a097908b70"
+  clause_label: "len-distributions"
+}
+
+bindings {
+  requirement_id: "REQ-gen-option-resolution"
+  content_hash: "0737aa1b2284d82b484339cedacd953c848e4706a469e6491895abd40a6e6935"
+  source_hash: "5d7e3465e15bd77113fd33eab3a678f46baa98580b8217ab3f1a745dd37e3fe9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorSixModeUniversalContractLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "5bbba35b13b0c9d463fe672384ea2c52b5d89db1a1d4a1e1c274415c935b4251"
+  clause_label: "len-distributions"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bool-int-frac"
+  content_hash: "1253e9612abb73be6b04eb27d1d60184e00099c5f8540f74f1a559a6491bfa6b"
+  source_hash: "a126aca09637aa1c007618bcb9f2aba96cab9cbafd86984f653931d743e4040d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Bool"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "c715195af078f8ca95c7b23ebfc5b8460b84bd89e931dc79c11dc98d8a7ef7a2"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bool-int-frac"
+  content_hash: "1253e9612abb73be6b04eb27d1d60184e00099c5f8540f74f1a559a6491bfa6b"
+  source_hash: "a126aca09637aa1c007618bcb9f2aba96cab9cbafd86984f653931d743e4040d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Chance"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "5aeb69d3e5923c4304d1f65a76f25745af049833050db5180d887509750dcb90"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bool-int-frac"
+  content_hash: "1253e9612abb73be6b04eb27d1d60184e00099c5f8540f74f1a559a6491bfa6b"
+  source_hash: "a126aca09637aa1c007618bcb9f2aba96cab9cbafd86984f653931d743e4040d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Int"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "7927124f0b72df60056c9f93c7abb6498f132a00723bccbc350e60b1aa591e7c"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bool-int-frac"
+  content_hash: "1253e9612abb73be6b04eb27d1d60184e00099c5f8540f74f1a559a6491bfa6b"
+  source_hash: "a126aca09637aa1c007618bcb9f2aba96cab9cbafd86984f653931d743e4040d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Range"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "528cf656a1a4f79ed082016ab3d601654690daefd0f1372bb567b794f98b241c"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bool-int-frac"
+  content_hash: "1253e9612abb73be6b04eb27d1d60184e00099c5f8540f74f1a559a6491bfa6b"
+  source_hash: "a126aca09637aa1c007618bcb9f2aba96cab9cbafd86984f653931d743e4040d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Frac"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "f64512fff196395625b5024de0cfddb423a2abe0dae016cdf7423a27f691c3de"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bool-int-frac"
+  content_hash: "1253e9612abb73be6b04eb27d1d60184e00099c5f8540f74f1a559a6491bfa6b"
+  source_hash: "a126aca09637aa1c007618bcb9f2aba96cab9cbafd86984f653931d743e4040d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Fraction.Index"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "b75d59d2c37563b573c619ab072b2cda559adb3e0d49b294fc32d27c9eca1448"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bool-int-frac"
+  content_hash: "1253e9612abb73be6b04eb27d1d60184e00099c5f8540f74f1a559a6491bfa6b"
+  source_hash: "a126aca09637aa1c007618bcb9f2aba96cab9cbafd86984f653931d743e4040d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorSixModeUniversalContractLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "5bbba35b13b0c9d463fe672384ea2c52b5d89db1a1d4a1e1c274415c935b4251"
+  clause_label: "booleans"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bool-int-frac"
+  content_hash: "1253e9612abb73be6b04eb27d1d60184e00099c5f8540f74f1a559a6491bfa6b"
+  source_hash: "a126aca09637aa1c007618bcb9f2aba96cab9cbafd86984f653931d743e4040d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorAndOptionPanicPreconditionMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "036df5d403eaff90241aaa19e9ab669320825c1d01aaec3aee33ecead5387118"
+  clause_label: "booleans"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bool-int-frac"
+  content_hash: "1253e9612abb73be6b04eb27d1d60184e00099c5f8540f74f1a559a6491bfa6b"
+  source_hash: "a126aca09637aa1c007618bcb9f2aba96cab9cbafd86984f653931d743e4040d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorSixModeUniversalContractLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "5bbba35b13b0c9d463fe672384ea2c52b5d89db1a1d4a1e1c274415c935b4251"
+  clause_label: "integers"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bool-int-frac"
+  content_hash: "1253e9612abb73be6b04eb27d1d60184e00099c5f8540f74f1a559a6491bfa6b"
+  source_hash: "a126aca09637aa1c007618bcb9f2aba96cab9cbafd86984f653931d743e4040d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "8298d370fa1b6d5968ef1a43cf7f37783c42a07c9d94a41b0e02d76193f0000a"
+  clause_label: "integers"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bool-int-frac"
+  content_hash: "1253e9612abb73be6b04eb27d1d60184e00099c5f8540f74f1a559a6491bfa6b"
+  source_hash: "a126aca09637aa1c007618bcb9f2aba96cab9cbafd86984f653931d743e4040d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorAndOptionPanicPreconditionMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "036df5d403eaff90241aaa19e9ab669320825c1d01aaec3aee33ecead5387118"
+  clause_label: "integers"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bool-int-frac"
+  content_hash: "1253e9612abb73be6b04eb27d1d60184e00099c5f8540f74f1a559a6491bfa6b"
+  source_hash: "a126aca09637aa1c007618bcb9f2aba96cab9cbafd86984f653931d743e4040d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestFractionIndexMonotonicityAndUniformityLaw"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "a64b4be00b365029962d93916b328df3cb5999a72c9af7f661b9b688eb51f2f3"
+  clause_label: "fraction"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bool-int-frac"
+  content_hash: "1253e9612abb73be6b04eb27d1d60184e00099c5f8540f74f1a559a6491bfa6b"
+  source_hash: "a126aca09637aa1c007618bcb9f2aba96cab9cbafd86984f653931d743e4040d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorSixModeUniversalContractLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "5bbba35b13b0c9d463fe672384ea2c52b5d89db1a1d4a1e1c274415c935b4251"
+  clause_label: "fraction"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bool-int-frac"
+  content_hash: "1253e9612abb73be6b04eb27d1d60184e00099c5f8540f74f1a559a6491bfa6b"
+  source_hash: "a126aca09637aa1c007618bcb9f2aba96cab9cbafd86984f653931d743e4040d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorAndOptionPanicPreconditionMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "036df5d403eaff90241aaa19e9ab669320825c1d01aaec3aee33ecead5387118"
+  clause_label: "fraction"
+}
+
+bindings {
+  requirement_id: "REQ-gen-float"
+  content_hash: "4e48cbf49e3e142909cce52c88237032d374875b3255341fe9c938fe90b331ea"
+  source_hash: "1b5a9753b29ff5468e0856e6fd0bf628082166b9380c27ff6ad6da3e1a944e25"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Float"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "1e7181db9f82c923d67c23d7b2754c7d76b0f160e655d2b8f90335fef6965c38"
+}
+
+bindings {
+  requirement_id: "REQ-gen-float"
+  content_hash: "4e48cbf49e3e142909cce52c88237032d374875b3255341fe9c938fe90b331ea"
+  source_hash: "1b5a9753b29ff5468e0856e6fd0bf628082166b9380c27ff6ad6da3e1a944e25"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.FloatRange"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "58ec8dbbb4c395f289ed85c7a2796597c333f8919ffcfb8bf4b245cda20a3575"
+}
+
+bindings {
+  requirement_id: "REQ-gen-float"
+  content_hash: "4e48cbf49e3e142909cce52c88237032d374875b3255341fe9c938fe90b331ea"
+  source_hash: "1b5a9753b29ff5468e0856e6fd0bf628082166b9380c27ff6ad6da3e1a944e25"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorSixModeUniversalContractLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "5bbba35b13b0c9d463fe672384ea2c52b5d89db1a1d4a1e1c274415c935b4251"
+  clause_label: "defaults-and-flags"
+}
+
+bindings {
+  requirement_id: "REQ-gen-float"
+  content_hash: "4e48cbf49e3e142909cce52c88237032d374875b3255341fe9c938fe90b331ea"
+  source_hash: "1b5a9753b29ff5468e0856e6fd0bf628082166b9380c27ff6ad6da3e1a944e25"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorDistributionsSwarmAndMetaShrinkingModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "63e0317ebf188b8c797551ea15ce0ba945675e281d921a58252084a097908b70"
+  clause_label: "defaults-and-flags"
+}
+
+bindings {
+  requirement_id: "REQ-gen-float"
+  content_hash: "4e48cbf49e3e142909cce52c88237032d374875b3255341fe9c938fe90b331ea"
+  source_hash: "1b5a9753b29ff5468e0856e6fd0bf628082166b9380c27ff6ad6da3e1a944e25"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "8298d370fa1b6d5968ef1a43cf7f37783c42a07c9d94a41b0e02d76193f0000a"
+  clause_label: "defaults-and-flags"
+}
+
+bindings {
+  requirement_id: "REQ-gen-float"
+  content_hash: "4e48cbf49e3e142909cce52c88237032d374875b3255341fe9c938fe90b331ea"
+  source_hash: "1b5a9753b29ff5468e0856e6fd0bf628082166b9380c27ff6ad6da3e1a944e25"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorAndOptionPanicPreconditionMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "036df5d403eaff90241aaa19e9ab669320825c1d01aaec3aee33ecead5387118"
+  clause_label: "range-preconditions"
+}
+
+bindings {
+  requirement_id: "REQ-gen-float"
+  content_hash: "4e48cbf49e3e142909cce52c88237032d374875b3255341fe9c938fe90b331ea"
+  source_hash: "1b5a9753b29ff5468e0856e6fd0bf628082166b9380c27ff6ad6da3e1a944e25"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorSixModeUniversalContractLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "5bbba35b13b0c9d463fe672384ea2c52b5d89db1a1d4a1e1c274415c935b4251"
+  clause_label: "range-preconditions"
+}
+
+bindings {
+  requirement_id: "REQ-gen-float"
+  content_hash: "4e48cbf49e3e142909cce52c88237032d374875b3255341fe9c938fe90b331ea"
+  source_hash: "1b5a9753b29ff5468e0856e6fd0bf628082166b9380c27ff6ad6da3e1a944e25"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorDistributionsSwarmAndMetaShrinkingModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "63e0317ebf188b8c797551ea15ce0ba945675e281d921a58252084a097908b70"
+  clause_label: "range-preconditions"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bytes-string-rune"
+  content_hash: "061eaf3f7b37d2d2282d4ae56096b94d8e4c19c8b4af1ed6774339f4134a30b1"
+  source_hash: "5635431f7d5081c3e33b0a31458fea4b9a0a65b3b4b5db0b5876d75497416579"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Bytes"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "23a843997a032f6030ab241eda6430b46886bb3619863de55f26fcbbf08f265c"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bytes-string-rune"
+  content_hash: "061eaf3f7b37d2d2282d4ae56096b94d8e4c19c8b4af1ed6774339f4134a30b1"
+  source_hash: "5635431f7d5081c3e33b0a31458fea4b9a0a65b3b4b5db0b5876d75497416579"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.String"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "fd82505c4378abe75722c34be38a3df4900354145f18555c290adfa6fb151b83"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bytes-string-rune"
+  content_hash: "061eaf3f7b37d2d2282d4ae56096b94d8e4c19c8b4af1ed6774339f4134a30b1"
+  source_hash: "5635431f7d5081c3e33b0a31458fea4b9a0a65b3b4b5db0b5876d75497416579"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Rune"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "6ddb2957b1166b630bf0e077be1d86876179416208a578ef68be5fe2d1a1a4c7"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bytes-string-rune"
+  content_hash: "061eaf3f7b37d2d2282d4ae56096b94d8e4c19c8b4af1ed6774339f4134a30b1"
+  source_hash: "5635431f7d5081c3e33b0a31458fea4b9a0a65b3b4b5db0b5876d75497416579"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.ByteAlphabet"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "6db162c2a9c5d856b81d6fc069c06c2b2f9ff53360045a4b8da370478a8da178"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bytes-string-rune"
+  content_hash: "061eaf3f7b37d2d2282d4ae56096b94d8e4c19c8b4af1ed6774339f4134a30b1"
+  source_hash: "5635431f7d5081c3e33b0a31458fea4b9a0a65b3b4b5db0b5876d75497416579"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.ByteRange"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "bc087479ad69a4761e4c0cc1fed8d2f1a87ab86a1b62abe065b48ec1c71ed75f"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bytes-string-rune"
+  content_hash: "061eaf3f7b37d2d2282d4ae56096b94d8e4c19c8b4af1ed6774339f4134a30b1"
+  source_hash: "5635431f7d5081c3e33b0a31458fea4b9a0a65b3b4b5db0b5876d75497416579"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.UTF8"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "614bd237154ba4f821a0a5db4c30374f6f4f58961c076c6b12db9497d7c8267b"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bytes-string-rune"
+  content_hash: "061eaf3f7b37d2d2282d4ae56096b94d8e4c19c8b4af1ed6774339f4134a30b1"
+  source_hash: "5635431f7d5081c3e33b0a31458fea4b9a0a65b3b4b5db0b5876d75497416579"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.AdversarialUTF8"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "791a08bf29989d1cf6f2b9a92049be2ea4797a52ce492849e7c4871e10ebb99c"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bytes-string-rune"
+  content_hash: "061eaf3f7b37d2d2282d4ae56096b94d8e4c19c8b4af1ed6774339f4134a30b1"
+  source_hash: "5635431f7d5081c3e33b0a31458fea4b9a0a65b3b4b5db0b5876d75497416579"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.ASCII"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "01139886d4ba1b03ca2a50edc07c8809d2241b9661db340eb59c2b6a4c09eabd"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bytes-string-rune"
+  content_hash: "061eaf3f7b37d2d2282d4ae56096b94d8e4c19c8b4af1ed6774339f4134a30b1"
+  source_hash: "5635431f7d5081c3e33b0a31458fea4b9a0a65b3b4b5db0b5876d75497416579"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Alphabet"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "f1b247d5ba2751ea715d7c7b4a9e34b01f9f02f891767ce1b05975c2408ccfc9"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bytes-string-rune"
+  content_hash: "061eaf3f7b37d2d2282d4ae56096b94d8e4c19c8b4af1ed6774339f4134a30b1"
+  source_hash: "5635431f7d5081c3e33b0a31458fea4b9a0a65b3b4b5db0b5876d75497416579"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.RuneTable"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "d66b7574480d2a9eab84b8cdb52eb7ed149fd6650929e8118ba8c2fa9ef0e293"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bytes-string-rune"
+  content_hash: "061eaf3f7b37d2d2282d4ae56096b94d8e4c19c8b4af1ed6774339f4134a30b1"
+  source_hash: "5635431f7d5081c3e33b0a31458fea4b9a0a65b3b4b5db0b5876d75497416579"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorSixModeUniversalContractLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "5bbba35b13b0c9d463fe672384ea2c52b5d89db1a1d4a1e1c274415c935b4251"
+  clause_label: "bytes"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bytes-string-rune"
+  content_hash: "061eaf3f7b37d2d2282d4ae56096b94d8e4c19c8b4af1ed6774339f4134a30b1"
+  source_hash: "5635431f7d5081c3e33b0a31458fea4b9a0a65b3b4b5db0b5876d75497416579"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorAndOptionPanicPreconditionMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "036df5d403eaff90241aaa19e9ab669320825c1d01aaec3aee33ecead5387118"
+  clause_label: "bytes"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bytes-string-rune"
+  content_hash: "061eaf3f7b37d2d2282d4ae56096b94d8e4c19c8b4af1ed6774339f4134a30b1"
+  source_hash: "5635431f7d5081c3e33b0a31458fea4b9a0a65b3b4b5db0b5876d75497416579"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorDistributionsSwarmAndMetaShrinkingModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "63e0317ebf188b8c797551ea15ce0ba945675e281d921a58252084a097908b70"
+  clause_label: "bytes"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bytes-string-rune"
+  content_hash: "061eaf3f7b37d2d2282d4ae56096b94d8e4c19c8b4af1ed6774339f4134a30b1"
+  source_hash: "5635431f7d5081c3e33b0a31458fea4b9a0a65b3b4b5db0b5876d75497416579"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorSixModeUniversalContractLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "5bbba35b13b0c9d463fe672384ea2c52b5d89db1a1d4a1e1c274415c935b4251"
+  clause_label: "rune-domains"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bytes-string-rune"
+  content_hash: "061eaf3f7b37d2d2282d4ae56096b94d8e4c19c8b4af1ed6774339f4134a30b1"
+  source_hash: "5635431f7d5081c3e33b0a31458fea4b9a0a65b3b4b5db0b5876d75497416579"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorAndOptionPanicPreconditionMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "036df5d403eaff90241aaa19e9ab669320825c1d01aaec3aee33ecead5387118"
+  clause_label: "rune-domains"
+}
+
+bindings {
+  requirement_id: "REQ-gen-bytes-string-rune"
+  content_hash: "061eaf3f7b37d2d2282d4ae56096b94d8e4c19c8b4af1ed6774339f4134a30b1"
+  source_hash: "5635431f7d5081c3e33b0a31458fea4b9a0a65b3b4b5db0b5876d75497416579"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorDistributionsSwarmAndMetaShrinkingModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "63e0317ebf188b8c797551ea15ce0ba945675e281d921a58252084a097908b70"
+  clause_label: "rune-domains"
+}
+
+bindings {
+  requirement_id: "REQ-gen-collections"
+  content_hash: "4e7749f22883c022b12794bd99305c8ec31f2809fc5d3a69c93c6a132ba8d010"
+  source_hash: "e03f48f00b09f17a96767806f16547f51e95fa9d1607bed4f92d2434020d1e17"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Slice"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "ab667a67300f011dd93ced6cf58548e134608bed22562261bc5b507cde444ed3"
+}
+
+bindings {
+  requirement_id: "REQ-gen-collections"
+  content_hash: "4e7749f22883c022b12794bd99305c8ec31f2809fc5d3a69c93c6a132ba8d010"
+  source_hash: "e03f48f00b09f17a96767806f16547f51e95fa9d1607bed4f92d2434020d1e17"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.DepSlice"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "37a64584aa4a5115312fc98f8c8853c1b89af400883ad99fe5cf43a7595eb4ad"
+}
+
+bindings {
+  requirement_id: "REQ-gen-collections"
+  content_hash: "4e7749f22883c022b12794bd99305c8ec31f2809fc5d3a69c93c6a132ba8d010"
+  source_hash: "e03f48f00b09f17a96767806f16547f51e95fa9d1607bed4f92d2434020d1e17"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.UniqueSlice"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "c77ab41af931b88b7219294d5110f3407b59211189a54a4f869e9480e1a7866f"
+}
+
+bindings {
+  requirement_id: "REQ-gen-collections"
+  content_hash: "4e7749f22883c022b12794bd99305c8ec31f2809fc5d3a69c93c6a132ba8d010"
+  source_hash: "e03f48f00b09f17a96767806f16547f51e95fa9d1607bed4f92d2434020d1e17"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.UniqueSliceBy"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "aacd2980699cb6098fadea06c5971443b46e369e39953d8e7740c989ce5f6402"
+}
+
+bindings {
+  requirement_id: "REQ-gen-collections"
+  content_hash: "4e7749f22883c022b12794bd99305c8ec31f2809fc5d3a69c93c6a132ba8d010"
+  source_hash: "e03f48f00b09f17a96767806f16547f51e95fa9d1607bed4f92d2434020d1e17"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.MapOf"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "b6a7fa0bfbcb1b192625fb0575b6a6a295ab528538bc5afde7e6d932f8f001f8"
+}
+
+bindings {
+  requirement_id: "REQ-gen-collections"
+  content_hash: "4e7749f22883c022b12794bd99305c8ec31f2809fc5d3a69c93c6a132ba8d010"
+  source_hash: "e03f48f00b09f17a96767806f16547f51e95fa9d1607bed4f92d2434020d1e17"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Perm"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "cc649ba2be8c447283710fd81f42ab13fdbc5778fbe12ba1adca676017e96271"
+}
+
+bindings {
+  requirement_id: "REQ-gen-collections"
+  content_hash: "4e7749f22883c022b12794bd99305c8ec31f2809fc5d3a69c93c6a132ba8d010"
+  source_hash: "e03f48f00b09f17a96767806f16547f51e95fa9d1607bed4f92d2434020d1e17"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Subslice"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "efd48f02067600f414ec10d3828d695a9a1d23c2ed9a38d96359712779444f7e"
+}
+
+bindings {
+  requirement_id: "REQ-gen-collections"
+  content_hash: "4e7749f22883c022b12794bd99305c8ec31f2809fc5d3a69c93c6a132ba8d010"
+  source_hash: "e03f48f00b09f17a96767806f16547f51e95fa9d1607bed4f92d2434020d1e17"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorSixModeUniversalContractLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "5bbba35b13b0c9d463fe672384ea2c52b5d89db1a1d4a1e1c274415c935b4251"
+  clause_label: "slices-and-maps"
+}
+
+bindings {
+  requirement_id: "REQ-gen-collections"
+  content_hash: "4e7749f22883c022b12794bd99305c8ec31f2809fc5d3a69c93c6a132ba8d010"
+  source_hash: "e03f48f00b09f17a96767806f16547f51e95fa9d1607bed4f92d2434020d1e17"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorAndOptionPanicPreconditionMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "036df5d403eaff90241aaa19e9ab669320825c1d01aaec3aee33ecead5387118"
+  clause_label: "slices-and-maps"
+}
+
+bindings {
+  requirement_id: "REQ-gen-collections"
+  content_hash: "4e7749f22883c022b12794bd99305c8ec31f2809fc5d3a69c93c6a132ba8d010"
+  source_hash: "e03f48f00b09f17a96767806f16547f51e95fa9d1607bed4f92d2434020d1e17"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorSixModeUniversalContractLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "5bbba35b13b0c9d463fe672384ea2c52b5d89db1a1d4a1e1c274415c935b4251"
+  clause_label: "perm"
+}
+
+bindings {
+  requirement_id: "REQ-gen-collections"
+  content_hash: "4e7749f22883c022b12794bd99305c8ec31f2809fc5d3a69c93c6a132ba8d010"
+  source_hash: "e03f48f00b09f17a96767806f16547f51e95fa9d1607bed4f92d2434020d1e17"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorDistributionsSwarmAndMetaShrinkingModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "63e0317ebf188b8c797551ea15ce0ba945675e281d921a58252084a097908b70"
+  clause_label: "perm"
+}
+
+bindings {
+  requirement_id: "REQ-gen-collections"
+  content_hash: "4e7749f22883c022b12794bd99305c8ec31f2809fc5d3a69c93c6a132ba8d010"
+  source_hash: "e03f48f00b09f17a96767806f16547f51e95fa9d1607bed4f92d2434020d1e17"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorSixModeUniversalContractLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "5bbba35b13b0c9d463fe672384ea2c52b5d89db1a1d4a1e1c274415c935b4251"
+  clause_label: "subslice"
+}
+
+bindings {
+  requirement_id: "REQ-gen-collections"
+  content_hash: "4e7749f22883c022b12794bd99305c8ec31f2809fc5d3a69c93c6a132ba8d010"
+  source_hash: "e03f48f00b09f17a96767806f16547f51e95fa9d1607bed4f92d2434020d1e17"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorDistributionsSwarmAndMetaShrinkingModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "63e0317ebf188b8c797551ea15ce0ba945675e281d921a58252084a097908b70"
+  clause_label: "subslice"
+}
+
+bindings {
+  requirement_id: "REQ-gen-collections"
+  content_hash: "4e7749f22883c022b12794bd99305c8ec31f2809fc5d3a69c93c6a132ba8d010"
+  source_hash: "e03f48f00b09f17a96767806f16547f51e95fa9d1607bed4f92d2434020d1e17"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorAndOptionPanicPreconditionMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "036df5d403eaff90241aaa19e9ab669320825c1d01aaec3aee33ecead5387118"
+  clause_label: "subslice"
+}
+
+bindings {
+  requirement_id: "REQ-gen-composition"
+  content_hash: "571477ecc25b51c27b66df2995b791ca7e97aacf96ef814568645da7eab5e857"
+  source_hash: "8023c93dbcfceddc6e0dd99c8fe08248ed9db8b3a26245d318357bc7ee8ccacc"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Just"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "e3fa09b1a8677a11762b80ca42fe18b929e0b27c7e7194dc2dbf9850f08eb11b"
+}
+
+bindings {
+  requirement_id: "REQ-gen-composition"
+  content_hash: "571477ecc25b51c27b66df2995b791ca7e97aacf96ef814568645da7eab5e857"
+  source_hash: "8023c93dbcfceddc6e0dd99c8fe08248ed9db8b3a26245d318357bc7ee8ccacc"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Sample"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "130f48b72970bfb277294e598cd0afc7dad6347bb9490046f5e485af77d44300"
+}
+
+bindings {
+  requirement_id: "REQ-gen-composition"
+  content_hash: "571477ecc25b51c27b66df2995b791ca7e97aacf96ef814568645da7eab5e857"
+  source_hash: "8023c93dbcfceddc6e0dd99c8fe08248ed9db8b3a26245d318357bc7ee8ccacc"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Alt"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "0e43790cebbae1540950bd2d4cfc3fc81297bb20807adf8bfd1991aa7ffabcff"
+}
+
+bindings {
+  requirement_id: "REQ-gen-composition"
+  content_hash: "571477ecc25b51c27b66df2995b791ca7e97aacf96ef814568645da7eab5e857"
+  source_hash: "8023c93dbcfceddc6e0dd99c8fe08248ed9db8b3a26245d318357bc7ee8ccacc"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.OneOf"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "17df2ed7433a21916eb2b6f49479f5fbc9578924576cc9f343fdb555374e99d9"
+}
+
+bindings {
+  requirement_id: "REQ-gen-composition"
+  content_hash: "571477ecc25b51c27b66df2995b791ca7e97aacf96ef814568645da7eab5e857"
+  source_hash: "8023c93dbcfceddc6e0dd99c8fe08248ed9db8b3a26245d318357bc7ee8ccacc"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Weighted"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "ad371ce7f04bc939eace67820a51789b28a9fb59829e349d1ad91616e5552fe6"
+}
+
+bindings {
+  requirement_id: "REQ-gen-composition"
+  content_hash: "571477ecc25b51c27b66df2995b791ca7e97aacf96ef814568645da7eab5e857"
+  source_hash: "8023c93dbcfceddc6e0dd99c8fe08248ed9db8b3a26245d318357bc7ee8ccacc"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Map"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "0599aa42693f3b064396ce5129a7d821cf60496ac59e80175d7fdf166a156821"
+}
+
+bindings {
+  requirement_id: "REQ-gen-composition"
+  content_hash: "571477ecc25b51c27b66df2995b791ca7e97aacf96ef814568645da7eab5e857"
+  source_hash: "8023c93dbcfceddc6e0dd99c8fe08248ed9db8b3a26245d318357bc7ee8ccacc"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Deferred"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "e318e5692f996e153c0f3bf59654ceb512811cf88dc6ec22e529505479c48f5c"
+}
+
+bindings {
+  requirement_id: "REQ-gen-composition"
+  content_hash: "571477ecc25b51c27b66df2995b791ca7e97aacf96ef814568645da7eab5e857"
+  source_hash: "8023c93dbcfceddc6e0dd99c8fe08248ed9db8b3a26245d318357bc7ee8ccacc"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorSixModeUniversalContractLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "5bbba35b13b0c9d463fe672384ea2c52b5d89db1a1d4a1e1c274415c935b4251"
+  clause_label: "draw-and-filter"
+}
+
+bindings {
+  requirement_id: "REQ-gen-composition"
+  content_hash: "571477ecc25b51c27b66df2995b791ca7e97aacf96ef814568645da7eab5e857"
+  source_hash: "8023c93dbcfceddc6e0dd99c8fe08248ed9db8b3a26245d318357bc7ee8ccacc"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorSixModeUniversalContractLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "5bbba35b13b0c9d463fe672384ea2c52b5d89db1a1d4a1e1c274415c935b4251"
+  clause_label: "choice-combinators"
+}
+
+bindings {
+  requirement_id: "REQ-gen-composition"
+  content_hash: "571477ecc25b51c27b66df2995b791ca7e97aacf96ef814568645da7eab5e857"
+  source_hash: "8023c93dbcfceddc6e0dd99c8fe08248ed9db8b3a26245d318357bc7ee8ccacc"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorAndOptionPanicPreconditionMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "036df5d403eaff90241aaa19e9ab669320825c1d01aaec3aee33ecead5387118"
+  clause_label: "choice-combinators"
+}
+
+bindings {
+  requirement_id: "REQ-gen-composition"
+  content_hash: "571477ecc25b51c27b66df2995b791ca7e97aacf96ef814568645da7eab5e857"
+  source_hash: "8023c93dbcfceddc6e0dd99c8fe08248ed9db8b3a26245d318357bc7ee8ccacc"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorDistributionsSwarmAndMetaShrinkingModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "63e0317ebf188b8c797551ea15ce0ba945675e281d921a58252084a097908b70"
+  clause_label: "choice-combinators"
+}
+
+bindings {
+  requirement_id: "REQ-gen-composition"
+  content_hash: "571477ecc25b51c27b66df2995b791ca7e97aacf96ef814568645da7eab5e857"
+  source_hash: "8023c93dbcfceddc6e0dd99c8fe08248ed9db8b3a26245d318357bc7ee8ccacc"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "8298d370fa1b6d5968ef1a43cf7f37783c42a07c9d94a41b0e02d76193f0000a"
+  clause_label: "choice-combinators"
+}
+
+bindings {
+  requirement_id: "REQ-gen-composition"
+  content_hash: "571477ecc25b51c27b66df2995b791ca7e97aacf96ef814568645da7eab5e857"
+  source_hash: "8023c93dbcfceddc6e0dd99c8fe08248ed9db8b3a26245d318357bc7ee8ccacc"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorSixModeUniversalContractLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "5bbba35b13b0c9d463fe672384ea2c52b5d89db1a1d4a1e1c274415c935b4251"
+  clause_label: "transforms-and-recursion"
+}
+
+bindings {
+  requirement_id: "REQ-gen-composition"
+  content_hash: "571477ecc25b51c27b66df2995b791ca7e97aacf96ef814568645da7eab5e857"
+  source_hash: "8023c93dbcfceddc6e0dd99c8fe08248ed9db8b3a26245d318357bc7ee8ccacc"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorAndOptionPanicPreconditionMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "036df5d403eaff90241aaa19e9ab669320825c1d01aaec3aee33ecead5387118"
+  clause_label: "transforms-and-recursion"
+}
+
+bindings {
+  requirement_id: "REQ-gen-composition"
+  content_hash: "571477ecc25b51c27b66df2995b791ca7e97aacf96ef814568645da7eab5e857"
+  source_hash: "8023c93dbcfceddc6e0dd99c8fe08248ed9db8b3a26245d318357bc7ee8ccacc"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorDistributionsSwarmAndMetaShrinkingModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "63e0317ebf188b8c797551ea15ce0ba945675e281d921a58252084a097908b70"
+  clause_label: "transforms-and-recursion"
+}

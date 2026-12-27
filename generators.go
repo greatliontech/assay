@@ -1,0 +1,966 @@
+package assay
+
+import (
+	"math"
+	"math/bits"
+	"reflect"
+	"runtime"
+	"slices"
+	"sync"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/greatliontech/assay/internal/choicetree"
+	"github.com/greatliontech/assay/internal/ir"
+	"github.com/greatliontech/assay/internal/shrink"
+)
+
+// Integer constrains all built-in Go signed and unsigned integer types and
+// their named derivatives.
+type Integer interface {
+	~int | ~int8 | ~int16 | ~int32 | ~int64 |
+		~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64 | ~uintptr
+}
+
+// --- Nine-Interface Compile-Time Sealed Generator Option Hierarchy ---
+
+// IntOption configures Int and Range. IntOption is a sealed interface.
+type IntOption interface {
+	applyIntOption(*intConfig)
+}
+
+// FloatOption configures Float. FloatOption is a sealed interface.
+type FloatOption interface {
+	applyFloatOption(*floatConfig)
+}
+
+// FloatRangeOption configures FloatRange. FloatRangeOption is a sealed interface.
+type FloatRangeOption interface {
+	applyFloatRangeOption(*floatRangeConfig)
+}
+
+// BytesOption configures Bytes. BytesOption is a sealed interface.
+type BytesOption interface {
+	applyBytesOption(*bytesConfig)
+}
+
+// StringOption configures String. StringOption is a sealed interface.
+type StringOption interface {
+	applyStringOption(*stringConfig)
+}
+
+// LenOption configures length distributions on Bytes, String, Slice, DepSlice,
+// UniqueSlice, UniqueSliceBy, MapOf, Subslice, and NewDriver. LenOption is a
+// sealed interface.
+type LenOption interface {
+	BytesOption
+	StringOption
+	DriverOption
+	applyLenOption(*choicetree.LenDist)
+}
+
+// RuneOption configures character domains on Rune and String. RuneOption is a
+// sealed interface.
+type RuneOption interface {
+	StringOption
+	applyRuneOption(*ir.RuneAlphabet)
+}
+
+// UniformOption enables uniform sampling on Int, Range, and FloatRange.
+// UniformOption is a sealed interface.
+type UniformOption interface {
+	IntOption
+	FloatRangeOption
+	sealUniformOption()
+}
+
+// SubnormalOption enables IEEE-754 subnormal values on Float and FloatRange.
+// SubnormalOption is a sealed interface.
+type SubnormalOption interface {
+	FloatOption
+	FloatRangeOption
+	sealSubnormalOption()
+}
+
+type shrinkTargetSpec struct {
+	isNeg bool
+	sval  int64
+	uval  uint64
+}
+
+type intConfig struct {
+	dist    choicetree.NumDist
+	targets []shrinkTargetSpec
+}
+
+type floatConfig struct {
+	flags ir.FloatFlags
+}
+
+type floatRangeConfig struct {
+	flags ir.FloatFlags
+	dist  choicetree.NumDist
+}
+
+type bytesConfig struct {
+	lenDist  choicetree.LenDist
+	hasAlpha bool
+	alpha    ir.ByteAlphabet
+}
+
+type stringConfig struct {
+	lenDist  choicetree.LenDist
+	hasAlpha bool
+	alpha    ir.RuneAlphabet
+}
+
+type shrinkToOpt struct {
+	spec shrinkTargetSpec
+}
+
+func (o shrinkToOpt) applyIntOption(cfg *intConfig) {
+	cfg.targets = append(cfg.targets, o.spec)
+}
+
+type uniformOpt struct{}
+
+func (uniformOpt) applyIntOption(cfg *intConfig)               { cfg.dist = choicetree.DistUniform }
+func (uniformOpt) applyFloatRangeOption(cfg *floatRangeConfig) { cfg.dist = choicetree.DistUniform }
+func (uniformOpt) sealUniformOption()                          {}
+
+type floatFlagOpt ir.FloatFlags
+
+func (f floatFlagOpt) applyFloatOption(cfg *floatConfig) { cfg.flags |= ir.FloatFlags(f) }
+
+type subnormalOpt struct{}
+
+func (subnormalOpt) applyFloatOption(cfg *floatConfig)           { cfg.flags |= ir.FloatSubnormal }
+func (subnormalOpt) applyFloatRangeOption(cfg *floatRangeConfig) { cfg.flags |= ir.FloatSubnormal }
+func (subnormalOpt) sealSubnormalOption()                        {}
+
+type lenDistOpt choicetree.LenDist
+
+func (d lenDistOpt) applyLenOption(dst *choicetree.LenDist) { *dst = choicetree.LenDist(d) }
+func (d lenDistOpt) applyBytesOption(cfg *bytesConfig)      { cfg.lenDist = choicetree.LenDist(d) }
+func (d lenDistOpt) applyStringOption(cfg *stringConfig)    { cfg.lenDist = choicetree.LenDist(d) }
+func (d lenDistOpt) applyDriverOption(cfg *driverConfig)    { cfg.lenDist = choicetree.LenDist(d) }
+
+type byteAlphaOpt struct {
+	alpha ir.ByteAlphabet
+}
+
+func (o byteAlphaOpt) applyBytesOption(cfg *bytesConfig) {
+	cfg.hasAlpha = true
+	cfg.alpha = o.alpha
+}
+
+type runeAlphaOpt struct {
+	alpha ir.RuneAlphabet
+}
+
+func (o runeAlphaOpt) applyRuneOption(dst *ir.RuneAlphabet) {
+	*dst = o.alpha
+}
+
+func (o runeAlphaOpt) applyStringOption(cfg *stringConfig) {
+	cfg.hasAlpha = true
+	cfg.alpha = o.alpha
+}
+
+var (
+	_ IntOption       = shrinkToOpt{}
+	_ FloatOption     = floatFlagOpt(0)
+	_ BytesOption     = byteAlphaOpt{}
+	_ LenOption       = lenDistOpt(0)
+	_ RuneOption      = runeAlphaOpt{}
+	_ UniformOption   = uniformOpt{}
+	_ SubnormalOption = subnormalOpt{}
+)
+
+// ShrinkTo sets the shrink target for Int or Range. Every supplied ShrinkTo
+// target is validated numerically against [min, max] at generator construction.
+func ShrinkTo[I Integer](target I) IntOption {
+	if target < 0 {
+		return shrinkToOpt{spec: shrinkTargetSpec{isNeg: true, sval: int64(target)}}
+	}
+	return shrinkToOpt{spec: shrinkTargetSpec{uval: uint64(target)}}
+}
+
+// Uniform selects uniform sampling across the legal domain of Int, Range, or
+// FloatRange instead of biased boundary-aware sampling.
+func Uniform() UniformOption {
+	return uniformOpt{}
+}
+
+// WithNaN enables canonical quiet NaN generation on Float.
+func WithNaN() FloatOption {
+	return floatFlagOpt(ir.FloatNaN)
+}
+
+// WithInf enables +Inf and -Inf generation on Float.
+func WithInf() FloatOption {
+	return floatFlagOpt(ir.FloatInf)
+}
+
+// WithSubnormal enables positive and negative IEEE-754 subnormal generation on
+// Float and FloatRange.
+func WithSubnormal() SubnormalOption {
+	return subnormalOpt{}
+}
+
+// SmallLen biases variable lengths toward min and small sizes while preserving
+// positive probability across [min, max] (the default length distribution).
+func SmallLen() LenOption {
+	return lenDistOpt(choicetree.LenSmall)
+}
+
+// BoundaryLen biases variable lengths strongly toward min, min+1, midpoint,
+// max-1, and max.
+func BoundaryLen() LenOption {
+	return lenDistOpt(choicetree.LenBoundary)
+}
+
+// UniformLen samples variable lengths uniformly across [min, max].
+func UniformLen() LenOption {
+	return lenDistOpt(choicetree.LenUniform)
+}
+
+// ByteAlphabet restricts Bytes to the non-empty byte set bytes, defensively
+// cloning and deduplicating bytes in first-occurrence order with shrink target
+// bytes[0]. Panics if bytes is empty.
+func ByteAlphabet(bytes []byte) BytesOption {
+	if len(bytes) == 0 {
+		panic("assay: ByteAlphabet requires non-empty byte slice")
+	}
+	return byteAlphaOpt{alpha: ir.CustomByteAlphabet(bytes)}
+}
+
+// ByteRange restricts Bytes to the inclusive byte range [lo, hi] with shrink
+// target lo. Panics if lo > hi.
+func ByteRange(lo, hi byte) BytesOption {
+	if lo > hi {
+		panic("assay: ByteRange requires lo <= hi")
+	}
+	return byteAlphaOpt{alpha: ir.ByteRangeAlphabet(lo, hi)}
+}
+
+// UTF8 configures Rune or String over all 1,112,064 valid Unicode scalar
+// values with balanced script/boundary sampling and shrink target 'a'.
+func UTF8() RuneOption {
+	return runeAlphaOpt{alpha: ir.UTF8Alphabet()}
+}
+
+// AdversarialUTF8 configures Rune or String over all 1,112,064 valid Unicode
+// scalar values (shrink target 'a') while biasing strongly toward BOM,
+// zero-width/bidi format (Cf), combining marks (Mn), C0/C1 controls,
+// U+FFFD/U+FFFE/U+FFFF, line/paragraph separators, NUL, and supplementary runes.
+func AdversarialUTF8() RuneOption {
+	return runeAlphaOpt{alpha: ir.AdversarialUTF8Alphabet()}
+}
+
+// ASCII configures Rune or String over all 128 7-bit ASCII runes 0x00..0x7F
+// with shrink target 'a'.
+func ASCII() RuneOption {
+	return runeAlphaOpt{alpha: ir.ASCIIAlphabet()}
+}
+
+// Alphabet restricts Rune or String to the non-empty valid UTF-8 characters in
+// chars, deduplicated in first-occurrence order with shrink target chars[0].
+// Panics if chars is empty or invalid UTF-8.
+func Alphabet(chars string) RuneOption {
+	if chars == "" || !utf8.ValidString(chars) {
+		panic("assay: Alphabet requires non-empty valid UTF-8 string")
+	}
+	return runeAlphaOpt{alpha: ir.CustomRuneAlphabet(chars)}
+}
+
+// RuneTable restricts Rune or String to the union of valid Unicode scalar
+// values across tables, defensively cloning table contents, ignoring Lo > Hi
+// entries, stripping UTF-16 surrogates (0xD800..0xDFFF) and code points above
+// 0x10FFFF, and shrinking toward 'a' if present else the smallest legal rune.
+// Panics on empty tables, any nil table, any Stride == 0 entry, or an empty
+// legal scalar union.
+func RuneTable(tables ...*unicode.RangeTable) RuneOption {
+	if len(tables) == 0 {
+		panic("assay: RuneTable requires at least one RangeTable")
+	}
+	hasLegalScalar := false
+	for _, rt := range tables {
+		if rt == nil {
+			panic("assay: RuneTable received nil RangeTable")
+		}
+		for _, r16 := range rt.R16 {
+			if r16.Stride == 0 {
+				panic("assay: RuneTable received Range16 with Stride == 0")
+			}
+			if rangeContainsValidScalar(uint32(r16.Lo), uint32(r16.Hi), uint32(r16.Stride)) {
+				hasLegalScalar = true
+			}
+		}
+		for _, r32 := range rt.R32 {
+			if r32.Stride == 0 {
+				panic("assay: RuneTable received Range32 with Stride == 0")
+			}
+			if rangeContainsValidScalar(r32.Lo, r32.Hi, r32.Stride) {
+				hasLegalScalar = true
+			}
+		}
+	}
+	if !hasLegalScalar {
+		panic("assay: RuneTable produced empty legal scalar union")
+	}
+	return runeAlphaOpt{alpha: ir.FromRuneTables(tables...)}
+}
+
+func rangeContainsValidScalar(lo, hi, stride uint32) bool {
+	if lo > hi {
+		return false
+	}
+	if lo <= 0xD7FF {
+		return true
+	}
+	firstAfter := uint64(lo)
+	if lo < 0xE000 {
+		steps := (uint64(0xE000-lo) + uint64(stride) - 1) / uint64(stride)
+		firstAfter = uint64(lo) + steps*uint64(stride)
+	}
+	return firstAfter <= uint64(hi) && firstAfter <= uint64(unicode.MaxRune)
+}
+
+func resolveLenOptions(caller string, opts []LenOption) choicetree.LenDist {
+	dist := choicetree.LenSmall
+	for _, opt := range opts {
+		if opt == nil {
+			panic("assay: " + caller + " received nil LenOption")
+		}
+		opt.applyLenOption(&dist)
+	}
+	return dist
+}
+
+// --- Booleans, Integers, Fractions, and Floats ---
+
+// Bool returns a boolean generator equivalent to Chance(0.5), shrinking true
+// toward false.
+func Bool() *Gen[bool] {
+	return Chance(0.5)
+}
+
+// Chance returns a boolean generator drawing true with probability p in [0, 1],
+// shrinking true toward false for 0 < p < 1 and acting as a zero-choice
+// singleton at p == 0 (false) or p == 1 (true). Panics if p is NaN or outside [0, 1].
+func Chance(p float64) *Gen[bool] {
+	if math.IsNaN(p) || p < 0 || p > 1 {
+		panic("assay: Chance requires 0 <= p <= 1")
+	}
+	return newGen(func(t *T) bool {
+		return t.chooseBool(p)
+	})
+}
+
+// Int returns a generator covering the full domain of integer type I.
+// Panics on any nil option or out-of-domain ShrinkTo target.
+func Int[I Integer](opts ...IntOption) *Gen[I] {
+	var zero I
+	if ^zero < zero {
+		bitWidth := reflect.TypeFor[I]().Bits()
+		maxS := int64((uint64(1) << uint(bitWidth-1)) - 1)
+		minS := -maxS - 1
+		return buildIntRangeGen("Int", I(minS), I(maxS), opts)
+	}
+	return buildIntRangeGen("Int", 0, ^zero, opts)
+}
+
+// Range returns a generator covering the inclusive integer interval [min, max].
+// Panics if min > max, on any nil option, or if any ShrinkTo target lies
+// numerically outside [min, max].
+func Range[I Integer](min, max I, opts ...IntOption) *Gen[I] {
+	return buildIntRangeGen("Range", min, max, opts)
+}
+
+func buildIntRangeGen[I Integer](caller string, minV, maxV I, opts []IntOption) *Gen[I] {
+	var cfg intConfig
+	for _, opt := range opts {
+		if opt == nil {
+			panic("assay: " + caller + " received nil IntOption")
+		}
+		opt.applyIntOption(&cfg)
+	}
+	if minV > maxV {
+		panic("assay: " + caller + " requires min <= max")
+	}
+
+	var zero I
+	if ^zero < zero {
+		minS, maxS := int64(minV), int64(maxV)
+		targetS := int64(0)
+		if targetS < minS {
+			targetS = minS
+		} else if targetS > maxS {
+			targetS = maxS
+		}
+		for _, sp := range cfg.targets {
+			var s int64
+			if sp.isNeg {
+				s = sp.sval
+			} else {
+				if sp.uval > math.MaxInt64 {
+					panic("assay: " + caller + " ShrinkTo target outside [min, max]")
+				}
+				s = int64(sp.uval)
+			}
+			if s < minS || s > maxS {
+				panic("assay: " + caller + " ShrinkTo target outside [min, max]")
+			}
+			targetS = s
+		}
+		dist := cfg.dist
+		return newGen(func(t *T) I {
+			return I(t.chooseInt(minS, maxS, targetS, dist))
+		})
+	}
+
+	minU, maxU := uint64(minV), uint64(maxV)
+	targetU := minU
+	for _, sp := range cfg.targets {
+		if sp.isNeg || sp.uval < minU || sp.uval > maxU {
+			panic("assay: " + caller + " ShrinkTo target outside [min, max]")
+		}
+		targetU = sp.uval
+	}
+	dist := cfg.dist
+	return newGen(func(t *T) I {
+		return I(t.chooseUint(minU, maxU, targetU, dist))
+	})
+}
+
+// Fraction represents a uniform binary fixed-point proportion in [0, 1) backed
+// by uint64, mapping monotonically onto dynamic slice indices via Index.
+type Fraction uint64
+
+// Frac returns a uniform Fraction generator over [0, math.MaxUint64] shrinking
+// toward 0.
+func Frac() *Gen[Fraction] {
+	return Range[Fraction](0, math.MaxUint64, Uniform())
+}
+
+// Index projects f onto [0, n) using the upper 64 bits of uint64(f) * uint64(n),
+// remaining monotonically non-decreasing in both f and n. Panics if n <= 0.
+func (f Fraction) Index(n int) int {
+	if n <= 0 {
+		panic("assay: Fraction.Index requires n > 0")
+	}
+	hi, _ := bits.Mul64(uint64(f), uint64(n))
+	return int(hi)
+}
+
+// Float returns an IEEE-754 floating-point generator at F's native 32-bit or
+// 64-bit width (finite and non-subnormal by default; configurable via
+// WithSubnormal, WithInf, and WithNaN). Panics on any nil option.
+func Float[F ~float32 | ~float64](opts ...FloatOption) *Gen[F] {
+	var cfg floatConfig
+	for _, opt := range opts {
+		if opt == nil {
+			panic("assay: Float received nil FloatOption")
+		}
+		opt.applyFloatOption(&cfg)
+	}
+	flags := cfg.flags
+	bitWidth := uint8(reflect.TypeFor[F]().Bits())
+	maxRank, _ := ir.FloatMaxRank(bitWidth, flags)
+	if bitWidth == 32 {
+		return newGen(func(t *T) F {
+			return F(t.chooseFloat32(flags, 0, maxRank, choicetree.DistBiased))
+		})
+	}
+	return newGen(func(t *T) F {
+		return F(t.chooseFloat64(flags, 0, maxRank, choicetree.DistBiased))
+	})
+}
+
+// FloatRange returns an IEEE-754 floating-point generator over the finite
+// interval [min, max] at F's native 32-bit or 64-bit width (non-subnormal and
+// biased by default; configurable via WithSubnormal and Uniform). Panics on
+// any nil option, non-finite min or max (NaN or +/-Inf), IEEE-754 total-order
+// inversion (including +0.0 > -0.0), or an interval containing zero legal
+// values under active flags.
+func FloatRange[F ~float32 | ~float64](min, max F, opts ...FloatRangeOption) *Gen[F] {
+	var cfg floatRangeConfig
+	for _, opt := range opts {
+		if opt == nil {
+			panic("assay: FloatRange received nil FloatRangeOption")
+		}
+		opt.applyFloatRangeOption(&cfg)
+	}
+	flags := cfg.flags & ir.FloatSubnormal
+	dist := cfg.dist
+	bitWidth := uint8(reflect.TypeFor[F]().Bits())
+	if bitWidth == 32 {
+		minRank, maxRank, ok := ir.Float32RangeBounds(float32(min), float32(max), flags)
+		if !ok {
+			panic("assay: FloatRange requires finite ordered [min, max] containing at least one legal float32 value")
+		}
+		return newGen(func(t *T) F {
+			return F(t.chooseFloat32(flags, minRank, maxRank, dist))
+		})
+	}
+	minRank, maxRank, ok := ir.Float64RangeBounds(float64(min), float64(max), flags)
+	if !ok {
+		panic("assay: FloatRange requires finite ordered [min, max] containing at least one legal float64 value")
+	}
+	return newGen(func(t *T) F {
+		return F(t.chooseFloat64(flags, minRank, maxRank, dist))
+	})
+}
+
+// --- Bytes, Strings, and Runes ---
+
+// Bytes returns a byte-slice generator with byte length in [minBytes, maxBytes]
+// (default SmallLen over 0x00..0xFF shrinking toward 0x00, returning a non-nil
+// empty slice at length 0). Panics if minBytes < 0 || maxBytes < minBytes or on
+// any nil option.
+func Bytes(minBytes, maxBytes int, opts ...BytesOption) *Gen[[]byte] {
+	cfg := bytesConfig{lenDist: choicetree.LenSmall}
+	for _, opt := range opts {
+		if opt == nil {
+			panic("assay: Bytes received nil BytesOption")
+		}
+		opt.applyBytesOption(&cfg)
+	}
+	if minBytes < 0 || maxBytes < minBytes {
+		panic("assay: Bytes requires 0 <= minBytes <= maxBytes")
+	}
+	var alphaPtr *ir.ByteAlphabet
+	if cfg.hasAlpha {
+		a := cfg.alpha
+		alphaPtr = &a
+	}
+	dist := cfg.lenDist
+	return newGen(func(t *T) []byte {
+		return t.chooseBytes(minBytes, maxBytes, dist, alphaPtr)
+	})
+}
+
+// String returns a valid UTF-8 string generator with rune length in
+// [minRunes, maxRunes] (default SmallLen + UTF8). Panics if
+// minRunes < 0 || maxRunes < minRunes or on any nil option.
+func String(minRunes, maxRunes int, opts ...StringOption) *Gen[string] {
+	cfg := stringConfig{lenDist: choicetree.LenSmall}
+	for _, opt := range opts {
+		if opt == nil {
+			panic("assay: String received nil StringOption")
+		}
+		opt.applyStringOption(&cfg)
+	}
+	if minRunes < 0 || maxRunes < minRunes {
+		panic("assay: String requires 0 <= minRunes <= maxRunes")
+	}
+	alpha := ir.UTF8Alphabet()
+	if cfg.hasAlpha {
+		alpha = cfg.alpha
+	}
+	dist := cfg.lenDist
+	return newGen(func(t *T) string {
+		return t.chooseRunes(minRunes, maxRunes, dist, &alpha)
+	})
+}
+
+// Rune returns a valid Unicode scalar value generator (default UTF8). Panics on
+// any nil option.
+func Rune(opts ...RuneOption) *Gen[rune] {
+	alpha := ir.UTF8Alphabet()
+	for _, opt := range opts {
+		if opt == nil {
+			panic("assay: Rune received nil RuneOption")
+		}
+		opt.applyRuneOption(&alpha)
+	}
+	return newGen(func(t *T) rune {
+		return t.chooseRune(&alpha)
+	})
+}
+
+// --- Collections ---
+
+// Slice returns a slice generator with length in [min, max] (default SmallLen,
+// non-nil empty slice at length 0). Panics if elem == nil, min < 0 || max < min,
+// or on any nil option.
+func Slice[E any](elem *Gen[E], min, max int, opts ...LenOption) *Gen[[]E] {
+	if elem == nil {
+		panic("assay: Slice requires non-nil element *Gen")
+	}
+	dist := resolveLenOptions("Slice", opts)
+	if min < 0 || max < min {
+		panic("assay: Slice requires 0 <= min <= max")
+	}
+	if max == 0 {
+		return newGen(func(*T) []E { return []E{} })
+	}
+	return newGen(func(t *T) []E {
+		t.pushSpan(ir.SpanCollection, "", shrink.EventMeta{})
+		n := t.chooseLen(min, max, dist)
+		out := make([]E, n)
+		for i := range n {
+			t.pushSpan(ir.SpanElement, "", shrink.EventMeta{})
+			out[i] = elem.draw(t)
+			t.popSpan()
+		}
+		t.popSpan()
+		return out
+	})
+}
+
+// DepSlice returns a dependent slice generator with length in [min, max] where
+// each element is drawn by elemFn(t, prefix) given the capacity-clamped prefix
+// of previously drawn elements. Panics if elemFn == nil, min < 0 || max < min,
+// or on any nil option.
+func DepSlice[E any](elemFn func(*T, []E) E, min, max int, opts ...LenOption) *Gen[[]E] {
+	if elemFn == nil {
+		panic("assay: DepSlice requires non-nil element callback")
+	}
+	dist := resolveLenOptions("DepSlice", opts)
+	if min < 0 || max < min {
+		panic("assay: DepSlice requires 0 <= min <= max")
+	}
+	if max == 0 {
+		return newGen(func(*T) []E { return []E{} })
+	}
+	return newGen(func(t *T) []E {
+		t.pushSpan(ir.SpanCollection, "", shrink.EventMeta{})
+		n := t.chooseLen(min, max, dist)
+		out := make([]E, 0, n)
+		for i := range n {
+			t.pushSpan(ir.SpanElement, "", shrink.EventMeta{})
+			v := elemFn(t, out[:i:i])
+			t.popSpan()
+			out = append(out, v)
+		}
+		t.popSpan()
+		return out
+	})
+}
+
+// UniqueSlice returns a slice generator of distinct comparable elements with
+// length in [min, max] under mode-sound retry and exhaustion rules. Panics if
+// elem == nil, min < 0 || max < min, or on any nil option.
+func UniqueSlice[E comparable](elem *Gen[E], min, max int, opts ...LenOption) *Gen[[]E] {
+	return buildUniqueSliceGen("UniqueSlice", "unique@"+callerFileLine(), elem, min, max, func(e E) E { return e }, opts)
+}
+
+// UniqueSliceBy returns a slice generator whose elements have distinct keys
+// under keyFn with length in [min, max] under mode-sound retry and exhaustion
+// rules. Panics if elem == nil, keyFn == nil, min < 0 || max < min, or on any
+// nil option.
+func UniqueSliceBy[E any, K comparable](elem *Gen[E], min, max int, keyFn func(E) K, opts ...LenOption) *Gen[[]E] {
+	if keyFn == nil {
+		panic("assay: UniqueSliceBy requires non-nil key callback")
+	}
+	return buildUniqueSliceGen("UniqueSliceBy", "uniqueby@"+callerFileLine(), elem, min, max, keyFn, opts)
+}
+
+func buildUniqueSliceGen[E any, K comparable](
+	caller, site string,
+	elem *Gen[E],
+	min, max int,
+	keyFn func(E) K,
+	opts []LenOption,
+) *Gen[[]E] {
+	if elem == nil {
+		panic("assay: " + caller + " requires non-nil element *Gen")
+	}
+	dist := resolveLenOptions(caller, opts)
+	if min < 0 || max < min {
+		panic("assay: " + caller + " requires 0 <= min <= max")
+	}
+	if max == 0 {
+		return newGen(func(*T) []E { return []E{} })
+	}
+	return newGen(func(t *T) []E {
+		t.pushSpan(ir.SpanCollection, "", shrink.EventMeta{})
+		n := t.chooseLen(min, max, dist)
+		out := make([]E, 0, n)
+		seen := make(map[K]struct{}, n)
+		for range n {
+			t.pushSpan(ir.SpanElement, "", shrink.EventMeta{})
+			t.filterRetry(site, func() bool {
+				cand := elem.draw(t)
+				key := keyFn(cand)
+				if _, exists := seen[key]; exists {
+					return false
+				}
+				seen[key] = struct{}{}
+				out = append(out, cand)
+				return true
+			})
+			t.popSpan()
+		}
+		t.popSpan()
+		return out
+	})
+}
+
+// MapOf returns a map generator with entry count in [min, max] checking key
+// uniqueness before drawing each entry's value so colliding keys never consume
+// value draws or multiply finite exhaustion counts by value cardinality.
+// Panics if k == nil, v == nil, min < 0 || max < min, or on any nil option.
+func MapOf[K comparable, V any](k *Gen[K], v *Gen[V], min, max int, opts ...LenOption) *Gen[map[K]V] {
+	if k == nil {
+		panic("assay: MapOf requires non-nil key *Gen")
+	}
+	if v == nil {
+		panic("assay: MapOf requires non-nil value *Gen")
+	}
+	dist := resolveLenOptions("MapOf", opts)
+	if min < 0 || max < min {
+		panic("assay: MapOf requires 0 <= min <= max")
+	}
+	if max == 0 {
+		return newGen(func(*T) map[K]V { return make(map[K]V) })
+	}
+	site := "mapof@" + callerFileLine()
+	return newGen(func(t *T) map[K]V {
+		t.pushSpan(ir.SpanCollection, "", shrink.EventMeta{})
+		n := t.chooseLen(min, max, dist)
+		out := make(map[K]V, n)
+		for range n {
+			t.pushSpan(ir.SpanElement, "", shrink.EventMeta{})
+			var key K
+			t.filterRetry(site, func() bool {
+				candK := k.draw(t)
+				if _, exists := out[candK]; exists {
+					return false
+				}
+				key = candK
+				return true
+			})
+			val := v.draw(t)
+			out[key] = val
+			t.popSpan()
+		}
+		t.popSpan()
+		return out
+	})
+}
+
+// Perm returns a uniform permutation generator over a defensive clone of items
+// via Lehmer-code digits shrinking toward the identity order items (acting as a
+// zero-choice singleton returning a non-nil clone when len(items) <= 1).
+func Perm[E any](items []E) *Gen[[]E] {
+	base := slices.Clone(items)
+	n := len(base)
+	if n <= 1 {
+		return newGen(func(*T) []E {
+			out := make([]E, n)
+			copy(out, base)
+			return out
+		})
+	}
+	return newGen(func(t *T) []E {
+		gid := t.nextPermGroup()
+		rem := make([]E, n)
+		copy(rem, base)
+		out := make([]E, n)
+		for i := range n - 1 {
+			d := int(t.choosePermDigit(int64(n-1-i), gid))
+			out[i] = rem[d]
+			copy(rem[d:], rem[d+1:])
+			rem = rem[:len(rem)-1]
+		}
+		out[n-1] = rem[0]
+		return out
+	})
+}
+
+// Subslice returns an order-preserving combination generator selecting k
+// elements (min <= k <= max) from a defensive clone of items via Knuth
+// Algorithm S skip-coins inside SpanSubslice, shrinking toward items[:min].
+// Panics if min < 0 || max < min || max > len(items) or on any nil option.
+func Subslice[E any](items []E, min, max int, opts ...LenOption) *Gen[[]E] {
+	dist := resolveLenOptions("Subslice", opts)
+	if min < 0 || max < min || max > len(items) {
+		panic("assay: Subslice requires 0 <= min <= max <= len(items)")
+	}
+	base := slices.Clone(items)
+	n := len(base)
+	if max == 0 {
+		return newGen(func(*T) []E { return []E{} })
+	}
+	if min == n {
+		return newGen(func(*T) []E { return slices.Clone(base) })
+	}
+	meta := shrink.SubsliceMeta(n, min, max)
+	return newGen(func(t *T) []E {
+		t.pushSpan(ir.SpanSubslice, "", meta)
+		k := t.chooseLen(min, max, dist)
+		out := make([]E, 0, k)
+		rem := k
+		for i := 0; rem > 0; i++ {
+			avail := n - i
+			if avail == rem {
+				out = append(out, base[i:]...)
+				break
+			}
+			if !t.chooseBool(subsliceSkipProb(uint64(avail), uint64(rem))) {
+				out = append(out, base[i])
+				rem--
+			}
+		}
+		t.popSpan()
+		return out
+	})
+}
+
+func subsliceSkipProb(avail, rem uint64) float64 {
+	p := float64(avail-rem) / float64(avail)
+	if p >= 1 {
+		return math.Nextafter(1, 0)
+	}
+	return p
+}
+
+// --- Composition, Choice Combinators, Transforms, and Recursion ---
+
+// Just returns a zero-choice singleton generator always yielding v.
+func Just[V any](v V) *Gen[V] {
+	return newGen(func(*T) V { return v })
+}
+
+// Sample returns a generator selecting uniformly from a defensive clone of vals
+// (participating in runner-level WithSwarm when len(vals) >= 2 without
+// SpanBranch or recursion-depth forcing, and acting as a zero-choice singleton
+// when len(vals) == 1). Panics if len(vals) == 0.
+func Sample[V any](vals ...V) *Gen[V] {
+	if len(vals) == 0 {
+		panic("assay: Sample requires at least one value")
+	}
+	items := slices.Clone(vals)
+	if len(items) == 1 {
+		only := items[0]
+		return newGen(func(*T) V { return only })
+	}
+	weights := make([]uint32, len(items))
+	for i := range weights {
+		weights[i] = 1
+	}
+	inst := new(byte)
+	return newGen(func(t *T) V {
+		idx := t.chooseChoice(weights, inst, false)
+		return items[idx]
+	})
+}
+
+// WeightedAlt pairs a relative sampling weight with a branch generator for Weighted.
+type WeightedAlt[V any] struct {
+	weight uint32
+	gen    *Gen[V]
+}
+
+// Alt constructs a WeightedAlt with relative weight and branch generator gen.
+// Panics if gen == nil.
+func Alt[V any](weight uint32, gen *Gen[V]) WeightedAlt[V] {
+	if gen == nil {
+		panic("assay: Alt requires non-nil *Gen")
+	}
+	return WeightedAlt[V]{weight: weight, gen: gen}
+}
+
+// OneOf returns a generator selecting uniformly among gens, shrinking toward
+// gens[0] (delegating directly without Choice or SpanBranch when len(gens) == 1).
+// Panics if len(gens) == 0 or any element is nil.
+func OneOf[V any](gens ...*Gen[V]) *Gen[V] {
+	if len(gens) == 0 {
+		panic("assay: OneOf requires at least one *Gen")
+	}
+	alts := make([]WeightedAlt[V], len(gens))
+	for i, g := range gens {
+		alts[i] = WeightedAlt[V]{weight: 1, gen: g}
+	}
+	return buildBranchGen("OneOf", alts)
+}
+
+// Weighted returns a generator selecting among alts proportionally to their
+// weights, shrinking toward the lowest-index positive-weight arm (delegating
+// directly without Choice or SpanBranch when exactly one arm has positive
+// weight). Panics if len(alts) == 0, any alt has a nil generator, or total
+// weight summed in uint64 is zero.
+func Weighted[V any](alts ...WeightedAlt[V]) *Gen[V] {
+	if len(alts) == 0 {
+		panic("assay: Weighted requires at least one alternative")
+	}
+	return buildBranchGen("Weighted", alts)
+}
+
+func buildBranchGen[V any](caller string, alts []WeightedAlt[V]) *Gen[V] {
+	weights := make([]uint32, len(alts))
+	arms := make([]*Gen[V], len(alts))
+	posArms := 0
+	var onlyPosGen *Gen[V]
+	for i, a := range alts {
+		if a.gen == nil {
+			panic("assay: " + caller + " received nil *Gen")
+		}
+		weights[i] = a.weight
+		arms[i] = a.gen
+		if a.weight > 0 {
+			posArms++
+			onlyPosGen = a.gen
+		}
+	}
+	if posArms == 0 {
+		panic("assay: " + caller + " requires positive total weight")
+	}
+	if posArms == 1 {
+		return newGen(onlyPosGen.draw)
+	}
+	inst := new(byte)
+	return newGen(func(t *T) V {
+		idx := t.chooseChoice(weights, inst, true)
+		t.pushSpan(ir.SpanBranch, itoaArm(idx), shrink.EventMeta{})
+		v := arms[idx].draw(t)
+		t.popSpan()
+		return v
+	})
+}
+
+// Map transforms values drawn from gen via fn without emitting an extra
+// SpanDraw. Panics if gen == nil or fn == nil.
+func Map[A, B any](gen *Gen[A], fn func(A) B) *Gen[B] {
+	if gen == nil {
+		panic("assay: Map requires non-nil *Gen")
+	}
+	if fn == nil {
+		panic("assay: Map requires non-nil transform callback")
+	}
+	return newGen(func(t *T) B {
+		return fn(gen.draw(t))
+	})
+}
+
+// Deferred constructs a recursive generator lazily resolving fn via a
+// per-instance sync.Once on first draw and wrapping each draw in a
+// SpanRecursive frame tagged with V's canonical recursive reflect.Type
+// identity. Panics if fn == nil or if fn() returns nil at draw time.
+func Deferred[V any](fn func() *Gen[V]) *Gen[V] {
+	if fn == nil {
+		panic("assay: Deferred requires non-nil callback")
+	}
+	tag := ir.CanonicalTypeTag(reflect.TypeFor[V]())
+	id := new(byte)
+	genID := reflect.ValueOf(id).Pointer()
+	meta := shrink.RecursiveMeta(genID)
+	var once sync.Once
+	var resolved *Gen[V]
+	return newGen(func(t *T) V {
+		once.Do(func() {
+			resolved = fn()
+		})
+		if resolved == nil {
+			panic("assay: Deferred callback returned nil *Gen")
+		}
+		t.pushSpan(ir.SpanRecursive, tag, meta)
+		v := resolved.draw(t)
+		t.popSpan()
+		runtime.KeepAlive(id)
+		return v
+	})
+}

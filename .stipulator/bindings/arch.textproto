@@ -32,3 +32,23 @@ bindings {
   shape_hash: "e98294e3cb64651d0bd85c4e294efb9d75b8cf84550c4b13c65787d6f768593e"
   clause_label: "durable-join"
 }
+
+bindings {
+  requirement_id: "REQ-arch-concurrency"
+  content_hash: "7ba5442b04c1986c421936c0fd60093797eae1205b1b26cdf651117def1400a0"
+  source_hash: "72165a3ea07d070234f5fbf85b07f05a3b0539bd679ffb3933b348f1ddb040f7"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Deferred"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "e318e5692f996e153c0f3bf59654ceb512811cf88dc6ec22e529505479c48f5c"
+}
+
+bindings {
+  requirement_id: "REQ-arch-concurrency"
+  content_hash: "7ba5442b04c1986c421936c0fd60093797eae1205b1b26cdf651117def1400a0"
+  source_hash: "72165a3ea07d070234f5fbf85b07f05a3b0539bd679ffb3933b348f1ddb040f7"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorSixModeUniversalContractLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "5bbba35b13b0c9d463fe672384ea2c52b5d89db1a1d4a1e1c274415c935b4251"
+}

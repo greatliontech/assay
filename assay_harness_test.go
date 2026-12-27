@@ -5,8 +5,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
@@ -15,7 +17,6 @@ import (
 
 	"github.com/greatliontech/assay/internal/choicetree"
 	"github.com/greatliontech/assay/internal/ir"
-	"github.com/greatliontech/assay/internal/shrink"
 )
 
 type spyEvent struct {
@@ -453,37 +454,23 @@ func assertPanics(t *testing.T, name string, fn func(), wantSubstrings ...string
 // --- Minimal Choice-IR Test Generators ---
 
 func testBoolGen(p float64) *Gen[bool] {
-	return Custom(func(t *T) bool {
-		return t.chooseBool(p)
-	})
+	return Chance(p)
 }
 
 func testIntGen(minV, maxV, target int64) *Gen[int64] {
-	return Custom(func(t *T) int64 {
-		return t.chooseInt(minV, maxV, target, choicetree.DistBiased)
-	})
+	return Range(minV, maxV, ShrinkTo(target))
 }
 
 func testUniformIntGen(minV, maxV int64) *Gen[int64] {
-	tgt := minV
-	if minV <= 0 && maxV >= 0 {
-		tgt = 0
-	}
-	return Custom(func(t *T) int64 {
-		return t.chooseInt(minV, maxV, tgt, choicetree.DistUniform)
-	})
+	return Range(minV, maxV, Uniform())
 }
 
 func testUintGen(minV, maxV uint64) *Gen[uint64] {
-	return Custom(func(t *T) uint64 {
-		return t.chooseUint(minV, maxV, minV, choicetree.DistBiased)
-	})
+	return Range(minV, maxV)
 }
 
 func testUniformUintGen(minV, maxV uint64) *Gen[uint64] {
-	return Custom(func(t *T) uint64 {
-		return t.chooseUint(minV, maxV, minV, choicetree.DistUniform)
-	})
+	return Range(minV, maxV, Uniform())
 }
 
 func testFloat32Gen(flags ir.FloatFlags, minR, maxR uint64, dist choicetree.NumDist) *Gen[float32] {
@@ -499,43 +486,23 @@ func testFloat64Gen(flags ir.FloatFlags, minR, maxR uint64, dist choicetree.NumD
 }
 
 func testSampleIdxGen(n int) *Gen[uint64] {
-	weights := make([]uint32, n)
-	for i := range weights {
-		weights[i] = 1
+	vals := make([]uint64, n)
+	for i := range vals {
+		vals[i] = uint64(i)
 	}
-	inst := new(byte)
-	return Custom(func(t *T) uint64 {
-		return t.chooseChoice(weights, inst, false)
-	})
+	return Sample(vals...)
 }
 
 func testBranchGen[V any](weights []uint32, arms []*Gen[V]) *Gen[V] {
-	inst := new(byte)
-	return Custom(func(t *T) V {
-		idx := t.chooseChoice(weights, inst, true)
-		t.pushSpan(ir.SpanBranch, itoaArm(idx), shrink.EventMeta{})
-		v := arms[idx].draw(t)
-		t.popSpan()
-		return v
-	})
+	alts := make([]WeightedAlt[V], len(arms))
+	for i, g := range arms {
+		alts[i] = Alt(weights[i], g)
+	}
+	return Weighted(alts...)
 }
 
 func testSliceIntGen(minL, maxL int, elem *Gen[int64]) *Gen[[]int64] {
-	return Custom(func(t *T) []int64 {
-		if maxL == 0 {
-			return []int64{}
-		}
-		t.pushSpan(ir.SpanCollection, "", shrink.EventMeta{})
-		n := t.chooseLen(minL, maxL, choicetree.LenSmall)
-		out := make([]int64, n)
-		for i := range n {
-			t.pushSpan(ir.SpanElement, "", shrink.EventMeta{})
-			out[i] = elem.draw(t)
-			t.popSpan()
-		}
-		t.popSpan()
-		return out
-	})
+	return Slice(elem, minL, maxL)
 }
 
 func testBytesGen(minB, maxB int, alpha *ir.ByteAlphabet) *Gen[[]byte] {
@@ -567,5 +534,250 @@ func testPermDigitsGen(n int) *Gen[[]int64] {
 			out[i] = t.choosePermDigit(int64(n-1-i), gid)
 		}
 		return out
+	})
+}
+
+// genContractSpec defines the 6-mode behavioral, framing, exhaustion, shrinking,
+// replay/fuzz, and concurrent-sharing contract for a public *Gen[V].
+type genContractSpec[V any] struct {
+	name               string
+	gen                *Gen[V]
+	inDomain           func(V) bool
+	mutateDrawn        func(V)
+	isSingleton        bool
+	forbidInnerDraw    bool
+	checkTape          func(*testing.T, []ir.Event, V)
+	exactCard          int
+	mustExhaustMax     int
+	mustExhaustRefuses bool
+	fault              func(V) bool
+	minimal            func(V) bool
+	shrinkChecks       int
+}
+
+func sameEvent(a, b ir.Event) bool {
+	return ir.EqualEvents([]ir.Event{a}, []ir.Event{b})
+}
+
+func sameDrawnValue[V any](a, b V) bool {
+	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
+	if va.IsValid() && vb.IsValid() && va.Kind() == vb.Kind() && (va.Kind() == reflect.Float32 || va.Kind() == reflect.Float64) {
+		fa, fb := va.Float(), vb.Float()
+		if math.IsNaN(fa) && math.IsNaN(fb) {
+			return true
+		}
+		if fa == 0 && fb == 0 {
+			return math.Signbit(fa) == math.Signbit(fb)
+		}
+	}
+	return reflect.DeepEqual(a, b)
+}
+
+func countSpanKind(events []ir.Event, want ir.SpanKind) int {
+	n := 0
+	for _, ev := range events {
+		if ev.Kind == ir.EvPushSpan && ev.SpanKind == want {
+			n++
+		}
+	}
+	return n
+}
+
+func verifyGenContract[V any](t *testing.T, spec genContractSpec[V]) {
+	t.Helper()
+	t.Run(spec.name, func(t *testing.T) {
+		if spec.gen == nil || spec.inDomain == nil {
+			t.Fatalf("invalid genContractSpec %q", spec.name)
+		}
+
+		// Mode 1 & Mode 3: AUTO mode (with Swarm active), domain membership, output mutation isolation,
+		// and raw Choice-IR / Span-Tree framing audit.
+		spyAuto := newSpyTB(t, "ContractAuto_"+spec.name)
+		autoChecks := 24
+		stAuto := Check(spyAuto, func(at *T) {
+			v := spec.gen.Draw(at, "g")
+			if !spec.inDomain(v) {
+				at.Fatalf("AUTO drew out-of-domain value: %#v", v)
+			}
+			evs := at.tape.Events
+			if len(at.spanKindStack) != 0 {
+				at.Fatalf("Draw left %d unclosed spans on spanKindStack: %+v", len(at.spanKindStack), at.spanKindStack)
+			}
+			if _, bal := ir.BuildSpanTree(evs); !bal {
+				at.Fatalf("unbalanced tape events: %+v", evs)
+			}
+			if len(evs) < 2 || !sameEvent(evs[0], ir.PushSpanEvent(ir.SpanDraw, "g")) || !sameEvent(evs[len(evs)-1], ir.PopSpanEvent()) {
+				at.Fatalf("Draw did not wrap outer SpanDraw(\"g\"): %+v", evs)
+			}
+			for _, ev := range evs[1 : len(evs)-1] {
+				if ev.Kind == ir.EvPushSpan && (ev.SpanKind == ir.SpanCollection || ev.SpanKind == ir.SpanElement || ev.SpanKind == ir.SpanSubslice) && ev.Tag != "" {
+					at.Fatalf("structural span %v carried unexpected non-empty tag %q", ev.SpanKind, ev.Tag)
+				}
+			}
+			if spec.isSingleton && len(evs) != 2 {
+				at.Fatalf("singleton generator emitted %d events (want exact 2 outer SpanDraw events): %+v", len(evs), evs)
+			}
+			if spec.forbidInnerDraw && countSpanKind(evs, ir.SpanDraw) != 1 {
+				at.Fatalf("built-in combinator emitted nested SpanDraw (%d total): %+v", countSpanKind(evs, ir.SpanDraw), evs)
+			}
+			if spec.checkTape != nil {
+				spec.checkTape(t, evs, v)
+			}
+			if spec.mutateDrawn != nil {
+				spec.mutateDrawn(v)
+			}
+		}, WithChecks(autoChecks), WithSeed(2026), WithSwarm(), WithEnv(nil))
+		spyAuto.requirePass(t)
+		if spec.isSingleton && (!stAuto.Exhausted || stAuto.Checks != 1) {
+			t.Fatalf("singleton AUTO did not exhaust in 1 check: stats=%+v", stAuto)
+		}
+
+		// Mode 2: MustExhaust exact cardinality OR fail-loud contract refusal.
+		if spec.mustExhaustRefuses {
+			spyRef := newSpyTB(t, "ContractMustRefuse_"+spec.name)
+			Check(spyRef, func(at *T) {
+				_ = spec.gen.Draw(at, "g")
+			}, MustExhaust(16), WithEnv(nil))
+			spyRef.requireFail(t, spyFailContract)
+		} else if spec.exactCard > 0 {
+			maxC := spec.mustExhaustMax
+			if maxC <= 0 {
+				maxC = spec.exactCard + 16
+			}
+			spyExh := newSpyTB(t, "ContractMustExhaust_"+spec.name)
+			seen := make(map[string]int)
+			stExh := Check(spyExh, func(at *T) {
+				v := spec.gen.Draw(at, "g")
+				if !spec.inDomain(v) {
+					at.Fatalf("MustExhaust drew out-of-domain value: %#v", v)
+				}
+				seen[fmt.Sprintf("%#v", v)]++
+			}, MustExhaust(maxC), WithEnv(nil))
+			spyExh.requirePass(t)
+			if !stExh.Exhausted || stExh.Checks != spec.exactCard {
+				t.Fatalf("MustExhaust checks=%d exhausted=%v, want exact %d (distinct=%d)",
+					stExh.Checks, stExh.Exhausted, spec.exactCard, len(seen))
+			}
+		}
+
+		// Mode 4: AssertShrinks minimality + trailing-sibling adaptive-replay isolation.
+		if spec.fault != nil && spec.minimal != nil {
+			sChecks := spec.shrinkChecks
+			if sChecks <= 0 {
+				sChecks = 120
+			}
+			spyAS := newSpyTB(t, "ContractShrink_"+spec.name)
+			AssertShrinks(spyAS, spec.gen, spec.fault, spec.minimal,
+				WithChecks(sChecks), WithSeed(77), WithEnv(nil))
+			spyAS.requirePass(t)
+
+			// Trailing sibling SpanDraw after spec.gen MUST shrink independently to 13 without desynchronizing!
+			spySib := newSpyTB(t, "ContractSiblingShrink_"+spec.name)
+			var finalV V
+			var finalSib int
+			sibGen := Range(0, 80)
+			Check(spySib, func(at *T) {
+				v := spec.gen.Draw(at, "g")
+				sib := sibGen.Draw(at, "sib")
+				if spec.fault(v) && sib >= 13 {
+					finalV = v
+					finalSib = sib
+					at.Error("joint-sibling-fault")
+				}
+			}, WithChecks(sChecks*2), WithSeed(77), WithEnv(nil))
+			spySib.requireFail(t, spyFailProperty, "joint-sibling-fault")
+			if !spec.minimal(finalV) || finalSib != 13 {
+				t.Fatalf("trailing-sibling shrink failed: finalV=%#v (minimal=%v) finalSib=%d (want 13)",
+					finalV, spec.minimal(finalV), finalSib)
+			}
+		}
+
+		// Mode 5: ASSAY_REPLAY (complete + prefix continuation) & MakeFuzz split-ends totality.
+		var flushBuf bytes.Buffer
+		var hasRecVal bool
+		var recVal V
+		runReplayable := func(tb TB, opts ...Option) {
+			tb.Helper()
+			Check(tb, func(at *T) {
+				at.FlushRepro()
+				v := spec.gen.Draw(at, "g")
+				if !spec.inDomain(v) {
+					at.Fatalf("replay drew out-of-domain value: %#v", v)
+				}
+				if !hasRecVal {
+					recVal = v
+					hasRecVal = true
+				} else if at.mode == modeStrictReplay && !at.strict.allowContinuation && !sameDrawnValue(v, recVal) {
+					at.Fatalf("complete ASSAY_REPLAY value drifted: got %#v, want %#v", v, recVal)
+				}
+				at.Error("force-complete-token")
+			}, opts...)
+		}
+		spyRec := newSpyTB(t, "ContractReplay_"+spec.name)
+		runReplayable(spyRec, WithChecks(1), WithSeed(99), WithShrinkTrials(0), WithEagerOutput(&flushBuf), WithEnv(nil))
+		msgRec := spyRec.requireFail(t, spyFailProperty, "force-complete-token")
+		compTok, ok := extractReplayToken(msgRec)
+		if !ok {
+			t.Fatalf("missing complete replay token: %s", msgRec)
+		}
+		preTok, ok := extractReplayToken(flushBuf.String())
+		if !ok {
+			t.Fatalf("missing prefix FlushRepro token: %s", flushBuf.String())
+		}
+		spyCompRep := newSpyTB(t, "ContractReplay_"+spec.name)
+		runReplayable(spyCompRep, WithEagerOutput(io.Discard), mapEnv(map[string]string{"ASSAY_REPLAY": compTok}))
+		spyCompRep.requireFail(t, spyFailProperty, "force-complete-token")
+
+		spyPreRep := newSpyTB(t, "ContractReplay_"+spec.name)
+		Check(spyPreRep, func(at *T) {
+			v := spec.gen.Draw(at, "g")
+			if !spec.inDomain(v) {
+				at.Fatalf("prefix continuation drew out-of-domain value: %#v", v)
+			}
+		}, WithSeed(99), mapEnv(map[string]string{"ASSAY_REPLAY": preTok}))
+		spyPreRep.requirePass(t)
+
+		fuzzSeeds := [][]byte{
+			nil,
+			{},
+			{0},
+			{0xff},
+			{0x01, 0x02, 0x03, 0x04},
+			bytes.Repeat([]byte{0xa5, 0x5a, 0xff, 0x00, 0x7f}, 4),
+			[]byte("fuzz αβγ \xff\xfe\x00 payload 0123456789ABCDEF"),
+		}
+		for _, fs := range fuzzSeeds {
+			fSpy := newSpyTB(t, "ContractFuzz_"+spec.name)
+			runMakeFuzzTarget(fSpy, func(at *T) {
+				v := spec.gen.Draw(at, "g")
+				if !spec.inDomain(v) {
+					at.Fatalf("MakeFuzz drew out-of-domain value: %#v", v)
+				}
+			}, fs)
+			fSpy.requirePass(t)
+		}
+
+		// Mode 6: Concurrent -race sharing of the single *Gen[V] instance across parallel Check runs.
+		var wg sync.WaitGroup
+		for worker := range 4 {
+			wg.Add(1)
+			go func(w int) {
+				defer wg.Done()
+				wSpy := newSpyTB(nil, fmt.Sprintf("ContractRace_%s_%d", spec.name, w))
+				Check(wSpy, func(at *T) {
+					v := spec.gen.Draw(at, "g")
+					if !spec.inDomain(v) {
+						at.Fatalf("concurrent worker %d drew out-of-domain value: %#v", w, v)
+					}
+					if spec.mutateDrawn != nil {
+						spec.mutateDrawn(v)
+					}
+				}, WithChecks(8), WithSeed(uint64(500+w)), WithSwarm(), WithEnv(nil))
+				if wSpy.Failed() {
+					t.Errorf("concurrent worker %d failed: %s", w, wSpy.joinedErrors())
+				}
+			}(worker)
+		}
+		wg.Wait()
 	})
 }

@@ -74,3 +74,24 @@ func BenchmarkMakeFuzzDecode(b *testing.B) {
 	}
 	runtime.KeepAlive(sink)
 }
+
+func BenchmarkGeneratorsCompositeAuto(b *testing.B) {
+	strG := String(2, 16, AdversarialUTF8())
+	subG := Subslice([]int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}, 2, 6)
+	permG := Perm([]int{1, 2, 3, 4, 5, 6})
+	mapG := MapOf(Range(0, 63), FloatRange(-100.0, 100.0), 1, 6)
+	spy := newSpyTB(b, "BenchGenerators")
+	b.ReportAllocs()
+	var sink int
+	for b.Loop() {
+		st := Check(spy, func(at *T) {
+			s := strG.Draw(at, "s")
+			sub := subG.Draw(at, "sub")
+			p := permG.Draw(at, "p")
+			m := mapG.Draw(at, "m")
+			sink ^= len(s) ^ len(sub) ^ len(p) ^ len(m)
+		}, WithChecks(25), WithSeed(42), WithSwarm(), WithEnv(nil))
+		sink ^= st.Checks
+	}
+	runtime.KeepAlive(sink)
+}
