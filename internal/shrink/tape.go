@@ -17,27 +17,31 @@ import (
 	"github.com/greatliontech/assay/internal/ir"
 )
 
+type metaKind uint8
+
+const (
+	metaNone metaKind = iota
+	metaRecursive
+	metaSubslice
+	metaInt
+	metaUint
+	metaFloat
+	metaChoice
+	metaBytes
+	metaRunes
+)
+
 // EventMeta carries compact in-memory generator bounds, alphabets, targets,
 // and structural metadata aligned 1-to-1 with Tape.Events. Alphabets are
 // referenced via immutable pointers so cloning and splicing avoid copying
 // 256-byte lookup tables on non-alphabet events.
-//
-// Field encoding by EventKind:
-//   - EvPushSpan(SpanRecursive):  lo = uint64(GenID)
-//   - EvPushSpan(SpanSubslice):   lo = uint64(MinLen), hi = uint64(MaxLen), target = uint64(SubN)
-//   - EvInt:                      lo = uint64(IntMin), hi = uint64(IntMax), target = uint64(IntTarget), aux = PermGroup
-//   - EvUint:                     lo = UintMin, hi = UintMax, target = UintTarget
-//   - EvFloat32 / EvFloat64:      lo = FloatMinRank, hi = FloatMaxRank, flags = FloatFlags
-//   - EvChoice:                   choiceWeights = declared positive/zero arm weights
-//   - EvBytes:                    lo = uint64(BytesMin), hi = uint64(BytesMax), byteAlpha
-//   - EvRunes:                    lo = uint64(RunesMin), hi = uint64(RunesMax), runeAlpha
 type EventMeta struct {
 	lo            uint64
 	hi            uint64
 	target        uint64
 	aux           uint32
 	flags         ir.FloatFlags
-	hasBounds     bool
+	kind          metaKind
 	choiceWeights []uint32
 	byteAlpha     *ir.ByteAlphabet
 	runeAlpha     *ir.RuneAlphabet
@@ -46,75 +50,78 @@ type EventMeta struct {
 // RecursiveMeta constructs EventMeta for a SpanRecursive PushSpan carrying
 // in-memory *Gen[V] identity genID (0 if absent).
 func RecursiveMeta(genID uintptr) EventMeta {
-	return EventMeta{lo: uint64(genID)}
+	return EventMeta{lo: uint64(genID), kind: metaRecursive}
 }
 
 // SubsliceMeta constructs EventMeta for a SpanSubslice PushSpan over a source
 // slice of length subN with bounds [minLen, maxLen].
 func SubsliceMeta(subN, minLen, maxLen int) EventMeta {
 	return EventMeta{
-		lo:        uint64(max(0, minLen)),
-		hi:        uint64(max(0, maxLen)),
-		target:    uint64(max(0, subN)),
-		hasBounds: true,
+		lo:     uint64(minLen),
+		hi:     uint64(maxLen),
+		target: uint64(subN),
+		kind:   metaSubslice,
 	}
 }
 
 // IntMeta constructs EventMeta for an EvInt event.
 func IntMeta(minV, maxV, target int64) EventMeta {
 	return EventMeta{
-		lo:        uint64(minV),
-		hi:        uint64(maxV),
-		target:    uint64(target),
-		hasBounds: true,
+		lo:     uint64(minV),
+		hi:     uint64(maxV),
+		target: uint64(target),
+		kind:   metaInt,
 	}
 }
 
 // PermMeta constructs EventMeta for one Lehmer-digit EvInt belonging to permGroup.
 func PermMeta(maxDigit int64, permGroup uint32) EventMeta {
 	return EventMeta{
-		lo:        0,
-		hi:        uint64(maxDigit),
-		target:    0,
-		aux:       permGroup,
-		hasBounds: true,
+		lo:     0,
+		hi:     uint64(maxDigit),
+		target: 0,
+		aux:    permGroup,
+		kind:   metaInt,
 	}
 }
 
 // UintMeta constructs EventMeta for an EvUint event.
 func UintMeta(minV, maxV, target uint64) EventMeta {
 	return EventMeta{
-		lo:        minV,
-		hi:        maxV,
-		target:    target,
-		hasBounds: true,
+		lo:     minV,
+		hi:     maxV,
+		target: target,
+		kind:   metaUint,
 	}
 }
 
 // FloatMeta constructs EventMeta for an EvFloat32 or EvFloat64 event.
 func FloatMeta(flags ir.FloatFlags, minRank, maxRank uint64) EventMeta {
 	return EventMeta{
-		lo:        minRank,
-		hi:        maxRank,
-		flags:     flags,
-		hasBounds: true,
+		lo:    minRank,
+		hi:    maxRank,
+		flags: flags,
+		kind:  metaFloat,
 	}
 }
 
 // ChoiceMeta constructs EventMeta for an EvChoice event, defensively cloning
 // weights so caller scratch buffers never alias recorded metadata.
 func ChoiceMeta(weights []uint32) EventMeta {
-	return EventMeta{choiceWeights: slices.Clone(weights)}
+	return EventMeta{
+		choiceWeights: slices.Clone(weights),
+		kind:          metaChoice,
+	}
 }
 
 // BytesMeta constructs EventMeta for an EvBytes event. A nil alpha defaults to
 // ir.FullByteAlphabet().
 func BytesMeta(minLen, maxLen int, alpha *ir.ByteAlphabet) EventMeta {
 	return EventMeta{
-		lo:        uint64(max(0, minLen)),
-		hi:        uint64(max(0, maxLen)),
+		lo:        uint64(minLen),
+		hi:        uint64(maxLen),
 		byteAlpha: alpha,
-		hasBounds: true,
+		kind:      metaBytes,
 	}
 }
 
@@ -122,19 +129,76 @@ func BytesMeta(minLen, maxLen int, alpha *ir.ByteAlphabet) EventMeta {
 // ir.UTF8Alphabet().
 func RunesMeta(minLen, maxLen int, alpha *ir.RuneAlphabet) EventMeta {
 	return EventMeta{
-		lo:        uint64(max(0, minLen)),
-		hi:        uint64(max(0, maxLen)),
+		lo:        uint64(minLen),
+		hi:        uint64(maxLen),
 		runeAlpha: alpha,
-		hasBounds: true,
+		kind:      metaRunes,
 	}
 }
 
 // GenID returns the in-memory *Gen[V] identity recorded on a SpanRecursive EventMeta.
-func (m EventMeta) GenID() uintptr { return uintptr(m.lo) }
+func (m EventMeta) GenID() uintptr {
+	if m.kind != metaRecursive {
+		return 0
+	}
+	return uintptr(m.lo)
+}
 
-// Bounds returns (minLen, maxLen, subN) for SubsliceMeta.
-func (m EventMeta) Bounds() (minLen, maxLen, subN int) {
-	return int(m.lo), int(m.hi), int(m.target)
+// SubsliceBounds validates that m is a well-formed SubsliceMeta with
+// 0 <= minLen <= maxLen <= subN and subN > 0 fitting in non-negative int on
+// the active architecture.
+func (m EventMeta) SubsliceBounds() (minLen, maxLen, subN int, ok bool) {
+	if m.kind != metaSubslice || m.target == 0 || m.target > uint64(math.MaxInt) || m.hi > m.target || m.lo > m.hi {
+		return 0, 0, 0, false
+	}
+	return int(m.lo), int(m.hi), int(m.target), true
+}
+
+func seqLengthBounds(m EventMeta, want metaKind) (minLen, maxLen int, ok bool) {
+	if m.kind != want || m.hi > uint64(math.MaxInt) || m.lo > m.hi {
+		return 0, 0, false
+	}
+	return int(m.lo), int(m.hi), true
+}
+
+func byteMetaAlpha(m EventMeta) *ir.ByteAlphabet {
+	if m.byteAlpha != nil && m.byteAlpha.Len() > 0 {
+		return m.byteAlpha
+	}
+	return nil
+}
+
+func runeMetaAlpha(m EventMeta) ir.RuneAlphabet {
+	if m.runeAlpha != nil && m.runeAlpha.Len() > 0 {
+		return *m.runeAlpha
+	}
+	return ir.UTF8Alphabet()
+}
+
+func intMetaBounds(m EventMeta) (minV, maxV, tgt int64, ok bool) {
+	mn, mx := int64(m.lo), int64(m.hi)
+	if m.kind != metaInt || mn > mx {
+		return 0, 0, 0, false
+	}
+	return mn, mx, clampInt64(int64(m.target), mn, mx), true
+}
+
+func uintMetaBounds(m EventMeta) (minV, maxV, tgt uint64, ok bool) {
+	if m.kind != metaUint || m.lo > m.hi {
+		return 0, 0, 0, false
+	}
+	return m.lo, m.hi, clampUint64(m.target, m.lo, m.hi), true
+}
+
+func floatMetaBounds(m EventMeta, bits uint8) (flags ir.FloatFlags, minR, maxR uint64, ok bool) {
+	if m.kind != metaFloat {
+		return 0, 0, 0, false
+	}
+	spaceMax, valid := ir.FloatMaxRank(bits, m.flags)
+	if !valid || m.lo > m.hi || m.hi > spaceMax {
+		return 0, 0, 0, false
+	}
+	return m.flags, m.lo, m.hi, true
 }
 
 // Tape pairs a wire-canonical Choice-IR event stream with optional aligned
@@ -427,16 +491,17 @@ func compareEvents(a, b ir.Event, dstMeta EventMeta) int {
 		return compareFloatEvents(64, a.UintVal, b.UintVal, dstMeta)
 	case ir.EvBytes:
 		minL := 0
-		if dstMeta.hasBounds {
-			minL = int(dstMeta.lo)
+		if mn, _, ok := seqLengthBounds(dstMeta, metaBytes); ok {
+			minL = mn
 		}
 		effA, effB := max(len(a.BytesVal), minL), max(len(b.BytesVal), minL)
 		if c := cmp.Compare(effA, effB); c != 0 {
 			return c
 		}
+		alpha := byteMetaAlpha(dstMeta)
 		tgt := byte(0)
-		if dstMeta.byteAlpha != nil && dstMeta.byteAlpha.Len() > 0 {
-			tgt = dstMeta.byteAlpha.Target()
+		if alpha != nil {
+			tgt = alpha.Target()
 		}
 		limit := max(len(a.BytesVal), len(b.BytesVal))
 		for i := range limit {
@@ -447,7 +512,7 @@ func compareEvents(a, b ir.Event, dstMeta EventMeta) int {
 			if i < len(b.BytesVal) {
 				bb = b.BytesVal[i]
 			}
-			if c := cmp.Compare(byteOrderKey(dstMeta, ba), byteOrderKey(dstMeta, bb)); c != 0 {
+			if c := cmp.Compare(byteOrderKey(alpha, ba), byteOrderKey(alpha, bb)); c != 0 {
 				return c
 			}
 		}
@@ -461,18 +526,15 @@ func compareEvents(a, b ir.Event, dstMeta EventMeta) int {
 		return cmp.Or(cmp.Compare(shortA, shortB), cmp.Compare(len(a.BytesVal), len(b.BytesVal)), slices.Compare(a.BytesVal, b.BytesVal))
 	case ir.EvRunes:
 		minL := 0
-		if dstMeta.hasBounds {
-			minL = int(dstMeta.lo)
+		if mn, _, ok := seqLengthBounds(dstMeta, metaRunes); ok {
+			minL = mn
 		}
 		lenA, lenB := utf8.RuneCountInString(a.StrVal), utf8.RuneCountInString(b.StrVal)
 		effA, effB := max(lenA, minL), max(lenB, minL)
 		if c := cmp.Compare(effA, effB); c != 0 {
 			return c
 		}
-		alpha := ir.UTF8Alphabet()
-		if dstMeta.runeAlpha != nil && dstMeta.runeAlpha.Len() > 0 {
-			alpha = *dstMeta.runeAlpha
-		}
+		alpha := runeMetaAlpha(dstMeta)
 		tgt := alpha.Target()
 		sa, sb := a.StrVal, b.StrVal
 		for len(sa) > 0 || len(sb) > 0 {
@@ -506,8 +568,8 @@ func compareEvents(a, b ir.Event, dstMeta EventMeta) int {
 
 func intOrderKey(v int64, m EventMeta) (dist uint64, side int) {
 	tgt := int64(0)
-	if m.hasBounds && int64(m.lo) <= int64(m.hi) {
-		tgt = clampInt64(int64(m.target), int64(m.lo), int64(m.hi))
+	if _, _, tg, ok := intMetaBounds(m); ok {
+		tgt = tg
 	}
 	if v < tgt {
 		side = 1
@@ -517,8 +579,8 @@ func intOrderKey(v int64, m EventMeta) (dist uint64, side int) {
 
 func uintOrderKey(v uint64, m EventMeta) (dist uint64, side int) {
 	tgt := uint64(0)
-	if m.hasBounds && m.lo <= m.hi {
-		tgt = clampUint64(m.target, m.lo, m.hi)
+	if _, _, tg, ok := uintMetaBounds(m); ok {
+		tgt = tg
 	}
 	if v < tgt {
 		side = 1
@@ -541,17 +603,15 @@ func floatOrderKey(bits uint8, raw uint64, m EventMeta) (class uint8, dist uint6
 	if isNaN {
 		return 1, mag, sign, mag, sign
 	}
-	if m.hasBounds {
-		if spaceMax, ok := ir.FloatMaxRank(bits, m.flags); ok && m.lo <= m.hi && m.hi <= spaceMax {
-			tgtR, _ := ir.FloatShrinkTargetRank(bits, m.flags, m.lo, m.hi)
-			if r, okR := rawBitsToRank(bits, m.flags, raw); okR {
-				if r < tgtR {
-					side = 1
-				}
-				return 0, absDiffU64(r, tgtR), side, mag, sign
+	if fl, mnR, mxR, ok := floatMetaBounds(m, bits); ok {
+		tgtR, _ := ir.FloatShrinkTargetRank(bits, fl, mnR, mxR)
+		if r, okR := rawBitsToRank(bits, fl, raw); okR {
+			if r < tgtR {
+				side = 1
 			}
-			return 2, mag, sign, mag, sign
+			return 0, absDiffU64(r, tgtR), side, mag, sign
 		}
+		return 2, mag, sign, mag, sign
 	}
 	return 0, mag, sign, mag, sign
 }
@@ -575,9 +635,9 @@ func choiceOrderKey(v uint64, m EventMeta) (illegal uint8, arm uint64) {
 	return 0, v
 }
 
-func byteOrderKey(m EventMeta, b byte) uint64 {
-	if m.byteAlpha != nil && m.byteAlpha.Len() > 0 {
-		if idx, ok := m.byteAlpha.IndexOf(b); ok {
+func byteOrderKey(alpha *ir.ByteAlphabet, b byte) uint64 {
+	if alpha != nil {
+		if idx, ok := alpha.IndexOf(b); ok {
 			return idx
 		}
 		return 256 + uint64(b)

@@ -528,6 +528,48 @@ func TestAdaptiveReplayActionPeekSkipAndUnbalancedGuard(t *testing.T) {
 	if _, ok := DecodeSubsliceIndices(nil, ir.SpanNode{Kind: ir.SpanDraw}, SubsliceMeta(5, 0, 5)); ok {
 		t.Fatalf("DecodeSubsliceIndices accepted non-SpanSubslice")
 	}
+	for _, badSpan := range []struct {
+		name string
+		evs  []ir.Event
+		sp   ir.SpanNode
+		meta EventMeta
+	}{
+		{"nil events with End=4", nil, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 4}, SubsliceMeta(5, 0, 3)},
+		{"nil events with zero SpanNode", nil, ir.SpanNode{Kind: ir.SpanSubslice}, SubsliceMeta(5, 2, 2)},
+		{"negative Start", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: -1, End: 2}, SubsliceMeta(5, 0, 0)},
+		{"Start >= end on closed 1-event span", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, "")}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 1}, SubsliceMeta(5, 0, 0)},
+		{"Start == end on open boundary span", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, "")}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 1, End: 1, Open: true}, SubsliceMeta(5, 0, 0)},
+		{"non-PushSpan carrying SpanSubslice kind at Start", []ir.Event{{Kind: ir.EvBool, SpanKind: ir.SpanSubslice}, ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 2}, SubsliceMeta(5, 1, 1)},
+		{"wrong SpanKind at Start", []ir.Event{ir.PushSpanEvent(ir.SpanDraw, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 2}, SubsliceMeta(5, 1, 1)},
+		{"closed span missing PopSpan at End-1", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.BoolEvent(false)}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 2}, SubsliceMeta(5, 1, 1)},
+		{"negative minLen in SubsliceMeta", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 2}, SubsliceMeta(5, -3, 2)},
+		{"negative maxLen with minLen==0 in SubsliceMeta", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 2}, SubsliceMeta(5, 0, -1)},
+		{"negative subN in SubsliceMeta", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 2}, SubsliceMeta(-5, 0, 0)},
+		{"mismatched IntMeta kind", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 2}, IntMeta(0, 0, 5)},
+		{"mismatched 32-bit wrapping UintMeta", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 2}, UintMeta((uint64(1)<<32)+1, (uint64(1)<<32)+2, (uint64(1)<<32)+5)},
+		{"zero EventMeta", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 2}, EventMeta{}},
+		{"RecursiveMeta carrying positive lo", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 2}, RecursiveMeta(5)},
+	} {
+		if got, ok := DecodeSubsliceIndices(badSpan.evs, badSpan.sp, badSpan.meta); ok || got != nil {
+			t.Fatalf("DecodeSubsliceIndices(%s) = (%v, %v), want (nil, false)", badSpan.name, got, ok)
+		}
+	}
+	if IntMeta(99, 100, 99).GenID() != 0 || (EventMeta{}).GenID() != 0 || RecursiveMeta(42).GenID() != 42 {
+		t.Fatalf("GenID kind guard failed")
+	}
+	// Inclusive math.MaxInt upper-bound positive control for SubsliceMeta / EncodeSubsliceSpan / DecodeSubsliceIndices.
+	maxSubMeta := SubsliceMeta(math.MaxInt, 0, 2)
+	maxSubEv, _ := EncodeSubsliceSpan("", maxSubMeta, []int{0, 1}, false)
+	if len(maxSubEv) != 5 {
+		t.Fatalf("EncodeSubsliceSpan(subN=math.MaxInt, [0,1]) len=%d, want 5", len(maxSubEv))
+	}
+	maxSubNodes, maxSubBal := ir.BuildSpanTree(maxSubEv)
+	if !maxSubBal {
+		t.Fatalf("EncodeSubsliceSpan(subN=math.MaxInt) unbalanced")
+	}
+	if gotMaxSub, ok := DecodeSubsliceIndices(maxSubEv, maxSubNodes[1], maxSubMeta); !ok || len(gotMaxSub) != 2 || gotMaxSub[0] != 0 || gotMaxSub[1] != 1 {
+		t.Fatalf("DecodeSubsliceIndices(subN=math.MaxInt) = (%v, %v), want ([0 1], true)", gotMaxSub, ok)
+	}
 	if _, ok := DecodeSubsliceIndices([]ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.PopSpanEvent()},
 		ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 2}, SubsliceMeta(5, 0, 3)); ok {
 		t.Fatalf("DecodeSubsliceIndices accepted missing length EvInt")
@@ -543,6 +585,209 @@ func TestAdaptiveReplayActionPeekSkipAndUnbalancedGuard(t *testing.T) {
 	if _, ok := DecodeSubsliceIndices([]ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.IntEvent(1), ir.IntEvent(0), ir.PopSpanEvent()},
 		ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 4}, SubsliceMeta(5, 0, 3)); ok {
 		t.Fatalf("DecodeSubsliceIndices accepted non-EvBool skip-coin")
+	}
+	for _, bad := range []struct {
+		name string
+		meta EventMeta
+		idxs []int
+	}{
+		{"zero EventMeta", EventMeta{}, nil},
+		{"RecursiveMeta", RecursiveMeta(5), nil},
+		{"mismatched IntMeta", IntMeta(0, 2, 5), nil},
+		{"mismatched 32-bit wrapping UintMeta", UintMeta((uint64(1)<<32)+1, (uint64(1)<<32)+2, (uint64(1)<<32)+5), []int{0}},
+		{"subN == 0", SubsliceMeta(0, 0, 0), nil},
+		{"negative subN", SubsliceMeta(-4, 0, 0), nil},
+		{"negative minLen via SubsliceMeta", SubsliceMeta(5, -3, 2), nil},
+		{"negative maxLen with minLen==0 via SubsliceMeta", SubsliceMeta(5, 0, -1), nil},
+		{"minL > maxL", SubsliceMeta(5, 3, 2), []int{0, 1}},
+		{"k < minL", SubsliceMeta(5, 2, 4), []int{0}},
+		{"k > maxL", SubsliceMeta(5, 1, 2), []int{0, 1, 2}},
+		{"maxL > subN", SubsliceMeta(2, 1, 3), []int{0}},
+		{"negative index", SubsliceMeta(5, 1, 3), []int{-1}},
+		{"index >= subN", SubsliceMeta(5, 1, 3), []int{1, 5}},
+		{"duplicate index", SubsliceMeta(5, 2, 3), []int{1, 1}},
+		{"unsorted indices", SubsliceMeta(5, 2, 3), []int{2, 1}},
+	} {
+		panicked := false
+		func() {
+			defer func() {
+				if recover() != nil {
+					panicked = true
+				}
+			}()
+			_, _ = EncodeSubsliceSpan("", bad.meta, bad.idxs, false)
+		}()
+		if !panicked {
+			t.Fatalf("EncodeSubsliceSpan(%s: %v) did not panic", bad.name, bad.idxs)
+		}
+	}
+
+	// Mismatched or invalid sequence metadata on EvBytes / EvRunes (wrong metaKind with positive
+	// bounds IntMeta(2,5,2), negative maxLen BytesMeta(2,-1)/RunesMeta(2,-1), inverted min>max,
+	// negative IntMeta, and 32-bit wrapping UintMeta) must degrade safely to [0, curLen] (shrinking
+	// non-empty sequences all the way to length 0 without panicking in Shrink, MutateTape, or compareEvents).
+	for _, badSeqMeta := range []EventMeta{
+		IntMeta(2, 5, 2),
+		IntMeta(-5, -1, -3),
+		UintMeta(uint64(1)<<31, uint64(1)<<31, 0),
+		BytesMeta(2, -1, nil),
+		BytesMeta(-5, -1, nil),
+		BytesMeta(5, 2, nil),
+		RunesMeta(2, -1, nil),
+		RunesMeta(-5, -1, nil),
+		RunesMeta(5, 2, nil),
+	} {
+		for _, seqTape := range []Tape{
+			{Events: []ir.Event{ir.BytesEvent([]byte("abc"))}, Meta: []EventMeta{badSeqMeta}},
+			{Events: []ir.Event{ir.BytesEvent(nil)}, Meta: []EventMeta{badSeqMeta}},
+			{Events: []ir.Event{ir.RunesEvent("abc")}, Meta: []EventMeta{badSeqMeta}},
+			{Events: []ir.Event{ir.RunesEvent("")}, Meta: []EventMeta{badSeqMeta}},
+		} {
+			resSeq := Shrink(seqTape, Config{Budget: 15}, func(cand Tape) EvalResult {
+				return EvalResult{Accepted: true, Recorded: cand}
+			})
+			if len(resSeq.Best.Events[0].BytesVal) != 0 || resSeq.Best.Events[0].StrVal != "" {
+				t.Fatalf("invalid sequence meta %+v did not fall back to minLen=0: got %+v", badSeqMeta, resSeq.Best.Events[0])
+			}
+			for range 10 {
+				_ = MutateTape(rng, seqTape)
+			}
+			_ = compareEvents(seqTape.Events[0], seqTape.Events[0], badSeqMeta)
+		}
+	}
+
+	// Cross-kind EventMeta punning on scalar primitives (EvInt with UintMeta, EvUint with IntMeta,
+	// EvFloat32/EvFloat64 with IntMeta, and EvBytes with tampered non-metaBytes byteAlpha) must fall
+	// back to unconstrained default targets (0 / +0.0) in both Shrink and compareEvents.
+	resBadInt := Shrink(Tape{
+		Events: []ir.Event{ir.IntEvent(100)},
+		Meta:   []EventMeta{UintMeta(50, 200, 150)},
+	}, Config{Budget: 20}, func(cand Tape) EvalResult {
+		return EvalResult{Accepted: true, Recorded: cand}
+	})
+	if resBadInt.Best.Events[0].IntVal != 0 {
+		t.Fatalf("EvInt with mismatched UintMeta shrunk to %d, want 0", resBadInt.Best.Events[0].IntVal)
+	}
+	if compareEvents(ir.IntEvent(0), ir.IntEvent(150), UintMeta(50, 200, 150)) >= 0 {
+		t.Fatalf("compareEvents(EvInt) punned UintMeta target 150 ahead of 0")
+	}
+
+	resBadUint := Shrink(Tape{
+		Events: []ir.Event{ir.UintEvent(100)},
+		Meta:   []EventMeta{IntMeta(50, 200, 150)},
+	}, Config{Budget: 20}, func(cand Tape) EvalResult {
+		return EvalResult{Accepted: true, Recorded: cand}
+	})
+	if resBadUint.Best.Events[0].UintVal != 0 {
+		t.Fatalf("EvUint with mismatched IntMeta shrunk to %d, want 0", resBadUint.Best.Events[0].UintVal)
+	}
+	if compareEvents(ir.UintEvent(0), ir.UintEvent(150), IntMeta(50, 200, 150)) >= 0 {
+		t.Fatalf("compareEvents(EvUint) punned IntMeta target 150 ahead of 0")
+	}
+
+	resBadF64 := Shrink(Tape{
+		Events: []ir.Event{ir.Float64Event(12.5)},
+		Meta:   []EventMeta{IntMeta(0, 1000, 500)},
+	}, Config{Budget: 20}, func(cand Tape) EvalResult {
+		return EvalResult{Accepted: true, Recorded: cand}
+	})
+	if got := math.Float64frombits(resBadF64.Best.Events[0].UintVal); got != 0 || math.Signbit(got) {
+		t.Fatalf("EvFloat64 with mismatched IntMeta shrunk to %v, want +0.0", got)
+	}
+	if compareEvents(ir.Float64Event(0), ir.Float64Event(-1e100), IntMeta(0, 1000, 500)) >= 0 {
+		t.Fatalf("compareEvents(EvFloat64) punned IntMeta rank target ahead of +0.0")
+	}
+
+	resBadF32 := Shrink(Tape{
+		Events: []ir.Event{ir.Float32Event(12.5)},
+		Meta:   []EventMeta{IntMeta(0, 1000, 500)},
+	}, Config{Budget: 20}, func(cand Tape) EvalResult {
+		return EvalResult{Accepted: true, Recorded: cand}
+	})
+	if got := math.Float32frombits(uint32(resBadF32.Best.Events[0].UintVal)); got != 0 || math.Signbit(float64(got)) {
+		t.Fatalf("EvFloat32 with mismatched IntMeta shrunk to %v, want +0.0", got)
+	}
+	revB := ir.CustomByteAlphabet([]byte{'z', 'a'})
+	revR := ir.CustomRuneAlphabet("za")
+	if compareEvents(ir.BytesEvent([]byte{'a'}), ir.BytesEvent([]byte{'z'}), RunesMeta(2, 5, &revR)) >= 0 {
+		t.Fatalf("compareEvents(EvBytes) punned RunesMeta onto EvBytes")
+	}
+	if compareEvents(ir.RunesEvent("a"), ir.RunesEvent("z"), BytesMeta(2, 5, &revB)) >= 0 {
+		t.Fatalf("compareEvents(EvRunes) punned BytesMeta onto EvRunes")
+	}
+	// Inclusive math.MaxInt maxLen positive control for BytesMeta and RunesMeta: minLen=2 MUST be honored.
+	resMaxBytes := Shrink(Tape{
+		Events: []ir.Event{ir.BytesEvent([]byte("abc"))},
+		Meta:   []EventMeta{BytesMeta(2, math.MaxInt, nil)},
+	}, Config{Budget: 20}, func(cand Tape) EvalResult {
+		return EvalResult{Accepted: true, Recorded: cand}
+	})
+	if len(resMaxBytes.Best.Events[0].BytesVal) != 2 {
+		t.Fatalf("BytesMeta(2, math.MaxInt) shrunk to len=%d, want 2", len(resMaxBytes.Best.Events[0].BytesVal))
+	}
+	resMaxRunes := Shrink(Tape{
+		Events: []ir.Event{ir.RunesEvent("abc")},
+		Meta:   []EventMeta{RunesMeta(2, math.MaxInt, nil)},
+	}, Config{Budget: 20}, func(cand Tape) EvalResult {
+		return EvalResult{Accepted: true, Recorded: cand}
+	})
+	if resMaxRunes.Best.Events[0].StrVal != "aa" {
+		t.Fatalf("RunesMeta(2, math.MaxInt) shrunk to %q, want \"aa\"", resMaxRunes.Best.Events[0].StrVal)
+	}
+
+	// Empty *ir.ByteAlphabet / *ir.RuneAlphabet pointers, inverted UintMeta, and inverted or
+	// cross-width FloatMeta must fall back cleanly to full default domains and targets.
+	var emptyB ir.ByteAlphabet
+	resEmptyB := Shrink(Tape{
+		Events: []ir.Event{ir.BytesEvent([]byte("zz"))},
+		Meta:   []EventMeta{BytesMeta(1, 3, &emptyB)},
+	}, Config{Budget: 20}, func(cand Tape) EvalResult {
+		return EvalResult{Accepted: true, Recorded: cand}
+	})
+	if len(resEmptyB.Best.Events[0].BytesVal) != 1 || resEmptyB.Best.Events[0].BytesVal[0] != 0 {
+		t.Fatalf("BytesMeta with empty ByteAlphabet shrunk to %v, want [0]", resEmptyB.Best.Events[0].BytesVal)
+	}
+
+	var emptyR ir.RuneAlphabet
+	resEmptyR := Shrink(Tape{
+		Events: []ir.Event{ir.RunesEvent("zz")},
+		Meta:   []EventMeta{RunesMeta(1, 3, &emptyR)},
+	}, Config{Budget: 20}, func(cand Tape) EvalResult {
+		return EvalResult{Accepted: true, Recorded: cand}
+	})
+	if resEmptyR.Best.Events[0].StrVal != "a" {
+		t.Fatalf("RunesMeta with empty RuneAlphabet shrunk to %q, want \"a\"", resEmptyR.Best.Events[0].StrVal)
+	}
+
+	resInvUint := Shrink(Tape{
+		Events: []ir.Event{ir.UintEvent(80)},
+		Meta:   []EventMeta{UintMeta(100, 50, 75)},
+	}, Config{Budget: 20}, func(cand Tape) EvalResult {
+		return EvalResult{Accepted: true, Recorded: cand}
+	})
+	if resInvUint.Best.Events[0].UintVal != 0 {
+		t.Fatalf("inverted UintMeta shrunk to %d, want 0", resInvUint.Best.Events[0].UintVal)
+	}
+
+	resInvFloat := Shrink(Tape{
+		Events: []ir.Event{ir.Float64Event(12.5)},
+		Meta:   []EventMeta{FloatMeta(0, 500, 100)},
+	}, Config{Budget: 20}, func(cand Tape) EvalResult {
+		return EvalResult{Accepted: true, Recorded: cand}
+	})
+	if got := math.Float64frombits(resInvFloat.Best.Events[0].UintVal); got != 0 || math.Signbit(got) {
+		t.Fatalf("inverted FloatMeta shrunk to %v, want +0.0", got)
+	}
+
+	max64, _ := ir.FloatMaxRank(64, 0)
+	resCrossFloat := Shrink(Tape{
+		Events: []ir.Event{ir.Float32Event(12.5)},
+		Meta:   []EventMeta{FloatMeta(0, max64-10, max64)},
+	}, Config{Budget: 20}, func(cand Tape) EvalResult {
+		return EvalResult{Accepted: true, Recorded: cand}
+	})
+	if got := math.Float32frombits(uint32(resCrossFloat.Best.Events[0].UintVal)); got != 0 || math.Signbit(float64(got)) {
+		t.Fatalf("cross-width 64-bit FloatMeta on EvFloat32 shrunk to %v, want +0.0", got)
 	}
 	badStr := NewReplayCursor([]ir.Event{{Kind: ir.EvRunes, StrVal: "\xff\xfe"}})
 	gotGood := badStr.Runes(1, 5, ir.ASCIIAlphabet())

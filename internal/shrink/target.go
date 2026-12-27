@@ -383,11 +383,12 @@ func mutateCollectionSpan(rng *rand.Rand, t Tape, nodes []ir.SpanNode, col ir.Sp
 		return t, false
 	}
 	minLen, maxLen := n, n
-	if lenIdx >= 0 && t.HasMeta() && t.Meta[lenIdx].hasBounds {
-		mn, mx, _ := intDomain(t, lenIdx)
-		const maxInt = int64(int(^uint(0) >> 1))
-		minLen = int(clampInt64(mn, 0, maxInt))
-		maxLen = max(minLen, int(clampInt64(mx, 0, maxInt)))
+	if lenIdx >= 0 {
+		if mn, mx, _, ok := intMetaBounds(t.MetaAt(lenIdx)); ok {
+			const maxInt = int64(math.MaxInt)
+			minLen = int(clampInt64(mn, 0, maxInt))
+			maxLen = max(minLen, int(clampInt64(mx, 0, maxInt)))
+		}
 	}
 
 	// Count leading closed elements (in an aborted prefix trace, elems[n-1] may be Open).
@@ -431,7 +432,7 @@ func mutateSubsliceSpan(rng *rand.Rand, t Tape, sp ir.SpanNode) (Tape, bool) {
 	if !ok {
 		return t, false
 	}
-	minL, maxL, subN := meta.Bounds()
+	minL, maxL, subN, _ := meta.SubsliceBounds()
 	k := len(idxs)
 	hasMeta := t.HasMeta()
 
@@ -440,54 +441,26 @@ func mutateSubsliceSpan(rng *rand.Rand, t Tape, sp ir.SpanNode) (Tape, bool) {
 		if k <= minL {
 			return t, false
 		}
-		drop := rng.IntN(k)
-		sub := make([]int, 0, k-1)
-		sub = append(sub, idxs[:drop]...)
-		sub = append(sub, idxs[drop+1:]...)
+		sub := removeIndexAt(idxs, rng.IntN(k))
 		evs, metas := EncodeSubsliceSpan(sp.Tag, meta, sub, hasMeta)
 		return Splice(t, sp.Start, sp.End, evs, metas), true
-	case 1: // Add an unselected index uniformly in O(k) time and 0 extra allocations.
+	case 1: // Add an unselected index uniformly in O(k) time.
 		if k >= maxL {
 			return t, false
 		}
-		add := rng.IntN(subN - k)
-		ins := 0
-		for ins < k && idxs[ins] <= add {
-			add++
-			ins++
-		}
-		sub := make([]int, k+1)
-		copy(sub[:ins], idxs[:ins])
-		sub[ins] = add
-		copy(sub[ins+1:], idxs[ins:])
+		sub := insertUnselectedAt(idxs, rng.IntN(subN-k))
 		evs, metas := EncodeSubsliceSpan(sp.Tag, meta, sub, hasMeta)
 		return Splice(t, sp.Start, sp.End, evs, metas), true
-	default: // Perturb one selected index into an adjacent gap.
-		if k == 0 {
+	default: // Replace one selected index uniformly with any unselected index in [0, subN) \ idxs.
+		if k == 0 || k >= subN {
 			return t, false
 		}
 		j := rng.IntN(k)
-		lo := 0
-		if j > 0 {
-			lo = idxs[j-1] + 1
+		r := rng.IntN(subN - k)
+		if r >= idxs[j]-j {
+			r++
 		}
-		hi := subN - 1
-		if j+1 < k {
-			hi = idxs[j+1] - 1
-		}
-		if lo >= hi {
-			return t, false
-		}
-		nextVal := lo + rng.IntN(hi-lo+1)
-		if nextVal == idxs[j] {
-			if nextVal < hi {
-				nextVal++
-			} else {
-				nextVal--
-			}
-		}
-		sub := slices.Clone(idxs)
-		sub[j] = nextVal
+		sub := insertUnselectedAt(removeIndexAt(idxs, j), r)
 		evs, metas := EncodeSubsliceSpan(sp.Tag, meta, sub, hasMeta)
 		return Splice(t, sp.Start, sp.End, evs, metas), true
 	}

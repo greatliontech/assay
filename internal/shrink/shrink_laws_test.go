@@ -46,7 +46,7 @@ func TestTapeSpliceCloneAndOrderingLaws(t *testing.T) {
 	if orig.Events[2].BytesVal[0] != 1 || int64(orig.Meta[1].hi) != 100 {
 		t.Fatalf("Clone aliased original BytesVal or Meta")
 	}
-	if !orig.HasMeta() || orig.MetaAt(-1).hasBounds || orig.MetaAt(99).hasBounds {
+	if !orig.HasMeta() || orig.MetaAt(-1).kind != metaNone || orig.MetaAt(99).kind != metaNone {
 		t.Fatalf("MetaAt bounds guard failed")
 	}
 
@@ -128,7 +128,7 @@ func TestTapeSpliceCloneAndOrderingLaws(t *testing.T) {
 		t.Fatalf("Splice negative clamp + nil replMeta padding failed: %+v", clampedNeg)
 	}
 	partialMeta := Splice(deleted, 0, 0, []ir.Event{ir.BoolEvent(false), ir.BoolEvent(true)}, []EventMeta{IntMeta(0, 7, 0)})
-	if len(partialMeta.Meta) != 6 || partialMeta.Meta[0].hi != 7 || partialMeta.Meta[1].hasBounds {
+	if len(partialMeta.Meta) != 6 || partialMeta.Meta[0].hi != 7 || partialMeta.Meta[1].kind != metaNone {
 		t.Fatalf("Splice partial replMeta padding failed")
 	}
 	noMeta := Tape{Events: ir.CloneEvents(orig.Events)}
@@ -353,6 +353,103 @@ func TestSubsliceAndLehmerBijectionLaws(t *testing.T) {
 		if len(evs) != tc.wantLen || cap(evs) != tc.wantLen || cap(metas) != tc.wantLen {
 			t.Fatalf("EncodeSubsliceSpan(subN=100000, %v) len/cap=(%d/%d,%d), want %d",
 				tc.idxs, len(evs), cap(evs), cap(metas), tc.wantLen)
+		}
+	}
+
+	// Exhaustive combinadic rank-bijection law for removeIndexAt and insertUnselectedAt (n=1..6):
+	// 1) insertUnselectedAt(idxs, r) for r in [0, n-k) bijects onto [0, n) \ idxs;
+	// 2) single-element replacement r in [0, n-k) (skipping idxs[j]-j) bijects onto [0, n) \ idxs;
+	// 3) early-gap rank r in [0, idxs[j-1]-(j-1)) for j >= 1 bijects onto unselected indices < idxs[j-1].
+	for n := 1; n <= 6; n++ {
+		for mask := 0; mask < (1 << n); mask++ {
+			var idxs []int
+			var wantUnsel []int
+			for i := range n {
+				if (mask & (1 << i)) != 0 {
+					idxs = append(idxs, i)
+				} else {
+					wantUnsel = append(wantUnsel, i)
+				}
+			}
+			k := len(idxs)
+			gotAdd := make([]int, 0, n-k)
+			for r := range n - k {
+				ins := insertUnselectedAt(idxs, r)
+				if len(ins) != k+1 {
+					t.Fatalf("insertUnselectedAt(%v, %d) len=%d, want %d", idxs, r, len(ins), k+1)
+				}
+				for p := range ins {
+					if ins[p] < 0 || ins[p] >= n || (p > 0 && ins[p] <= ins[p-1]) {
+						t.Fatalf("insertUnselectedAt(%v, %d) out-of-bounds/unsorted: %v (n=%d)", idxs, r, ins, n)
+					}
+				}
+				for _, u := range ins {
+					if !slices.Contains(idxs, u) {
+						gotAdd = append(gotAdd, u)
+					}
+				}
+			}
+			if !slices.Equal(gotAdd, wantUnsel) {
+				t.Fatalf("insertUnselectedAt(%v) added %v, want %v", idxs, gotAdd, wantUnsel)
+			}
+
+			for j := range k {
+				others := removeIndexAt(idxs, j)
+				if len(others) != k-1 || slices.Contains(others, idxs[j]) {
+					t.Fatalf("removeIndexAt(%v, %d) = %v", idxs, j, others)
+				}
+				gotRepl := make([]int, 0, n-k)
+				for rawR := range n - k {
+					r := rawR
+					if r >= idxs[j]-j {
+						r++
+					}
+					repl := insertUnselectedAt(others, r)
+					if len(repl) != k || slices.Equal(repl, idxs) {
+						t.Fatalf("replacement(%v, j=%d, rawR=%d) = %v", idxs, j, rawR, repl)
+					}
+					for p := range repl {
+						if repl[p] < 0 || repl[p] >= n || (p > 0 && repl[p] <= repl[p-1]) {
+							t.Fatalf("replacement(%v, j=%d, rawR=%d) out-of-bounds/unsorted: %v (n=%d)", idxs, j, rawR, repl, n)
+						}
+					}
+					for _, u := range repl {
+						if !slices.Contains(others, u) {
+							gotRepl = append(gotRepl, u)
+						}
+					}
+				}
+				if !slices.Equal(gotRepl, wantUnsel) {
+					t.Fatalf("replacement(%v, j=%d) covered %v, want %v", idxs, j, gotRepl, wantUnsel)
+				}
+
+				if j >= 1 {
+					early := idxs[j-1] - (j - 1)
+					var wantEarly []int
+					for _, u := range wantUnsel {
+						if u < idxs[j-1] {
+							wantEarly = append(wantEarly, u)
+						}
+					}
+					gotEarly := make([]int, 0, max(0, early))
+					for r := range early {
+						cand := insertUnselectedAt(others, r)
+						for p := range cand {
+							if cand[p] < 0 || cand[p] >= n || (p > 0 && cand[p] <= cand[p-1]) {
+								t.Fatalf("early-jump(%v, j=%d, r=%d) out-of-bounds/unsorted: %v (n=%d)", idxs, j, r, cand, n)
+							}
+						}
+						for _, u := range cand {
+							if !slices.Contains(others, u) {
+								gotEarly = append(gotEarly, u)
+							}
+						}
+					}
+					if !slices.Equal(gotEarly, wantEarly) {
+						t.Fatalf("early-jump(%v, j=%d) covered %v, want %v", idxs, j, gotEarly, wantEarly)
+					}
+				}
+			}
 		}
 	}
 

@@ -16,8 +16,7 @@ func (s *shrinkState) shrinkPrimitives() {
 		switch ev.Kind {
 		case ir.EvPushSpan:
 			if ev.SpanKind == ir.SpanSubslice {
-				minL, maxL, subN := s.best.MetaAt(i).Bounds()
-				if subN > 0 && minL >= 0 && maxL >= minL && maxL <= subN {
+				if _, _, _, ok := s.best.MetaAt(i).SubsliceBounds(); ok {
 					// Pass 1C (shrinkSubslices) already owns length & Knuth-S skip-coins.
 					if endIdx := s.getSpanEnds()[i]; endIdx > 0 {
 						i = endIdx

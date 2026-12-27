@@ -305,15 +305,34 @@ func (s *shrinkState) shrinkOneCollectionOrder(nodes []ir.SpanNode, col ir.SpanN
 
 // --- Pass 1C: SpanSubslice Index-Set Shrinking + Canonical Knuth-S Re-Encoding ---
 
+func validSubsliceIndices(indices []int, meta EventMeta) bool {
+	minL, maxL, subN, ok := meta.SubsliceBounds()
+	if !ok || len(indices) < minL || len(indices) > maxL {
+		return false
+	}
+	for i, v := range indices {
+		if v < 0 || v >= subN || (i > 0 && v <= indices[i-1]) {
+			return false
+		}
+	}
+	return true
+}
+
 // DecodeSubsliceIndices decodes the sorted selected source indices [0..subN)
 // from a SpanSubslice's recorded length and Knuth Algorithm S skip-coin events.
 func DecodeSubsliceIndices(events []ir.Event, sp ir.SpanNode, meta EventMeta) ([]int, bool) {
-	minL, maxL, subN := meta.Bounds()
-	if sp.Kind != ir.SpanSubslice || subN <= 0 || minL < 0 || maxL < minL || maxL > subN {
+	minL, maxL, subN, ok := meta.SubsliceBounds()
+	if !ok || sp.Kind != ir.SpanSubslice || sp.Start < 0 || sp.End > len(events) {
+		return nil, false
+	}
+	end := spanBodyEnd(sp)
+	if sp.Start >= end || events[sp.Start].Kind != ir.EvPushSpan || events[sp.Start].SpanKind != ir.SpanSubslice {
+		return nil, false
+	}
+	if !sp.Open && events[sp.End-1].Kind != ir.EvPopSpan {
 		return nil, false
 	}
 	pos := sp.Start + 1
-	end := spanBodyEnd(sp)
 	k := minL
 	if minL < maxL {
 		if pos >= end || events[pos].Kind != ir.EvInt {
@@ -361,7 +380,10 @@ func DecodeSubsliceIndices(events []ir.Event, sp ir.SpanNode, meta EventMeta) ([
 // is true) matching Knuth Algorithm S skip-coin draws (stopping coins once
 // remaining == available or remaining == 0).
 func EncodeSubsliceSpan(tag string, meta EventMeta, indices []int, withMeta bool) ([]ir.Event, []EventMeta) {
-	minL, maxL, subN := meta.Bounds()
+	if !validSubsliceIndices(indices, meta) {
+		panic("shrink: EncodeSubsliceSpan invalid SubsliceMeta bounds or indices")
+	}
+	minL, maxL, subN, _ := meta.SubsliceBounds()
 	k := len(indices)
 	coins := 0
 	if k > 0 && k < subN {
@@ -412,21 +434,46 @@ func EncodeSubsliceSpan(tag string, meta EventMeta, indices []int, withMeta bool
 	return evs, metas
 }
 
+func removeIndexAt(s []int, idx int) []int {
+	out := make([]int, len(s)-1)
+	copy(out[:idx], s[:idx])
+	copy(out[idx:], s[idx+1:])
+	return out
+}
+
+// insertUnselectedAt maps rank (0-indexed among non-negative integers absent
+// from strictly increasing sorted) to its unselected index u and returns a new
+// strictly increasing slice of length len(sorted)+1 containing sorted U {u}.
+func insertUnselectedAt(sorted []int, rank int) []int {
+	u := rank
+	ins := 0
+	for ins < len(sorted) && sorted[ins] <= u {
+		u++
+		ins++
+	}
+	out := make([]int, len(sorted)+1)
+	copy(out[:ins], sorted[:ins])
+	out[ins] = u
+	copy(out[ins+1:], sorted[ins:])
+	return out
+}
+
 func (s *shrinkState) shrinkSubslices() {
 	s.shrinkSpanKind(ir.SpanSubslice, func(nodes []ir.SpanNode, idx, ord int) bool {
-		return s.shrinkOneSubslice(nodes[idx], ord)
+		s.shrinkOneSubslice(nodes[idx], ord)
+		return false
 	})
 }
 
-func (s *shrinkState) shrinkOneSubslice(sp ir.SpanNode, ord int) bool {
+func (s *shrinkState) shrinkOneSubslice(sp ir.SpanNode, ord int) {
 	meta := s.best.MetaAt(sp.Start)
 	idxs, ok := DecodeSubsliceIndices(s.best.Events, sp, meta)
 	if !ok {
-		return false
+		return
 	}
-	minL, _, _ := meta.Bounds()
+	minL, _, _, _ := meta.SubsliceBounds()
 	tryIndices := func(sub []int) bool {
-		if len(sub) < minL {
+		if !validSubsliceIndices(sub, meta) {
 			return false
 		}
 		evs, metas := EncodeSubsliceSpan(sp.Tag, meta, sub, s.best.HasMeta())
@@ -436,19 +483,18 @@ func (s *shrinkState) shrinkOneSubslice(sp ir.SpanNode, ord int) bool {
 		}
 		if s.bestDigest == s.lastCandDigest {
 			sp.End = sp.Start + len(evs)
-			meta = s.best.MetaAt(sp.Start)
-			minL, _, _ = meta.Bounds()
-			idxs = slices.Clone(sub)
-			return true
-		}
-		nodes, found, ok := s.findSpanByOrd(ir.SpanSubslice, ord)
-		if ok {
+		} else {
+			nodes, found, okFind := s.findSpanByOrd(ir.SpanSubslice, ord)
+			if !okFind {
+				idxs = nil
+				return true
+			}
 			sp = nodes[found]
-			meta = s.best.MetaAt(sp.Start)
-			minL, _, _ = meta.Bounds()
-			idxs, ok = DecodeSubsliceIndices(s.best.Events, sp, meta)
 		}
-		if !ok {
+		meta = s.best.MetaAt(sp.Start)
+		if decoded, okDec := DecodeSubsliceIndices(s.best.Events, sp, meta); okDec {
+			idxs = decoded
+		} else {
 			idxs = nil
 		}
 		return true
@@ -459,19 +505,22 @@ func (s *shrinkState) shrinkOneSubslice(sp ir.SpanNode, ord int) bool {
 		shrinkSliceLen(s, &idxs, minL, tryIndices)
 	}
 	if len(idxs) == 0 {
-		return false
+		return
 	}
 
-	// 2. Monotonic leftward index shift toward 0..k-1 preserving binary-search lo.
+	// 2. Monotonic leftward index shift toward 0..k-1 across all unselected
+	//    indices < idxs[j] (jumping across required elements while preserving
+	//    binary-search lo).
 	if idxs[len(idxs)-1] != len(idxs)-1 {
 		canon := make([]int, len(idxs))
 		for i := range canon {
 			canon[i] = i
 		}
 		if tryIndices(canon) {
-			return false
+			return
 		}
 	}
+	// 2A. Within-gap leftward binary search (preserving slot ordering and live lo).
 	for j := 0; j < len(idxs) && s.used < s.budget; j++ {
 		lo := 0
 		if j > 0 {
@@ -502,7 +551,32 @@ func (s *shrinkState) shrinkOneSubslice(sp ir.SpanNode, ord int) bool {
 			}
 		}
 	}
-	return false
+
+	// 2B. Cross-element leftward jump into unselected gaps < idxs[j-1] for
+	//     elements blocked behind a required left neighbor.
+	for j := 1; j < len(idxs) && s.used < s.budget; j++ {
+		early := idxs[j-1] - (j - 1)
+		if early <= 0 {
+			continue
+		}
+		others := removeIndexAt(idxs, j)
+		if tryIndices(insertUnselectedAt(others, 0)) {
+			continue
+		}
+		loE, hiE := 0, early
+		for loE+1 < hiE && s.used < s.budget {
+			midE := loE + (hiE-loE)/2
+			candSub := insertUnselectedAt(others, midE)
+			if tryIndices(candSub) {
+				if !slices.Equal(idxs, candSub) {
+					break
+				}
+				hiE = midE
+			} else {
+				loE = midE
+			}
+		}
+	}
 }
 
 // --- Pass 2 & Pass 5B: Perm Lehmer-Code Inversion Reduction ---

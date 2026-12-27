@@ -181,31 +181,22 @@ func (s *shrinkState) proposeScalarGroup(group []int, kind ir.EventKind, buildEv
 // --- Metadata accessors with safe fallbacks when Tape.Meta is absent ---
 
 func intDomain(t Tape, idx int) (minV, maxV, tgt int64) {
-	if t.HasMeta() && t.Meta[idx].hasBounds {
-		mn, mx, tg := int64(t.Meta[idx].lo), int64(t.Meta[idx].hi), int64(t.Meta[idx].target)
-		if mn <= mx {
-			return mn, mx, clampInt64(tg, mn, mx)
-		}
+	if mn, mx, tg, ok := intMetaBounds(t.MetaAt(idx)); ok {
+		return mn, mx, tg
 	}
 	return math.MinInt64, math.MaxInt64, 0
 }
 
 func uintDomain(t Tape, idx int) (minV, maxV, tgt uint64) {
-	if t.HasMeta() && t.Meta[idx].hasBounds {
-		m := t.Meta[idx]
-		if m.lo <= m.hi {
-			return m.lo, m.hi, clampUint64(m.target, m.lo, m.hi)
-		}
+	if mn, mx, tg, ok := uintMetaBounds(t.MetaAt(idx)); ok {
+		return mn, mx, tg
 	}
 	return 0, math.MaxUint64, 0
 }
 
 func floatDomain(t Tape, idx int, bits uint8) (flags ir.FloatFlags, minR, maxR uint64) {
-	if t.HasMeta() && t.Meta[idx].hasBounds {
-		m := t.Meta[idx]
-		if spaceMax, ok := ir.FloatMaxRank(bits, m.flags); ok && m.lo <= m.hi && m.hi <= spaceMax {
-			return m.flags, m.lo, m.hi
-		}
+	if fl, mnR, mxR, ok := floatMetaBounds(t.MetaAt(idx), bits); ok {
+		return fl, mnR, mxR
 	}
 	all := ir.FloatSubnormal | ir.FloatInf | ir.FloatNaN
 	spaceMax, _ := ir.FloatMaxRank(bits, all)
@@ -214,34 +205,26 @@ func floatDomain(t Tape, idx int, bits uint8) (flags ir.FloatFlags, minR, maxR u
 
 func bytesDomain(t Tape, idx int) (minLen, maxLen int, alpha ir.ByteAlphabet) {
 	curLen := len(t.Events[idx].BytesVal)
-	if t.HasMeta() && t.Meta[idx].hasBounds {
-		m := t.Meta[idx]
-		if m.byteAlpha != nil && m.byteAlpha.Len() > 0 {
-			alpha = *m.byteAlpha
-		} else {
-			alpha = ir.FullByteAlphabet()
-		}
-		minL := int(m.lo)
-		maxL := max(minL, max(int(m.hi), curLen))
-		return minL, maxL, alpha
+	m := t.MetaAt(idx)
+	if a := byteMetaAlpha(m); a != nil {
+		alpha = *a
+	} else {
+		alpha = ir.FullByteAlphabet()
 	}
-	return 0, curLen, ir.FullByteAlphabet()
+	if mn, mx, ok := seqLengthBounds(m, metaBytes); ok {
+		return mn, max(mx, curLen), alpha
+	}
+	return 0, curLen, alpha
 }
 
 func runesDomain(t Tape, idx int) (minLen, maxLen int, alpha ir.RuneAlphabet) {
 	curLen := utf8.RuneCountInString(t.Events[idx].StrVal)
-	if t.HasMeta() && t.Meta[idx].hasBounds {
-		m := t.Meta[idx]
-		if m.runeAlpha != nil && m.runeAlpha.Len() > 0 {
-			alpha = *m.runeAlpha
-		} else {
-			alpha = ir.UTF8Alphabet()
-		}
-		minL := int(m.lo)
-		maxL := max(minL, max(int(m.hi), curLen))
-		return minL, maxL, alpha
+	m := t.MetaAt(idx)
+	alpha = runeMetaAlpha(m)
+	if mn, mx, ok := seqLengthBounds(m, metaRunes); ok {
+		return mn, max(mx, curLen), alpha
 	}
-	return 0, curLen, ir.UTF8Alphabet()
+	return 0, curLen, alpha
 }
 
 func defaultIntTarget(minV, maxV int64) int64 {
@@ -468,8 +451,8 @@ func isStructuralLenEvent(t Tape, spanEnds []int, i int) bool {
 	case ir.SpanCollection:
 		return spanEnds[i-1] > 0
 	case ir.SpanSubslice:
-		minL, maxL, subN := t.MetaAt(i - 1).Bounds()
-		return subN > 0 && minL >= 0 && maxL >= minL && maxL <= subN
+		_, _, _, ok := t.MetaAt(i - 1).SubsliceBounds()
+		return ok
 	default:
 		return false
 	}

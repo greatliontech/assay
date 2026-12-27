@@ -1220,17 +1220,20 @@ func TestShrinkSpanSubslicePasses(t *testing.T) {
 		t.Fatalf("fixed SpanSubslice shrunk to %v, want [0 1 5]", got)
 	}
 
-	evsHi, metasHi := EncodeSubsliceSpan("", meta, []int{10, 12, 15, 18}, true)
-	resCanon := Shrink(Tape{Events: evsHi, Meta: metasHi}, Config{Budget: 200}, func(cand Tape) EvalResult {
+	// Coupled consecutive-triple predicate (idxs[2]-idxs[0] == 2 on fixed k=3) rejects every
+	// single-element move in Step 2A/2B, non-vacuously requiring the Step 2 canon 0..k-1 probe.
+	metaConsec := SubsliceMeta(15, 3, 3)
+	evsConsec, metasConsec := EncodeSubsliceSpan("", metaConsec, []int{10, 11, 12}, true)
+	resCanon := Shrink(Tape{Events: evsConsec, Meta: metasConsec}, Config{Budget: 20}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
-		idxs := r.Subslice(20, 2, 15)
-		if len(idxs) >= 2 {
+		idxs := r.Subslice(15, 3, 3)
+		if len(idxs) == 3 && idxs[2]-idxs[0] == 2 {
 			return EvalResult{Accepted: true, Recorded: r.out}
 		}
 		return EvalResult{}
 	})
-	if got := newRecReplay(resCanon.Best).Subslice(20, 2, 15); !slices.Equal(got, []int{0, 1}) {
-		t.Fatalf("SpanSubslice canon collapse shrunk to %v, want [0 1]", got)
+	if got := newRecReplay(resCanon.Best).Subslice(15, 3, 3); !slices.Equal(got, []int{0, 1, 2}) {
+		t.Fatalf("SpanSubslice coupled canon collapse shrunk to %v, want [0 1 2]", got)
 	}
 
 	// Tight-budget leftward binary search on Subslice(200, 1, 1): [199] -> [50] in Budget=25.
@@ -1258,6 +1261,169 @@ func TestShrinkSpanSubslicePasses(t *testing.T) {
 	})
 	if got := newRecReplay(resMin0.Best).Subslice(6, 0, 4); len(got) != 0 {
 		t.Fatalf("minLen=0 SpanSubslice shrunk to %v, want []", got)
+	}
+
+	// Spectator elements trapped to the right of a required element MUST jump left across
+	// required elements into unselected prefix/interior gaps:
+	// 1) [3, 4] on Subslice(5, 2, 4) with index 3 required -> [0, 3];
+	// 2) [4, 5] on Subslice(6, 2, 2) with index 4 required and idxs[0] >= 2 -> [2, 4] (binary search across gap);
+	// 3) [3, 4, 5] on Subslice(6, 3, 3) with index 3 required and idxs[0] >= 1 -> [1, 2, 3].
+	metaTrap2 := SubsliceMeta(5, 2, 4)
+	eTrap2, mTrap2 := EncodeSubsliceSpan("", metaTrap2, []int{3, 4}, true)
+	resTrap2 := Shrink(Tape{Events: eTrap2, Meta: mTrap2}, Config{Budget: 50}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		idxs := r.Subslice(5, 2, 4)
+		if slices.Contains(idxs, 3) {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if got := newRecReplay(resTrap2.Best).Subslice(5, 2, 4); !slices.Equal(got, []int{0, 3}) {
+		t.Fatalf("right-trapped SpanSubslice [3,4] shrunk to %v, want [0 3]", got)
+	}
+
+	metaTrapBS := SubsliceMeta(6, 2, 2)
+	eTrapBS, mTrapBS := EncodeSubsliceSpan("", metaTrapBS, []int{4, 5}, true)
+	resTrapBS := Shrink(Tape{Events: eTrapBS, Meta: mTrapBS}, Config{Budget: 50}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		idxs := r.Subslice(6, 2, 2)
+		if len(idxs) == 2 && idxs[0] >= 2 && slices.Contains(idxs, 4) {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if got := newRecReplay(resTrapBS.Best).Subslice(6, 2, 2); !slices.Equal(got, []int{2, 4}) {
+		t.Fatalf("right-trapped SpanSubslice [4,5] (idxs[0]>=2) shrunk to %v, want [2 4]", got)
+	}
+
+	metaTrap3 := SubsliceMeta(6, 3, 3)
+	eTrap3, mTrap3 := EncodeSubsliceSpan("", metaTrap3, []int{3, 4, 5}, true)
+	resTrap3 := Shrink(Tape{Events: eTrap3, Meta: mTrap3}, Config{Budget: 80}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		idxs := r.Subslice(6, 3, 3)
+		if len(idxs) == 3 && idxs[0] >= 1 && slices.Contains(idxs, 3) {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if got := newRecReplay(resTrap3.Best).Subslice(6, 3, 3); !slices.Equal(got, []int{1, 2, 3}) {
+		t.Fatalf("right-trapped SpanSubslice [3,4,5] shrunk to %v, want [1 2 3]", got)
+	}
+
+	// Interior spectator trapped between two required elements [1, 2, 4] (1 and 4 required, early == 1)
+	// must jump 2 -> 0 across required 1 to reach [0, 1, 4] (where canon [0,1,2] is rejected and early == 1).
+	metaMidTrap := SubsliceMeta(5, 3, 3)
+	eMidTrap, mMidTrap := EncodeSubsliceSpan("", metaMidTrap, []int{1, 2, 4}, true)
+	resMidTrap := Shrink(Tape{Events: eMidTrap, Meta: mMidTrap}, Config{Budget: 50}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		idxs := r.Subslice(5, 3, 3)
+		if slices.Contains(idxs, 1) && slices.Contains(idxs, 4) {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if got := newRecReplay(resMidTrap.Best).Subslice(5, 3, 3); !slices.Equal(got, []int{0, 1, 4}) {
+		t.Fatalf("interior-trapped SpanSubslice [1,2,4] shrunk to %v, want [0 1 4]", got)
+	}
+
+	// Multi-gap binary search on [1, 4, 5] over Subslice(6, 3, 3) where 1 and 4 are required:
+	// - excluding {0} shrinks to [1, 2, 4] (lower-half unselected rank);
+	// - excluding {0, 2} shrinks to [1, 3, 4] (strict upper-half unselected rank > early/2, exercising loE = midE).
+	metaMultiGap := SubsliceMeta(6, 3, 3)
+	eMG, mMG := EncodeSubsliceSpan("", metaMultiGap, []int{1, 4, 5}, true)
+	resMG := Shrink(Tape{Events: eMG, Meta: mMG}, Config{Budget: 50}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		idxs := r.Subslice(6, 3, 3)
+		if slices.Contains(idxs, 1) && slices.Contains(idxs, 4) && !slices.Contains(idxs, 0) {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if got := newRecReplay(resMG.Best).Subslice(6, 3, 3); !slices.Equal(got, []int{1, 2, 4}) {
+		t.Fatalf("multi-gap SpanSubslice [1,4,5] shrunk to %v, want [1 2 4]", got)
+	}
+	resMGUpper := Shrink(Tape{Events: eMG, Meta: mMG}, Config{Budget: 50}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		idxs := r.Subslice(6, 3, 3)
+		if slices.Contains(idxs, 1) && slices.Contains(idxs, 4) && !slices.Contains(idxs, 0) && !slices.Contains(idxs, 2) {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if got := newRecReplay(resMGUpper.Best).Subslice(6, 3, 3); !slices.Equal(got, []int{1, 3, 4}) {
+		t.Fatalf("upper-half multi-gap SpanSubslice [1,4,5] shrunk to %v, want [1 3 4]", got)
+	}
+
+	// Tight-budget O(log N) cross-element binary search across multiple required barriers
+	// (exercising in-pass hiE = midE refinement across [50, 99, 198] -> [10, 50, 198])
+	// and single-pass multi-spectator leftward jump (exercising continue across j=1..k-1).
+	metaTightBS := SubsliceMeta(200, 3, 3)
+	eTBS, mTBS := EncodeSubsliceSpan("", metaTightBS, []int{50, 198, 199}, true)
+	resTBS := Shrink(Tape{Events: eTBS, Meta: mTBS}, Config{Budget: 34}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		idxs := r.Subslice(200, 3, 3)
+		if len(idxs) == 3 && idxs[0] >= 10 && slices.Contains(idxs, 50) && slices.Contains(idxs, 198) {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if got := newRecReplay(resTBS.Best).Subslice(200, 3, 3); !slices.Equal(got, []int{10, 50, 198}) {
+		t.Fatalf("tight-budget O(log N) cross-element [50,198,199] shrunk to %v in %d trials, want [10 50 198]",
+			got, resTBS.Trials)
+	}
+
+	metaMultiSpec := SubsliceMeta(100, 3, 3)
+	eMS, mMS := EncodeSubsliceSpan("", metaMultiSpec, []int{50, 51, 52}, true)
+	resMS := Shrink(Tape{Events: eMS, Meta: mMS}, Config{Budget: 12}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		idxs := r.Subslice(100, 3, 3)
+		if len(idxs) == 3 && slices.Contains(idxs, 50) {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if got := newRecReplay(resMS.Best).Subslice(100, 3, 3); !slices.Equal(got, []int{0, 1, 50}) {
+		t.Fatalf("tight-budget multi-spectator [50,51,52] shrunk to %v in %d trials, want [0 1 50]",
+			got, resMS.Trials)
+	}
+
+	// Cross-element binary search with a trailing dependent Int draw whose lower bound
+	// clamps upward on every accepted subslice move (s.bestDigest != s.lastCandDigest while
+	// SpanSubslice itself matches candSub) must continue O(log N) binary search in one pass.
+	depTailEv := append(slices.Clone(eTBS), ir.IntEvent(152))
+	depTailMe := append(slices.Clone(mTBS), IntMeta(152, 500, 152))
+	resDepTail := Shrink(Tape{Events: depTailEv, Meta: depTailMe}, Config{Budget: 36}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		idxs := r.Subslice(200, 3, 3)
+		loTail := int64(400 - idxs[0] - idxs[1])
+		_ = r.Int(loTail, 500, loTail)
+		if len(idxs) == 3 && idxs[0] >= 10 && slices.Contains(idxs, 50) && slices.Contains(idxs, 198) {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	rDepOut := newRecReplay(resDepTail.Best)
+	gotDepIdxs := rDepOut.Subslice(200, 3, 3)
+	gotDepTail := rDepOut.Int(int64(400-gotDepIdxs[0]-gotDepIdxs[1]), 500, int64(400-gotDepIdxs[0]-gotDepIdxs[1]))
+	if !slices.Equal(gotDepIdxs, []int{10, 50, 198}) || gotDepTail != 340 {
+		t.Fatalf("cross-element BS with trailing dependent clamping shrunk to (%v, %d) in %d trials, want ([10 50 198], 340)",
+			gotDepIdxs, gotDepTail, resDepTail.Trials)
+	}
+
+	// Tight-budget early == 0 skip guard in Step 2B: after j=1 jumps [1, 2, 5, 7] -> [0, 1, 5, 7],
+	// j=2 has early == 0 (idxs[:2] == [0, 1]) and MUST skip cleanly so trial #7 reaches j=3 -> [0, 1, 2, 5].
+	metaEarlyZero := SubsliceMeta(10, 4, 4)
+	eEZ, mEZ := EncodeSubsliceSpan("", metaEarlyZero, []int{1, 2, 5, 7}, true)
+	resEZ := Shrink(Tape{Events: eEZ, Meta: mEZ}, Config{Budget: 7}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		idxs := r.Subslice(10, 4, 4)
+		if slices.Equal(idxs, []int{1, 2, 5, 7}) || (len(idxs) == 4 && idxs[0] == 0 && idxs[1] == 1 && slices.Contains(idxs, 5)) {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if got := newRecReplay(resEZ.Best).Subslice(10, 4, 4); !slices.Equal(got, []int{0, 1, 2, 5}) {
+		t.Fatalf("early==0 guard SpanSubslice [1,2,5,7] shrunk to %v in %d trials, want [0 1 2 5]", got, resEZ.Trials)
 	}
 }
 

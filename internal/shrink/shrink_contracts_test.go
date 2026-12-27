@@ -2107,6 +2107,76 @@ func TestShrinkWorstCaseLinearScaling(t *testing.T) {
 	if len(resSubDrop.Best.Events) != 1 || resSubDrop.Best.Events[0].Kind != ir.EvBool {
 		t.Fatalf("shrinkOneSubslice drop resync failed: %+v", resSubDrop.Best.Events)
 	}
+	resSubMidDrop := Shrink(Tape{Events: srEv, Meta: srMe}, Config{Budget: 20}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		idxs := r.Subslice(10, 1, 1)
+		if len(idxs) == 1 && idxs[0] >= 4 {
+			return EvalResult{Accepted: true, Recorded: Tape{Events: []ir.Event{ir.BoolEvent(false)}, Meta: []EventMeta{{}}}}
+		}
+		return EvalResult{}
+	})
+	if len(resSubMidDrop.Best.Events) != 1 || resSubMidDrop.Best.Events[0].Kind != ir.EvBool {
+		t.Fatalf("shrinkOneSubslice binary-search mid drop resync failed: %+v", resSubMidDrop.Best.Events)
+	}
+	subEarlyMeta := SubsliceMeta(6, 2, 2)
+	seEv, seMe := EncodeSubsliceSpan("", subEarlyMeta, []int{4, 5}, true)
+	earlyDivTriggered := false
+	resSubEarlyDiv := Shrink(Tape{Events: seEv, Meta: seMe}, Config{Budget: 30}, func(cand Tape) EvalResult {
+		if earlyDivTriggered && len(cand.Events) > 1 {
+			t.Fatalf("shrinkOneSubslice early-gap loop continued probing stale SpanSubslice after divergence: %+v", cand.Events)
+		}
+		r := newRecReplay(cand)
+		idxs := r.Subslice(6, 2, 2)
+		if len(idxs) == 2 && idxs[0] >= 1 && idxs[1] == 4 {
+			earlyDivTriggered = true
+			return EvalResult{Accepted: true, Recorded: Tape{Events: []ir.Event{ir.BoolEvent(false)}, Meta: []EventMeta{{}}}}
+		}
+		return EvalResult{}
+	})
+	if !earlyDivTriggered || len(resSubEarlyDiv.Best.Events) != 1 || resSubEarlyDiv.Best.Events[0].Kind != ir.EvBool {
+		t.Fatalf("shrinkOneSubslice early-gap binary-search divergence break failed: %+v", resSubEarlyDiv.Best.Events)
+	}
+	// Bare Recorded (Meta == nil) on identical Events (s.bestDigest == s.lastCandDigest) during
+	// SpanSubslice shrinking (both length reduction with minL==0 and Step 2B binary search) must
+	// halt subslice probes cleanly without panicking or emitting malformed headerless spans.
+	bareVarMeta := SubsliceMeta(6, 0, 4)
+	bvEv, bvMe := EncodeSubsliceSpan("", bareVarMeta, []int{1, 3, 5}, true)
+	resBareVar := Shrink(Tape{Events: bvEv, Meta: bvMe}, Config{Budget: 30}, func(cand Tape) EvalResult {
+		nodes, bal := ir.BuildSpanTree(cand.Events)
+		if !bal || len(nodes) != 2 {
+			t.Fatalf("bare-meta SpanSubslice emitted unbalanced events: %+v", cand.Events)
+		}
+		idxs, ok := DecodeSubsliceIndices(cand.Events, nodes[1], bareVarMeta)
+		if !ok {
+			t.Fatalf("bare-meta SpanSubslice emitted malformed headerless events: %+v", cand.Events)
+		}
+		if len(idxs) >= 1 && idxs[len(idxs)-1] >= 3 {
+			return EvalResult{Accepted: true, Recorded: Tape{Events: cand.Events}}
+		}
+		return EvalResult{}
+	})
+	nodesBV, _ := ir.BuildSpanTree(resBareVar.Best.Events)
+	if _, ok := DecodeSubsliceIndices(resBareVar.Best.Events, nodesBV[1], bareVarMeta); !ok {
+		t.Fatalf("bare-meta variable SpanSubslice corrupted events: %+v", resBareVar.Best.Events)
+	}
+	resBareEarly := Shrink(Tape{Events: seEv, Meta: seMe}, Config{Budget: 30}, func(cand Tape) EvalResult {
+		nodes, bal := ir.BuildSpanTree(cand.Events)
+		if !bal || len(nodes) != 2 {
+			t.Fatalf("bare-meta fixed SpanSubslice emitted unbalanced events: %+v", cand.Events)
+		}
+		idxs, ok := DecodeSubsliceIndices(cand.Events, nodes[1], subEarlyMeta)
+		if !ok {
+			t.Fatalf("bare-meta fixed SpanSubslice emitted malformed events: %+v", cand.Events)
+		}
+		if len(idxs) == 2 && idxs[0] >= 1 && slices.Contains(idxs, 4) {
+			return EvalResult{Accepted: true, Recorded: Tape{Events: cand.Events}}
+		}
+		return EvalResult{}
+	})
+	nodesBE, _ := ir.BuildSpanTree(resBareEarly.Best.Events)
+	if gotBE, ok := DecodeSubsliceIndices(resBareEarly.Best.Events, nodesBE[1], subEarlyMeta); !ok || !slices.Equal(gotBE, []int{2, 4}) {
+		t.Fatalf("bare-meta early-gap SpanSubslice = (%v,%v), want ([2 4],true)", gotBE, ok)
+	}
 	// shrinkOnePerm Step 3 dynamic gid==0 and mid-group gid-mismatch resync on [2, 0, 1, 3].
 	dSwap4 := EncodeLehmer([]int{2, 0, 1, 3})
 	var permDrop3 Tape
@@ -2488,6 +2558,26 @@ func TestShrinkWorstCaseLinearScaling(t *testing.T) {
 	if resVarSubPartner.Best.Events[1].IntVal != 3 {
 		t.Fatalf("Pass 3A/6 desynced variable SpanSubslice length header to %d", resVarSubPartner.Best.Events[1].IntVal)
 	}
+	// Converse witness for isStructuralLenEvent case ir.SpanSubslice: when Meta is absent (wire-decoded)
+	// or invalid (SubsliceMeta(0, 0, 0)), Events[1] is NOT owned by Pass 1C and MUST participate in Pass 3
+	// coupled equal-scalar shrinking ((5, 5) -> (0, 0) under a == b).
+	for _, unownedTape := range []Tape{
+		{Events: []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.IntEvent(5), ir.PopSpanEvent(), ir.IntEvent(5)}},
+		{
+			Events: []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.IntEvent(5), ir.PopSpanEvent(), ir.IntEvent(5)},
+			Meta:   []EventMeta{SubsliceMeta(0, 0, 0), IntMeta(0, 10, 0), {}, IntMeta(0, 10, 0)},
+		},
+	} {
+		resUnowned := Shrink(unownedTape, Config{Budget: 20}, func(cand Tape) EvalResult {
+			if len(cand.Events) == 4 && cand.Events[1].IntVal == cand.Events[3].IntVal {
+				return EvalResult{Accepted: true, Recorded: cand}
+			}
+			return EvalResult{}
+		})
+		if resUnowned.Best.Events[1].IntVal != 0 || resUnowned.Best.Events[3].IntVal != 0 {
+			t.Fatalf("unowned SpanSubslice EvInt failed coupled Pass 3 shrink: %+v", resUnowned.Best.Events)
+		}
+	}
 }
 
 func TestTargetMutateTapeAllPrimitivesAndSpans(t *testing.T) {
@@ -2586,6 +2676,24 @@ func TestTargetMutateTapeAllPrimitivesAndSpans(t *testing.T) {
 	if !sawColLen[2] || !sawColLen[4] {
 		t.Fatalf("MutateTape SpanCollection did not exercise delete & duplicate: %v", sawColLen)
 	}
+	// Mismatched (UintMeta) or inverted (IntMeta(5, 2, 2)) length metadata on a 2-element
+	// SpanCollection must conservatively retain fixed length (2, 2) (only swapping, never deleting/duplicating).
+	for _, badLenMeta := range []EventMeta{UintMeta(0, 6, 0), IntMeta(5, 2, 2)} {
+		badCol := buildSliceTape(1, 6, []int64{10, 20}, 0, 100)
+		badCol.Meta[1] = badLenMeta
+		for range 80 {
+			m, ok := mutateCollectionSpan(rng, badCol, func() []ir.SpanNode { n, _ := ir.BuildSpanTree(badCol.Events); return n }(), ir.SpanNode{
+				Kind: ir.SpanCollection, Start: 0, End: len(badCol.Events), Children: []int{2, 3},
+			})
+			if !ok {
+				continue
+			}
+			nodes, bal := ir.BuildSpanTree(m.Events)
+			if !bal || m.Events[1].IntVal != 2 || len(nodes[1].Children) != 2 {
+				t.Fatalf("mutateCollectionSpan with invalid meta %+v mutated collection length: %+v", badLenMeta, m.Events)
+			}
+		}
+	}
 	// Edge SpanCollection mutations: empty, 0-element, 1-element at min==max, at max, and aborted prefix Open tail!
 	for range 30 {
 		for _, edgeCol := range []Tape{
@@ -2651,32 +2759,66 @@ func TestTargetMutateTapeAllPrimitivesAndSpans(t *testing.T) {
 	if !sawSubLen[2] || !sawSubLen[4] {
 		t.Fatalf("MutateTape SpanSubslice did not exercise drop & add: %v", sawSubLen)
 	}
-	// Fixed-k SpanSubslice (MinLen == MaxLen == 2, SubN == 5, [1, 3]): every ok==true perturbation
-	// MUST strictly differ from [1, 3] and remain strictly increasing in [0, 5).
+	// Fixed-k SpanSubslice (MinLen == MaxLen == 2, SubN == 5) across interior [1, 3],
+	// left-packed [0, 1] (idxs[j]-j == 0 so r >= idxs[j]-j always triggers), and right-packed [3, 4]:
+	// every ok==true perturbation MUST strictly differ from base, stay strictly increasing in [0, 5),
+	// and cover all 6 distinct 1-index replacements onto unselected indices.
 	subFix2Meta := SubsliceMeta(5, 2, 2)
-	sF2e, sF2m := EncodeSubsliceSpan("", subFix2Meta, []int{1, 3}, true)
-	subFix2Tape := Tape{Events: sF2e, Meta: sF2m}
-	sawFix2Change := false
-	for range 100 {
-		m, ok := mutateSubsliceSpan(rng, subFix2Tape, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: len(sF2e)})
-		if !ok {
-			continue
+	for _, tc := range []struct {
+		base [2]int
+		want [6][2]int
+	}{
+		{
+			base: [2]int{1, 3},
+			want: [6][2]int{{0, 3}, {2, 3}, {3, 4}, {0, 1}, {1, 2}, {1, 4}},
+		},
+		{
+			base: [2]int{0, 1},
+			want: [6][2]int{{1, 2}, {1, 3}, {1, 4}, {0, 2}, {0, 3}, {0, 4}},
+		},
+		{
+			base: [2]int{3, 4},
+			want: [6][2]int{{0, 4}, {1, 4}, {2, 4}, {0, 3}, {1, 3}, {2, 3}},
+		},
+	} {
+		sEv, sMe := EncodeSubsliceSpan("", subFix2Meta, tc.base[:], true)
+		sTape := Tape{Events: sEv, Meta: sMe}
+		seenRepl := make(map[[2]int]bool, 6)
+		for range 300 {
+			m, ok := mutateSubsliceSpan(rng, sTape, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: len(sEv)})
+			if !ok {
+				continue
+			}
+			nodes, bal := ir.BuildSpanTree(m.Events)
+			if !bal {
+				t.Fatalf("fixed-k mutateSubsliceSpan(%v) produced unbalanced tree", tc.base)
+			}
+			idxs, ok := DecodeSubsliceIndices(m.Events, nodes[1], subFix2Meta)
+			if !ok || len(idxs) != 2 || idxs[0] < 0 || idxs[0] >= idxs[1] || idxs[1] >= 5 {
+				t.Fatalf("fixed-k mutateSubsliceSpan(%v) invalid idxs (%v,%v)", tc.base, idxs, ok)
+			}
+			pair := [2]int{idxs[0], idxs[1]}
+			if pair == tc.base {
+				t.Fatalf("fixed-k mutateSubsliceSpan(%v) returned ok=true with unchanged indices", tc.base)
+			}
+			seenRepl[pair] = true
 		}
-		nodes, bal := ir.BuildSpanTree(m.Events)
-		if !bal {
-			t.Fatalf("fixed-k mutateSubsliceSpan produced unbalanced tree")
+		if len(seenRepl) != 6 {
+			t.Fatalf("fixed-k mutateSubsliceSpan(%v) hit %d/6 replacements: %v", tc.base, len(seenRepl), seenRepl)
 		}
-		idxs, ok := DecodeSubsliceIndices(m.Events, nodes[1], subFix2Meta)
-		if !ok || len(idxs) != 2 || idxs[0] < 0 || idxs[0] >= idxs[1] || idxs[1] >= 5 {
-			t.Fatalf("fixed-k mutateSubsliceSpan invalid idxs (%v,%v)", idxs, ok)
+		for _, w := range tc.want {
+			if !seenRepl[w] {
+				t.Fatalf("fixed-k mutateSubsliceSpan(%v) missed replacement %v (got %v)", tc.base, w, seenRepl)
+			}
 		}
-		if slices.Equal(idxs, []int{1, 3}) {
-			t.Fatalf("fixed-k mutateSubsliceSpan returned ok=true with unchanged indices [1,3]")
-		}
-		sawFix2Change = true
 	}
-	if !sawFix2Change {
-		t.Fatalf("fixed-k mutateSubsliceSpan never perturbed indices [1,3]")
+	// Full k == SubN ([0, 1] on SubN=2, MinLen=MaxLen=2) must return ok == false cleanly.
+	full2Meta := SubsliceMeta(2, 2, 2)
+	f2e, f2m := EncodeSubsliceSpan("", full2Meta, []int{0, 1}, true)
+	for range 20 {
+		if _, ok := mutateSubsliceSpan(rng, Tape{Events: f2e, Meta: f2m}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: len(f2e)}); ok {
+			t.Fatalf("full k==SubN fixed SpanSubslice unexpectedly reported ok=true")
+		}
 	}
 	// Uniform O(k) unselected-index addition in mutateSubsliceSpan (case 1): verify every unselected
 	// index in {0, 2, 4, 5} is reachable and always inserted in strictly sorted order without duplicates.
