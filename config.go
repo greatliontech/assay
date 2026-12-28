@@ -617,7 +617,7 @@ func resolveRunConfig(raw runConfig, id runIdentity, ignoreReplayEnv bool) (reso
 		gates:        raw.gates,
 	}
 
-	// Level 1: ASSAY_REPLAY skips multi-trial gates MustExhaust, WithMinChecks, RequireReached, RequireCoverage.
+	// ASSAY_REPLAY skips multi-trial gates MustExhaust, WithMinChecks, RequireReached, and RequireCoverage.
 	if hasReplay {
 		res.checks = 1
 		res.mustExhaust = false
@@ -625,7 +625,7 @@ func resolveRunConfig(raw runConfig, id runIdentity, ignoreReplayEnv bool) (reso
 		return res, ""
 	}
 
-	// Level 2: Class 1 proof contracts never weaken from environment.
+	// Class 1 proof contracts never weaken from environment overrides.
 	if raw.mustExhaust {
 		if raw.swarm {
 			return resolvedConfig{}, "MustExhaust cannot be combined with WithSwarm()"

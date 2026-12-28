@@ -76,9 +76,9 @@ type rawDriverPhase struct {
 	executed    int
 }
 
-// T is the per-trial execution context passed to property functions, Custom
-// generators, and state-machine callbacks. T implements TB without embedding
-// testing.TB and intentionally omits Skip, Skipf, SkipNow, Setenv, Chdir, and
+// T is the per-trial execution context passed to property functions, [Custom]
+// generators, and state-machine callbacks. T implements [TB] without embedding
+// [testing.TB] and intentionally omits Skip, Skipf, SkipNow, Setenv, Chdir, and
 // Parallel.
 type T struct {
 	env            *runnerEnv
@@ -176,7 +176,8 @@ func (w trialOutputWriter) Write(p []byte) (int, error) {
 }
 
 // Helper marks the calling function as a test helper function when resolving
-// failure verdict and display call sites.
+// failure verdict and display call sites. Calling Helper on an inactive *T is
+// a no-op.
 func (t *T) Helper() {
 	if !t.active.Load() {
 		return
@@ -203,7 +204,8 @@ func (t *T) recordHelperFromPCs(pcs []uintptr) {
 	t.mu.Unlock()
 }
 
-// Name returns the enclosing outer TB's test name.
+// Name returns the enclosing outer [TB]'s test name, even after t becomes
+// inactive.
 func (t *T) Name() string {
 	if t.outerTB == nil {
 		return ""
@@ -234,7 +236,7 @@ func (t *T) Context() context.Context {
 }
 
 // TempDir creates a fresh, distinct isolated temporary directory removed in
-// per-trial Cleanup.
+// per-trial Cleanup. Panics if t is inactive.
 func (t *T) TempDir() string {
 	t.requireActive("TempDir")
 	if t.standalone {
@@ -284,14 +286,15 @@ func (t *T) Cleanup(fn func()) {
 	t.mu.Unlock()
 }
 
-// Output returns a mutex-synchronized io.Writer buffered with trial logs and
-// emitted strictly on the final minimized counterexample.
+// Output returns a mutex-synchronized [io.Writer] buffered with trial logs and
+// emitted strictly on the final minimized counterexample. Writing to the
+// returned [io.Writer] panics if t is inactive.
 func (t *T) Output() io.Writer {
 	return trialOutputWriter{t: t}
 }
 
 // Log formats its arguments using default formatting and buffers the line for
-// failure reporting.
+// failure reporting. Panics if t is inactive.
 func (t *T) Log(args ...any) {
 	t.requireActive("Log")
 	if t.standalone {
@@ -304,7 +307,7 @@ func (t *T) Log(args ...any) {
 }
 
 // Logf formats its arguments according to format and buffers the line for
-// failure reporting.
+// failure reporting. Panics if t is inactive.
 func (t *T) Logf(format string, args ...any) {
 	t.requireActive("Logf")
 	if t.standalone {
@@ -325,7 +328,7 @@ func (t *T) appendLogLine(msg string) {
 	t.mu.Unlock()
 }
 
-// Error records a non-fatal failure on the trial.
+// Error records a non-fatal failure on the trial. Panics if t is inactive.
 func (t *T) Error(args ...any) {
 	t.requireActive("Error")
 	if t.standalone {
@@ -338,7 +341,8 @@ func (t *T) Error(args ...any) {
 	t.recordReportFailure(msg)
 }
 
-// Errorf records a formatted non-fatal failure on the trial.
+// Errorf records a formatted non-fatal failure on the trial. Panics if t is
+// inactive.
 func (t *T) Errorf(format string, args ...any) {
 	t.requireActive("Errorf")
 	if t.standalone {
@@ -351,7 +355,8 @@ func (t *T) Errorf(format string, args ...any) {
 	t.recordReportFailure(msg)
 }
 
-// Fail marks the trial as failed while continuing execution.
+// Fail marks the trial as failed while continuing execution. Panics if t is
+// inactive.
 func (t *T) Fail() {
 	t.requireActive("Fail")
 	if t.standalone {
@@ -363,7 +368,7 @@ func (t *T) Fail() {
 	t.recordReportFailure("trial failed via Fail()")
 }
 
-// Failed reports whether the trial has failed.
+// Failed reports whether the trial has failed, even after t becomes inactive.
 func (t *T) Failed() bool {
 	if t.standalone {
 		t.mu.Lock()
@@ -377,7 +382,7 @@ func (t *T) Failed() bool {
 }
 
 // Fatal records a failure and unwinds the trial goroutine immediately via
-// runtime.Goexit().
+// runtime.Goexit(). Panics if t is inactive.
 func (t *T) Fatal(args ...any) {
 	t.requireActive("Fatal")
 	if t.standalone {
@@ -392,7 +397,7 @@ func (t *T) Fatal(args ...any) {
 }
 
 // Fatalf records a formatted failure and unwinds the trial goroutine
-// immediately via runtime.Goexit().
+// immediately via runtime.Goexit(). Panics if t is inactive.
 func (t *T) Fatalf(format string, args ...any) {
 	t.requireActive("Fatalf")
 	if t.standalone {
@@ -407,7 +412,7 @@ func (t *T) Fatalf(format string, args ...any) {
 }
 
 // FailNow marks the trial as failed and unwinds the trial goroutine
-// immediately via runtime.Goexit().
+// immediately via runtime.Goexit(). Panics if t is inactive.
 func (t *T) FailNow() {
 	t.requireActive("FailNow")
 	if t.standalone {
@@ -438,8 +443,8 @@ func (t *T) Verdict(class string) {
 
 // Discard aborts the current trial as inapplicable due to precondition
 // rejection and unwinds via runtime.Goexit(). Fails immediately as a
-// non-shrinkable contract error if called inside a Driver executor or
-// invariant callback.
+// non-shrinkable contract error if called inside a [Driver] executor or
+// invariant callback. Panics if t is inactive.
 func (t *T) Discard(reason string) {
 	t.requireActive("Discard")
 	if !t.checkDrawAllowed() {
@@ -498,11 +503,13 @@ func (t *T) Event(label string) {
 	t.Classify(label, true)
 }
 
-// Target supplies a quantitative maximization objective for label in AUTO
-// search mode. Panics across all modes if label == "" or t is inactive; fails
-// immediately as a non-shrinkable contract error under MustExhaust (even if
-// score is NaN); and acts as a no-op during shrinking, flaky-replay,
-// ASSAY_REPLAY, MakeFuzz, and standalone TB execution.
+// Target supplies a quantitative maximization objective for label in default
+// search mode, where NaN scores are ignored while finite and +/-Inf scores are
+// ordered toward higher values. Panics across all modes if label == "" or t is
+// inactive. Fails immediately as a non-shrinkable contract error under
+// [MustExhaust] (even if score is NaN), and acts as a no-op during shrinking,
+// flaky-replay verification, ASSAY_REPLAY, [MakeFuzz], and standalone [TB]
+// execution.
 func (t *T) Target(label string, score float64) {
 	if label == "" {
 		panic("assay: Target label must not be empty")
@@ -532,10 +539,10 @@ func (t *T) OnFailure(fn func() string) {
 }
 
 // FlushRepro immediately flushes a copy-pasteable ASSAY_REPLAY="assay1:..."
-// prefix-token reproduction command and depth-0 drawn-value summary to the
+// prefix-token reproduction command and top-level drawn-value summary to the
 // eager output sink during top-level search trials and ASSAY_REPLAY (acting as
-// a no-op during shrinking, flaky-replay verification, MakeFuzz, and
-// standalone TB execution). Panics if t is inactive.
+// a no-op during shrinking, flaky-replay verification, [MakeFuzz], and
+// standalone [TB] execution). Panics if t is inactive.
 func (t *T) FlushRepro() {
 	t.requireActive("FlushRepro")
 	if t.standalone || t.mode == modeAdaptiveReplay || t.mode == modeMakeFuzz {

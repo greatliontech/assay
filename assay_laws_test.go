@@ -540,10 +540,10 @@ func TestMakeFuzzSplitEndsLaws(t *testing.T) {
 		}
 	}
 
-	// Exact decoupled-length tail-skip boundary and OOM-preventing clamp (REQ-run-makefuzz):
+	// Exact decoupled-length tail-skip boundary and OOM-preventing clamp:
 	// For [minLen=2, maxLen=10], span=8 -> lenWidth=1 -> minLen+lenWidth = 3.
-	// At tail-head == 3, chooseLen MUST skip the tail draw (preserving tail == 3) and yield 2;
-	// at tail-head == 4 with tail byte 1, chooseLen consumes 1 tail byte (tail == 3) and yields min(2+1, 3) == 3.
+	// At tail-head == 3, chooseLen MUST skip the tail draw (preserving tail == 3) and yield 2,
+	// whereas at tail-head == 4 with tail byte 1, chooseLen consumes 1 tail byte (tail == 3) and yields min(2+1, 3) == 3.
 	fd3 := newFuzzDecoder([]byte{'a', 'b', 1})
 	if got := fd3.chooseLen(2, 10); got != 2 || fd3.tail != 3 {
 		t.Fatalf("chooseLen at tail-head==minLen+lenWidth: got=%d tail=%d, want got=2 tail=3", got, fd3.tail)
@@ -622,7 +622,7 @@ func TestMakeFuzzSplitEndsLaws(t *testing.T) {
 	}
 
 	// Partial-width (< width) remaining bytes MUST still be consumed from head/tail up to head == tail,
-	// defaulting to shrink targets strictly once head == tail (REQ-run-makefuzz)!
+	// defaulting to shrink targets strictly once head == tail!
 	fdPartialHead := newFuzzDecoder([]byte{7})
 	if got1 := fdPartialHead.chooseInt(0, 1000, 0); got1 != 7 || fdPartialHead.head != 1 || fdPartialHead.tail != 1 {
 		t.Fatalf("partial 1B draw on 2B Int[0,1000]: got=%d head=%d tail=%d, want 7,1,1",
@@ -1615,7 +1615,7 @@ func TestDriverFourModeParityAndSpanFramingLaws(t *testing.T) {
 	verifyDriverFourModeParity(t, fixVar, 1, 6, 25, 9001)
 
 	// 2. Fixed-step Driver (WithSteps(2, 2)) through the 6-mode universal generator contract harness!
-	// Step 0 has 1 eligible op (Open: card 1); step 1 has 2 eligible ops: Commit (card 1) and Put (3*2 = 6),
+	// Step 0 has 1 eligible op (Open: card 1) and step 1 has 2 eligible ops: Commit (card 1) and Put (3*2 = 6),
 	// so exact finite exhaustion cardinality is 1 * (1 + 6) = 7!
 	finiteOpen := Op("Open", func(m *bool) { *m = true }, func(_ *T, s *int) { *s += 1 }).
 		Pre(func(m *bool) bool { return !*m })

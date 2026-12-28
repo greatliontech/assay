@@ -252,7 +252,7 @@ func TestEntrypointAndOptionPanicPreconditions(t *testing.T) {
 			panickedSUT, pValSUT, panicFired, panicOuter.joinedLogs())
 	}
 
-	// Level-0 unit check on observeStep across panic(nil) under GODEBUG=panicnil=1,
+	// Direct unit check on observeStep across panic(nil) under GODEBUG=panicnil=1,
 	// pure runtime.Goexit(), and runtime.Goexit() followed by a panicking defer.
 	{
 		t.Setenv("GODEBUG", "panicnil=1")
@@ -958,8 +958,8 @@ func TestHealthCheckCoverageGateAndStrictReplayFaultMatrix(t *testing.T) {
 	}, WithChecks(3), WithEnv(nil))
 	sStVacFail.requireFail(t, spyFailHealthStatefulVacuity, "Driver phase #2 (MaxSteps=7)")
 
-	// Applicable operations executed ONLY on discarded trials MUST NOT satisfy stateful-vacuity ("executes zero
-	// applicable operations across non-discarded trials (matching REQ-state-stats)" per REQ-run-healthcheck),
+	// Applicable operations executed ONLY on discarded trials MUST NOT satisfy stateful-vacuity (which requires
+	// applicable operations across non-discarded trials, matching Stats.Driver.Executed),
 	// whereas executing >= 1 applicable operation on at least one non-discarded trial satisfies stateful-vacuity
 	// while keeping discarded trials excluded from Stats.Driver.Executed.
 	sStVacOnlyDiscOps := newSpyTB(t, "StatefulVacOnlyDiscardedOpsStillFails")
@@ -1409,7 +1409,7 @@ func TestHealthCheckCoverageGateAndStrictReplayFaultMatrix(t *testing.T) {
 		{false, []ir.Event{ir.IntEvent(1)}, func(at *T) { _ = intG.Draw(at, "x") }},
 		{false, []ir.Event{ir.PushSpanEvent(ir.SpanDraw, "x"), ir.IntEvent(1), ir.IntEvent(2), ir.PopSpanEvent()}, func(at *T) { _ = intG.Draw(at, "x") }},
 		{true, []ir.Event{ir.PushSpanEvent(ir.SpanDraw, "x"), ir.IntEvent(1)}, func(at *T) {
-			// In verifyFlakyReplay (no continuation), PopSpan past EOF must diverge; in ASSAY_REPLAY, complete token requires balanced spans,
+			// In verifyFlakyReplay (no continuation), PopSpan past EOF must diverge. In ASSAY_REPLAY, a complete token requires balanced spans,
 			// so test primitive draw past EOF on complete token and mid-tape premature exits below.
 			at.Discard("early")
 		}},
@@ -1689,7 +1689,7 @@ func TestTLifecycleAndGoroutinePhaseMatrix(t *testing.T) {
 
 	// 3. Child goroutine calling Discard() MUST NOT set trial-goroutine stepIntentionalExit
 	//    or mask a subsequent unexpected runtime.Goexit() on the trial goroutine
-	//    (UnexpectedGoexit > Discard under REQ-run-trial-lifecycle).
+	//    (UnexpectedGoexit outranks Discard).
 	spyChildDiscGoexit := newSpyTB(t, "ChildDiscardPlusTrialGoexit")
 	Check(spyChildDiscGoexit, func(at *T) {
 		_ = testIntGen(0, 5, 0).Draw(at, "x")
@@ -2283,7 +2283,7 @@ func TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix(t *testing.T) {
 	}, "Driver callback invoked with nil or inactive *assay.T")
 
 	// 3. Driver.Replay contract refusals & immediate halt on zero-value, foreign, modified-copy Call,
-	// or false Pre(&m) — verified on BOTH standalone TB and active *assay.T inside Check!
+	// or false Pre(&m), verified on BOTH standalone TB and active *assay.T inside Check!
 	regUnit := Op("Open", func(m *int) { *m = 1 }, func(_ *T, s *int) { *s++ }).
 		Pre(func(m *int) bool { return *m == 0 })
 	regInput := OpIn("Add", func(*int) *Gen[int] { return Just(1) }, func(m *int, v int) { *m += v }, func(_ *T, s *int, v int) { *s += v }).
@@ -2308,7 +2308,7 @@ func TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix(t *testing.T) {
 	for _, bc := range badCalls {
 		wantExec := 0
 		if strings.HasPrefix(bc.name, "modified_input_") {
-			wantExec = 1 // step 0 (regUnit) runs; step 1 fails contract & halts immediately!
+			wantExec = 1 // step 0 (regUnit) runs, then step 1 fails contract and halts immediately!
 		}
 		// Standalone TB (plus an extra trailing regInput.Call(99) to prove immediate halt even if outer TB doesn't Goexit):
 		seq := append(slices.Clone(bc.calls), regInput.Call(99))
@@ -2839,7 +2839,7 @@ func TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix(t *testing.T) {
 	}, WithChecks(5), WithSeed(9), WithEnv(nil))
 	spySeqSameLine.requireFail(t, spyFailHealthStatefulVacuity, "Driver phase #1 (MaxSteps=3)")
 
-	// (b) Conditional first driver `if coin { dCond1.Run }; dCond2.Run` built on the SAME factory line where
+	// (b) Conditional first driver (dCond1.Run when coin is true, followed by dCond2.Run) built on the SAME factory line where
 	//     dCond2 executes 0 ops when coin==true and >0 ops when coin==false at ONE call site MUST PASS, whereas
 	//     two distinct branched dCond2.Run call sites where one branch always executes 0 ops MUST FAIL!
 	mkModelGatedFactory := func() *Driver[int, *int] {
@@ -2944,7 +2944,7 @@ func TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix(t *testing.T) {
 
 	// (c) Top-level Deferred lazy memoization of Driver.GenPlan:
 	//     - Branching between an active lazy plan and a vacuous lazy plan built at the SAME factory line MUST fail stateful-vacuity!
-	//     - Conditional intra-trial invocation `if coin { lazy1.Draw; lazy2.Draw } else { lazy2.Draw }` where lazy2 executes
+	//     - Conditional intra-trial invocation (running lazy1.Draw then lazy2.Draw when coin is true, else only lazy2.Draw) where lazy2 executes
 	//       0 ops when coin==true and >0 ops when coin==false MUST keep lazy2's own cross-trial phaseInstID at ordinal 0 and PASS!
 	//     - Per-trial Deferred constructed INSIDE prop(at *T) MUST treat its per-trial NewDriver as ephemeral and aggregate across trials!
 	mkLazyPlan := func(initModel int) *Gen[Plan[int, *int]] {
@@ -3064,7 +3064,7 @@ func TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix(t *testing.T) {
 	}, WithChecks(1), WithEnv(nil))
 	spyOuterMeta.requirePass(t)
 
-	// (e) Separate-goroutine NewDriver ("or on a separate goroutine" -> unique instance identity per REQ-run-healthcheck):
+	// (e) Separate-goroutine NewDriver (each separate-goroutine constructor call gets a unique instance identity):
 	//     - Valid control (WithSteps(1, 3) executing >= 1 op on every separate-goroutine instance, including >36-frame
 	//       deep stack walk) MUST PASS!
 	//     - Paired fault controls: separate-goroutine NewDriver with WithSteps(0, 3) whose boundary trial #0 instance
@@ -3134,7 +3134,7 @@ func TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix(t *testing.T) {
 	// (g) sync.Once / closure-cached cross-trial *Driver initialized lazily inside prop on trial #0:
 	//     - Branching between dActive and dVacuous initialized inside once.Do in prop MUST promote multi-trial
 	//       instances to cross-trial and FAIL stateful-vacuity (even if dVacuous only hits 1 trial)!
-	//     - Intra-trial conditional `if coin { d1.Run; d2.Run } else { d2.Run }` initialized inside once.Do in prop
+	//     - Intra-trial conditional (running d1.Run then d2.Run when coin is true, else only d2.Run) initialized inside once.Do in prop
 	//       MUST keep distinct cross-trial instance keys without ordinal collision and PASS!
 	{
 		var dOnceActive, dOnceVacuous *Driver[int, *int]
@@ -3186,7 +3186,7 @@ func TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix(t *testing.T) {
 		runRecursiveLayer = func(tb TB, inner bool, d1, d2 *Driver[int, *int]) {
 			opts := []Option{WithChecks(1), WithEnv(nil)}
 			if inner {
-				// Exhausts 4 leaves total (pick=0 -> 1 hit on d1; pick=1 -> 1 hit on d2; pick=2 -> 2 hits on innerPerTrial
+				// Exhausts 4 leaves total (pick=0 gives 1 hit on d1, pick=1 gives 1 hit on d2, pick=2 gives 2 hits on innerPerTrial
 				// with n=0 and n=1), so instTrialHits == 1 for every driver instance and strictly trialDepth (1 < 2)
 				// distinguishes outer cross-trial drivers (1 < 2) from inner per-trial drivers (2 == 2)!
 				opts = []Option{MustExhaust(10), WithEnv(nil)}
@@ -3238,7 +3238,7 @@ func TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix(t *testing.T) {
 		spyVarMaxVac.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
 	}
 
-	// (i) Filter-wrapped vs unrewound Driver.GenPlan / Driver.Run stateful-vacuity (<==> per REQ-run-healthcheck):
+	// (i) Filter-wrapped vs unrewound Driver.GenPlan / Driver.Run stateful-vacuity (<==>):
 	//     - Valid controls:
 	//       1. healthyDrv.GenPlan(...).Filter(len >= 2) rejecting 0/1-step attempts and accepting >=2-step attempts MUST PASS!
 	//       2. Rolled-back rejected/unwound Filter attempts (such as OneOf(healthyStepDrv.GenPlan(...), vacDrv.GenPlan(...)).Filter(len > 0))
@@ -3445,7 +3445,7 @@ func TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix(t *testing.T) {
 		spyWorkerDef.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
 
 		// Separate-goroutine Deferred (`defAnchor == 0` -> unique instance identity per instance):
-		// WithSteps(1, 2) executes >= 1 step on every instance -> PASSES; WithSteps(0, 2) whose trial #0 instance
+		// WithSteps(1, 2) executes >= 1 step on every instance and PASSES, whereas WithSteps(0, 2) whose trial #0 instance
 		// executes 0 steps -> FAILS stateful-vacuity!
 		spyAsyncDefOK := newSpyTB(t, "TestSeparateGoroutineDeferredActivePasses")
 		Check(spyAsyncDefOK, func(at *T) {
@@ -3546,7 +3546,7 @@ func TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix(t *testing.T) {
 		var ordinaryCleanupDraws int
 		stRestore := Check(spyRestoreClean, func(at *T) {
 			at.Cleanup(func() {
-				// Ordinary trial Cleanup is governed by REQ-run-trial-lifecycle, NOT executor guard!
+				// Ordinary trial Cleanup runs outside the Driver executor guard!
 				if Bool().Draw(at, "post_exec_cleanup_draw") {
 					ordinaryCleanupDraws++
 				} else {
@@ -3563,7 +3563,7 @@ func TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix(t *testing.T) {
 		}
 
 		// Per-trial Driver constructed and run inside ordinary trial at.Cleanup runs inside the
-		// trial goroutine's anchor boundary (REQ-run-healthcheck stateful-vacuity, trial goroutine):
+		// trial goroutine's anchor boundary:
 		//   - WithSteps(0, 3) drawing 0 steps on boundary trial #0 and >= 1 steps on later trials MUST pass!
 		//   - Paired negative control (0 steps across all trials, MaxSteps > 0) MUST fail stateful-vacuity!
 		//   - Two distinct at.Cleanup callbacks track independently so an active Cleanup A never masks a vacuous Cleanup B!
@@ -3759,8 +3759,7 @@ func TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix(t *testing.T) {
 	spyFuzzDrv.requireFail(t, spyFailMakeFuzz, "fuzz-driver-fault", "drv.Replay(t, &m, s, FuzzPut.Call(")
 
 	// 12. Same-line per-trial GenPlan / Run call sites and per-trial Deferred distinct call sites
-	//     MUST NOT collide in (driverIdentity, trialInvokeStack) stateful-vacuity tracking
-	//     (REQ-run-healthcheck stateful-vacuity).
+	//     MUST NOT collide in (driverIdentity, trialInvokeStack) stateful-vacuity tracking.
 	sameLineOp := Op("SameLineStep", noopModel, noopExec).Pre(func(m *int) bool { return *m > 0 })
 	sameLineSharedDrv := NewDriver([]Operation[int, *int]{sameLineOp}, WithSteps(0, 3))
 	initValid := func() int { return 1 }
@@ -3829,7 +3828,7 @@ func TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix(t *testing.T) {
 
 	// 13. Single-invoke-site & single-ctor-site non-vacuous controls isolating deriveTrialAnchor
 	//     (both trial seq and per-run runNonce), ctorTrialAnchor != recAnchor, and WithInvariant's
-	//     per-layer driverIdentity contribution (REQ-run-healthcheck stateful-vacuity).
+	//     per-layer driverIdentity contribution.
 	// (a) Same-Check cross-trial 1-hit MustExhaust with ONE NewDriver loop site and ONE .Run site:
 	var onceCrossPool sync.Once
 	var crossPool [2]*Driver[int, *int]

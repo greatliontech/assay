@@ -710,8 +710,8 @@ func verifyGenContract[V any](t *testing.T, spec genContractSpec[V]) {
 				spec.checkTape(t, evs, v)
 			}
 			if spec.mutateDrawn != nil {
-				// Clone value observation before caller-side mutation when slice/map types are tested;
-				// verify domain membership before mutating in-place.
+				// Clone value observation before caller-side mutation when slice/map types are tested,
+				// and verify domain membership before mutating in-place.
 				if !spec.inDomain(v) {
 					at.Fatalf("AUTO drew out-of-domain value: %#v", v)
 				}
@@ -1083,8 +1083,7 @@ func buildKVParityFixture(opts ...DriverOption) kvParityFixture {
 	}
 }
 
-// verifyDriverTapeFraming audits exact Choice-IR span framing on a Driver trial tape
-// (REQ-eng-spans, REQ-state-selection-and-shrink).
+// verifyDriverTapeFraming audits exact Choice-IR span framing on a Driver trial tape.
 func verifyDriverTapeFraming(t *testing.T, evs []ir.Event, minSteps, maxSteps int, allowOuterDraw, step0SingleEligible bool) {
 	t.Helper()
 	auditDriverTapeFraming(t, evs, minSteps, maxSteps, allowOuterDraw, step0SingleEligible)
@@ -1390,8 +1389,8 @@ func buildLevel0BaselineDriverObs() driverFourModeObs {
 	}
 }
 
-// --- Level-0 Unit Tests for SpyTB, Frame Auditor, and Multi-Mode Contract Verifiers ---
-// Pure stdlib Level 0: zero invocations of Check, MakeFuzz, or AssertShrinks (REQ-harn-stratification).
+// --- Direct Unit Tests for SpyTB, Frame Auditor, and Multi-Mode Contract Verifiers ---
+// Pure stdlib harness self-tests with zero invocations of Check, MakeFuzz, or AssertShrinks.
 
 func TestRunnerSpyAndMultiModeAuditorsDetectInjectedFaults(t *testing.T) {
 	validGenTape := []ir.Event{
@@ -1400,7 +1399,7 @@ func TestRunnerSpyAndMultiModeAuditorsDetectInjectedFaults(t *testing.T) {
 		ir.PopSpanEvent(),
 	}
 
-	// Positive Level-0 baseline control across spyTB classification, external caller-site
+	// Positive harness baseline control across spyTB classification, external caller-site
 	// resolution, Generator draw/replay auditors, Driver tape framing, and 4-mode Driver parity.
 	if failed, msg := runL2AuditCapture(func(r l2FailReporter) {
 		sPass := newSpyTB(nil, "BaselinePass")
@@ -1702,7 +1701,7 @@ func TestRunnerSpyAndMultiModeAuditorsDetectInjectedFaults(t *testing.T) {
 	})
 }
 
-// --- Compositional Meta-Property AST Oracle (MetaPropertyOracle, REQ-harn-meta-oracle) ---
+// --- Compositional Meta-Property AST Oracle (MetaPropertyOracle) ---
 
 type metaNodeKind uint8
 
@@ -2899,8 +2898,8 @@ func generateRandomMetaPrograms(seed uint64, count int) []metaProgram {
 	return progs
 }
 
-// --- Level-0 Fault-Injection Unit Tests for MetaPropertyOracle ---
-// Pure stdlib Level 0: zero invocations of Check, MakeFuzz, or AssertShrinks (REQ-harn-stratification).
+// --- Direct Fault-Injection Unit Tests for MetaPropertyOracle ---
+// Pure stdlib harness self-tests with zero invocations of Check, MakeFuzz, or AssertShrinks.
 
 func buildLevel0BaselineMetaTranscript() metaTranscript {
 	finalObs := metaTrialObs{
@@ -3008,7 +3007,7 @@ func buildLevel0BaselineMetaTranscript() metaTranscript {
 func TestMetaPropertyOracleDetectsMutatedTranscripts(t *testing.T) {
 	baseTx := buildLevel0BaselineMetaTranscript()
 
-	// Positive Level-0 baseline control: genuine transcript passes auditMetaTranscript cleanly.
+	// Positive harness baseline control: genuine transcript passes auditMetaTranscript cleanly.
 	if failed, msg := runL2AuditCapture(func(r l2FailReporter) {
 		auditMetaTranscript(r, baseTx)
 	}); failed {

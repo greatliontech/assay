@@ -66,8 +66,8 @@ func validateOuterTB(tb TB, caller string) {
 }
 
 // Check executes prop across generated, exhausted, or replayed trials according
-// to opts and ASSAY_* environment configuration (REQ-run-entrypoints).
-// Panics on nil t, nil prop, any nil Option, or *assay.T passed as outer TB.
+// to opts and ASSAY_* environment configuration. Panics on nil t, nil prop, any
+// nil [Option], or *[T] passed as outer [TB].
 func Check(t TB, prop func(*T), opts ...Option) Stats {
 	validateOuterTB(t, "Check")
 	if prop == nil {
@@ -460,7 +460,7 @@ func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 		}
 	}
 
-	// Post-search HealthChecks (REQ-run-healthcheck).
+	// Post-search health checks.
 	if stats.Exhausted && stats.Checks == 0 {
 		env.outerTB.Errorf("%s", renderDiscardExhaustion(0, stats.Discards, true, discardReasons))
 		return stats
@@ -476,7 +476,7 @@ func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 		return stats
 	}
 
-	// Declarative coverage gates (REQ-run-coverage-gates).
+	// Declarative coverage gates.
 	if len(env.cfg.gates) > 0 {
 		if gateMsg := evaluateCoverageGates(env.cfg.gates, stats.Checks, stats.Labels); gateMsg != "" {
 			env.outerTB.Errorf("%s", gateMsg)
@@ -629,7 +629,12 @@ func (env *runnerEnv) handleSearchFailure(stats *Stats, orig trialResult, prop f
 
 // AssertShrinks searches for a non-minimal counterexample drawn from gen
 // satisfying fault(v) && !minimal(v), shrinks it under fault(v), and verifies
-// the minimized counterexample satisfies minimal(v) (REQ-run-entrypoints).
+// that the minimized counterexample satisfies minimal(v). AssertShrinks fails
+// t if fault never triggers, if fault triggers only on values already
+// satisfying minimal, or if the minimized counterexample does not satisfy
+// minimal. It honors opts and [WithEnv] while ignoring ASSAY_REPLAY. Panics on
+// nil t, nil or uninitialized gen, nil fault, nil minimal, any nil [Option],
+// or *[T] passed as outer [TB].
 func AssertShrinks[V any](t TB, gen *Gen[V], fault func(V) bool, minimal func(V) bool, opts ...Option) {
 	validateOuterTB(t, "AssertShrinks")
 	if !gen.valid() {

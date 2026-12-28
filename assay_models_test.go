@@ -39,7 +39,7 @@ func TestCheckAutoMustExhaustSwarmAndTargetModels(t *testing.T) {
 		t.Fatalf("AUTO early exhaustion: stats=%+v seen=%d err=%s", stAuto, len(seenAuto), spyAutoExh.joinedErrors())
 	}
 
-	// Exact synchronized diagonal boundary phase cap = checks / 4 (REQ-eng-boundary-phase):
+	// Exact synchronized diagonal boundary phase cap = checks / 4:
 	// Over [0, 1_000_000_000] (target 0 -> 4 boundary entries: 0, 1, 1e9, 1e9-1),
 	// WithChecks(16) runs boundCap = 16/4 = 4 diagonal trials where independent draws (a, b)
 	// synchronize to identical boundary values (a == b on trials 0..3) and exit boundary phase on trial 4!
@@ -225,8 +225,8 @@ func TestCheckAutoMustExhaustSwarmAndTargetModels(t *testing.T) {
 		for _, v := range xs {
 			mask |= uint8(1) << v
 		}
-		// Diagonal boundary trials hit pop==1 ([k,...,k]); off-diagonal boundary trials hit pop==8;
-		// non-Swarm random 24-draw trials hit pop==2 with probability ~1e-13; 2-arm Swarm masks hit pop==2 (~11%/trial).
+		// Diagonal boundary trials hit pop==1 ([k,...,k]) and off-diagonal boundary trials hit pop==8.
+		// Non-Swarm random 24-draw trials hit pop==2 with probability ~1e-13, whereas 2-arm Swarm masks hit pop==2 (~11%/trial).
 		pop := 0
 		for m := mask; m != 0; m &= m - 1 {
 			pop++
@@ -269,7 +269,7 @@ func TestCheckAutoMustExhaustSwarmAndTargetModels(t *testing.T) {
 	recInst := new(byte)
 	recTreeGen = Custom(func(at *T) int {
 		at.pushSpan(ir.SpanRecursive, "Node", shrink.RecursiveMeta(0x11))
-		// Arm 0 is terminal leaf (depth 1); Arm 1 recurses with huge weight 1000 so depth 16 MUST force Arm 0!
+		// Arm 0 is terminal leaf (depth 1) and Arm 1 recurses with huge weight 1000 so depth 16 MUST force Arm 0!
 		arm := at.chooseChoice([]uint32{1, 1000}, recInst, true)
 		at.pushSpan(ir.SpanBranch, itoaArm(arm), shrink.EventMeta{})
 		var d int
@@ -644,10 +644,10 @@ func TestVerdictIdentityInliningAndShrinkingModels(t *testing.T) {
 		x := testIntGen(0, 100, 0).Draw(at, "x")
 		finalPanicX = x
 		if x >= 20 {
-			_ = ir.ByteRangeAlphabet('z', 'a') // Site 1: panics inside internal/ir; must shrink to 20
+			_ = ir.ByteRangeAlphabet('z', 'a') // Site 1: panics inside internal/ir and must shrink to 20
 		}
 		if x >= 5 {
-			_ = ir.ByteRangeAlphabet('y', 'b') // Site 2: distinct user site; must NOT hijack shrink to 5!
+			_ = ir.ByteRangeAlphabet('y', 'b') // Site 2: distinct user site that must NOT hijack shrink to 5!
 		}
 	}, WithChecks(20), WithSeed(11), WithEnv(nil))
 	msgIntPanic := spyInternalPanic.requireFail(t, spyFailProperty, "assay_models_test.go:")
@@ -733,9 +733,9 @@ func TestVerdictIdentityInliningAndShrinkingModels(t *testing.T) {
 		t.Fatalf("Perm Lehmer digits shrunk to %v, want [1 0 0]", bestPerm)
 	}
 
-	// 10. Passing trial buffers Logf and Output().Write without leaking into outerTB;
-	//     WithShrinkTrials(0) runs strictly 1 verification replay (2 total invocations) and renders Fail();
-	//     non-inlined (*T).Helper() skips helper line on displaySite; and >=11-arm SpanBranch tags use base-10.
+	// 10. Passing trial buffers Logf and Output().Write without leaking into outerTB,
+	//     WithShrinkTrials(0) runs strictly 1 verification replay (2 total invocations) and renders Fail(),
+	//     non-inlined (*T).Helper() skips helper line on displaySite, and >=11-arm SpanBranch tags use base-10.
 	spyPassBuf := newSpyTB(t, "TestPassingTrialBuffering")
 	Check(spyPassBuf, func(at *T) {
 		_ = testBoolGen(0.5).Draw(at, "b")
@@ -975,7 +975,7 @@ func TestFilterModesAndOutcomeInteractionMatrix(t *testing.T) {
 						t.Fatalf("token IsPrefix=%v (expectComplete=%v) err=%v", dec.IsPrefix, sc.expectComplete, err)
 					}
 					// Unaccepted Filter attempts that record no new failure MUST rewind their Driver telemetry,
-					// whereas an attempt that records a new failure inside the attempt preserves its telemetry (REQ-eng-filter-modes)!
+					// whereas an attempt that records a new failure inside the attempt preserves its telemetry!
 					if sc.name == "new_error_on_second_retry_attempt" {
 						if stAuto.Driver.Executed["err_retry_op"] != 1 {
 							t.Fatalf("failing Filter attempt #2 did not preserve exact 1 Driver step (rolling back attempt #1): %+v", stAuto.Driver)
@@ -1558,8 +1558,8 @@ func TestConfigPrecedenceSeedingEagerAndAssertShrinksModels(t *testing.T) {
 	)
 	spyASDiag.requirePass(t)
 
-	// Default seed derivation includes propFuncName (Check) and faultFuncName (AssertShrinks)
-	// per REQ-run-seeding: distinct prop/fault functions invoked from the SAME caller frame
+	// Default seed derivation includes propFuncName (Check) and faultFuncName (AssertShrinks):
+	// distinct prop/fault functions invoked from the SAME caller frame
 	// and SAME t.Name() derive distinct deterministic seeds matching ir.DefaultSeed!
 	stPropA, callerA := runCheckSeedDerivationProbe(t, seedProbePropA)
 	stPropB, _ := runCheckSeedDerivationProbe(t, seedProbePropB)
@@ -1634,9 +1634,9 @@ func TestGeneratorDistributionsSwarmAndMetaShrinkingModels(t *testing.T) {
 	//    plus additive/idempotent float special flags.
 	spyPrec := newSpyTB(t, "TestGenOptionPrecedence")
 	Check(spyPrec, func(at *T) {
-		// Last-wins ShrinkTo(7) overrides ShrinkTo(2); Uniform() overrides biased.
+		// Last-wins ShrinkTo(7) overrides ShrinkTo(2), and Uniform() overrides biased.
 		_ = Range(0, 10, ShrinkTo(2), Uniform(), ShrinkTo(7)).Draw(at, "i")
-		// Last-wins ByteRange('x','y') overrides ByteAlphabet; UniformLen overrides SmallLen/BoundaryLen.
+		// Last-wins ByteRange('x','y') overrides ByteAlphabet, and UniformLen overrides SmallLen/BoundaryLen.
 		bs := Bytes(1, 3, ByteAlphabet([]byte("ab")), SmallLen(), BoundaryLen(), UniformLen(), ByteRange('x', 'y')).Draw(at, "bs")
 		for _, b := range bs {
 			if b != 'x' && b != 'y' {
@@ -1772,7 +1772,7 @@ func TestGeneratorDistributionsSwarmAndMetaShrinkingModels(t *testing.T) {
 		}
 	}
 
-	//    - Subslice([0..9], 3, 3): C(10,3)=120 combinations; each element 0..9 has exact inclusion probability 3/10 = 30%.
+	//    - Subslice([0..9], 3, 3): C(10,3)=120 combinations where each element 0..9 has exact inclusion probability 3/10 = 30%.
 	spySubDist := newSpyTB(t, "TestSubsliceUniformCombination")
 	var incCounts [10]int
 	sub10 := Subslice([]int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}, 3, 3)
@@ -1976,7 +1976,7 @@ func TestGeneratorDistributionsSwarmAndMetaShrinkingModels(t *testing.T) {
 
 	// Drawing a 2-positive-arm Weighted generator FIRST outside SpanRecursive 30 times (where ~37.5% of trials
 	// mask arm 1 off completely across all 30 draws, vs 2^-30 without Swarm) and THEN inside SpanRecursive must
-	// still keep its lowest-index positive base arm enabled inside SpanRecursive (REQ-eng-swarm)!
+	// still keep its lowest-index positive base arm enabled inside SpanRecursive!
 	var sharedRec *Gen[int]
 	var sharedArmGen *Gen[int]
 	sharedRec = Deferred(func() *Gen[int] {
@@ -2048,7 +2048,7 @@ func TestGeneratorDistributionsSwarmAndMetaShrinkingModels(t *testing.T) {
 	}
 
 	// Sample inside SpanRecursive strictly at depth >= 16 remains a terminal leaf choice
-	// (emitting EvChoice and exhausting all values without recursion-depth forcing, REQ-eng-swarm)!
+	// (emitting EvChoice and exhausting all values without recursion-depth forcing)!
 	deep16Sample := Sample("L", "R")
 	for range 16 {
 		inner := deep16Sample
@@ -2410,8 +2410,8 @@ func TestGeneratorDistributionsSwarmAndMetaShrinkingModels(t *testing.T) {
 	)
 	spyASCIIUp.requirePass(t)
 
-	// Inward-clamped subnormal-zero FloatRange singletons without WithSubnormal() (REQ-eng-float-rank):
-	// [-SmallestNonzeroFloat64, -0.0] clamps to singleton -0.0; [+0.0, +SmallestNonzeroFloat64] clamps to singleton +0.0.
+	// Inward-clamped subnormal-zero FloatRange singletons without WithSubnormal():
+	// [-SmallestNonzeroFloat64, -0.0] clamps to singleton -0.0, and [+0.0, +SmallestNonzeroFloat64] clamps to singleton +0.0.
 	spyClampNegZ := newSpyTB(t, "TestFloatRangeInwardClampNegZeroSingleton")
 	stClampNegZ := Check(spyClampNegZ, func(at *T) {
 		v := FloatRange(-math.SmallestNonzeroFloat64, negZero).Draw(at, "nz")
@@ -2715,7 +2715,7 @@ func TestGeneratorDistributionsSwarmAndMetaShrinkingModels(t *testing.T) {
 	spyDepFork.requirePass(t)
 
 	// Per-*Gen-instance Swarm mask isolation: distinct Sample, OneOf, and Weighted instances of equal
-	// arity drawn inside the same trial MUST receive independent per-instance Swarm masks (REQ-eng-swarm).
+	// arity drawn inside the same trial MUST receive independent per-instance Swarm masks.
 	swSampA, swSampB := Sample(0, 1), Sample(0, 1)
 	swOneA, swOneB := OneOf(armWithTail(0), armWithTail(1)), OneOf(armWithTail(0), armWithTail(1))
 	swWgtA, swWgtB := Weighted(Alt(1, armWithTail(0)), Alt(1, armWithTail(1))), Weighted(Alt(1, armWithTail(0)), Alt(1, armWithTail(1)))
@@ -2847,7 +2847,7 @@ func TestGeneratorDistributionsSwarmAndMetaShrinkingModels(t *testing.T) {
 }
 
 func TestDriverShrinkPreDropPreconditionCoupledAdversaries(t *testing.T) {
-	// Adversary 1: Deleting an early setup op (Open) renders downstream ops (Write, Close)
+	// 1. Deleting an early setup op (Open) renders downstream ops (Write, Close)
 	// ineligible. shrink-pre-drop MUST prune Write/Close rather than clamping onto unrelated ops,
 	// canonically omit/re-emit EvChoice as eligible op count crosses 1 <-> >1, render drv.Replay(...)
 	// in OnFailure, and produce a strict ASSAY_REPLAY-reproducible minimal counterexample!
@@ -2912,7 +2912,7 @@ func TestDriverShrinkPreDropPreconditionCoupledAdversaries(t *testing.T) {
 		t.Fatalf("ASSAY_REPLAY Stats.Driver.Executed = %v, want Fault:1", repStats1.Driver.Executed)
 	}
 
-	// Adversary 2A: Normal completion of shrink-pre-drop with executed < minSteps MUST reject the
+	// 2A. Normal completion of shrink-pre-drop with executed < minSteps MUST reject the
 	// shrink candidate even if step 0 already recorded a non-fatal t.Error!
 	// Setup: WithSteps(3, 6). Step 0 (Start) records non-fatal t.Error when x >= 5 and sets started=true
 	// ONLY if x >= 10! Wait: if x shrinks below 10 (say x=5), started stays false so Work (which requires
@@ -2957,8 +2957,8 @@ func TestDriverShrinkPreDropPreconditionCoupledAdversaries(t *testing.T) {
 		t.Fatalf("minSteps floor candidate rejection failed: got %v, want [Start:10 Work Work]", minFloorTrace)
 	}
 
-	// Adversary 2B: When recorded steps remain after a skipped ineligible SpanAction during
-	// shrink-pre-drop, do NOT reject eagerly — a remaining step aborting via Fatal (or panic)
+	// 2B. When recorded steps remain after a skipped ineligible SpanAction during
+	// shrink-pre-drop, do NOT reject eagerly because a remaining step aborting via Fatal (or panic)
 	// before executed reaches minSteps MUST succeed as a valid prefix counterexample!
 	type prefixAbortModel struct {
 		unlocked bool
@@ -3008,7 +3008,7 @@ func TestDriverShrinkPreDropPreconditionCoupledAdversaries(t *testing.T) {
 	spyPrefixRep.requireFail(t, spyFailProperty, "fatal boom v=7")
 	_ = prefixTrace
 
-	// Adversary 2C: Choice operation switch during shrinking discards the replaced SpanBranch's
+	// 2C. Choice operation switch during shrinking discards the replaced SpanBranch's
 	// input subtree onto the newly selected operation's shrink target, and malformed/out-of-range
 	// recorded SpanAction children in adaptive replay are pruned cleanly without panicking.
 	opLow := OpIn("LowOp",
@@ -3078,7 +3078,7 @@ func TestDriverShrinkPreDropPreconditionCoupledAdversaries(t *testing.T) {
 
 	// In-place n-- decrement on skipped ineligible SpanActions during shrink-pre-drop when n > minSteps:
 	// (1) when a remaining step aborts via Fatal, the open prefix SpanCollection's recorded EvInt length
-	//     MUST reflect the in-place decremented n (clamped at >= minSteps);
+	//     MUST reflect the in-place decremented n (clamped at >= minSteps), and
 	// (2) when extra recorded SpanActions exist past n, decrementing n prevents pulling in extra trailing steps!
 	ineligSkipOp := Op("Inelig", func(*int) {}, func(*T, *[]string) {}).
 		Pre(func(*int) bool { return false })
@@ -3231,7 +3231,7 @@ func TestDriverShrinkPreDropPreconditionCoupledAdversaries(t *testing.T) {
 			preEvalCalls, skipBatchRes.outcome)
 	}
 
-	// Adversary 2F: Pre(&m) panicking at step k (minSteps < maxSteps) after an initial top-level Draw
+	// 2F. Pre(&m) panicking at step k (minSteps < maxSteps) after an initial top-level Draw
 	// and step transitions MUST reproduce during adaptive shrinking so preceding top-level Draws, step
 	// inputs, deletable setup steps, and open-prefix EvInt length n all minimize cleanly!
 	noiseSetupOp := Op("Noise", func(*int) {}, func(*T, *int) {}).Weight(3)
@@ -3273,8 +3273,8 @@ func TestDriverShrinkPreDropPreconditionCoupledAdversaries(t *testing.T) {
 	runPrePanicProp(spyPrePanicRep, mapEnv(map[string]string{"ASSAY_REPLAY": prePanicTok}))
 	spyPrePanicRep.requireFail(t, spyFailProperty, "panic: precondition-state-corrupted")
 
-	// Adversary 2D: Outer OneOf(drv.GenPlan, other) SpanBranch arm-switch during shrinking defaults
-	// an unrecorded Driver sequence to minSteps shrink-target steps under REQ-eng-shrink-fixpoint's
+	// 2D. Outer OneOf(drv.GenPlan, other) SpanBranch arm-switch during shrinking defaults
+	// an unrecorded Driver sequence to minSteps shrink-target steps under the
 	// four-tier shrink order (where switching from a higher-complexity arm 1 to arm 0 strictly reduces
 	// logical choice-tape complexity, covering both 1-eligible-op step 0 omitting EvChoice and
 	// >1-eligible-op step 1 emitting EvChoice, and rejecting if 0 ops become eligible before minSteps).
@@ -3320,7 +3320,7 @@ func TestDriverShrinkPreDropPreconditionCoupledAdversaries(t *testing.T) {
 	)
 	spyImpBranch.requirePass(t)
 
-	// Adversary 2E: External-consumer Custom input generator calling public .Draw(t, ...) inside
+	// 2E. External-consumer Custom input generator calling public .Draw(t, ...) inside
 	// Driver.Run / Driver.Property MUST NOT leak nested step field draws into depth-0 capturedDraws,
 	// and a panic inside modelFn or snapFn on step k MUST still include step k in OnFailure's drv.Replay(...)!
 	nestedInputOp := OpIn("CompositePut",
@@ -3408,14 +3408,14 @@ func TestDriverShrinkPreDropPreconditionCoupledAdversaries(t *testing.T) {
 
 func TestDriverEarlyStopMultiPhaseSwarmAndTelemetryModels(t *testing.T) {
 	// 1. Generation-time early termination at k >= minSteps updates recorded SpanCollection length n=k
-	// atomically without blocking finite ChoiceTree exhaustion; k < minSteps calls t.Discard and also
+	// atomically without blocking finite ChoiceTree exhaustion, while k < minSteps calls t.Discard and also
 	// exhausts finite ChoiceTree cleanly!
 	takeSlot := Op("TakeSlot",
 		func(used *int) { *used++ },
 		func(_ *T, s *int) { *s++ },
 	).Pre(func(used *int) bool { return *used < 2 })
 
-	// WithSteps(1, 4): drawn length n in {1, 2, 3, 4} (card 4); n=3 and n=4 terminate early at k=2!
+	// WithSteps(1, 4): drawn length n in {1, 2, 3, 4} (card 4), where n=3 and n=4 terminate early at k=2!
 	earlyStopDrv := NewDriver([]Operation[int, *int]{takeSlot}, WithSteps(1, 4))
 	spyEarlyExh := newSpyTB(t, "TestDriverEarlyStopFiniteExhaustion")
 	stEarly := Check(spyEarlyExh, func(at *T) {
@@ -3432,7 +3432,7 @@ func TestDriverEarlyStopMultiPhaseSwarmAndTelemetryModels(t *testing.T) {
 	}
 
 	// WithSteps(3, 4) when at most 2 slots exist before TakeSlot becomes ineligible, plus an initial
-	// capacity draw in {2, 3}: cap=2 discards at k=2 < minSteps=3; cap=3 passes for n=3 and early-stops at k=3 for n=4!
+	// capacity draw in {2, 3}: cap=2 discards at k=2 < minSteps=3, while cap=3 passes for n=3 and early-stops at k=3 for n=4!
 	capTake := Op("TakeCap",
 		func(rem *int) { *rem-- },
 		func(_ *T, s *int) { *s++ },
@@ -3448,7 +3448,7 @@ func TestDriverEarlyStopMultiPhaseSwarmAndTelemetryModels(t *testing.T) {
 		}
 	}, MustExhaust(10), WithEnv(nil))
 	spyDiscExh.requirePass(t)
-	// Domain: cap=2 x n in {3,4} -> 2 discards; cap=3 x n in {3,4} -> 2 passing checks (n=4 early-stops at k=3).
+	// Domain: cap=2 x n in {3,4} gives 2 discards, and cap=3 x n in {3,4} gives 2 passing checks (n=4 early-stops at k=3).
 	if !stDisc.Exhausted || stDisc.Checks != 2 || stDisc.Discards != 2 || stDisc.Driver.EarlyStops != 1 || stDisc.Driver.Executed["TakeCap"] != 6 || stDisc.Driver.Ineligible["TakeCap"] != 1 {
 		t.Fatalf("discarded trials leaked into Stats.Driver or exhaustion drifted: %+v", stDisc)
 	}
@@ -3544,7 +3544,7 @@ func TestDriverEarlyStopMultiPhaseSwarmAndTelemetryModels(t *testing.T) {
 	// 3. Per-driver WithSwarm() (without runner-level WithSwarm()), fallback when all Swarm-enabled ops
 	// are Pre-ineligible while a Swarm-disabled op IS eligible, arbitrary-arity (>16 ops) Driver buffer
 	// crossover + Swarm masking, and zero Swarm interference with Stats.Driver.Ineligible!
-	// Setup 20 ops: Op0 is ONLY eligible at step 0 (!m.init); Ops 1..19 are ONLY eligible after step 0 (m.init).
+	// Setup 20 ops: Op0 is ONLY eligible at step 0 (!m.init), and Ops 1..19 are ONLY eligible after step 0 (m.init).
 	// On ~50% of trials, per-driver Swarm disables Op0 in its trial mask, yet step 0 MUST fall back to
 	// unmasked eligible Op0 (with 0 early stops, 0 discards, and Ineligible counting strictly Pre==false!).
 	type manyModel struct {
@@ -3620,7 +3620,7 @@ func TestDriverEarlyStopMultiPhaseSwarmAndTelemetryModels(t *testing.T) {
 		}
 	}, WithChecks(10), WithSeed(99), WithEnv(nil))
 	spyFiltPlan.requirePass(t)
-	// Finite domain n in {1, 2, 3, 4}: n=1 is rejected by Filter (1 TakeSlot rewound!) and marked exhausted;
+	// Finite domain n in {1, 2, 3, 4}: n=1 is rejected by Filter (1 TakeSlot rewound!) and marked exhausted, while
 	// n in {2, 3, 4} pass (3 checks x 2 steps = exact 6 executed, 0 leaked from n=1!) and exhaust AUTO early.
 	if !stFiltPlan.Exhausted || stFiltPlan.Checks != 3 || stFiltPlan.Driver.Executed["TakeSlot"] != 6 {
 		t.Fatalf("Filter-rejected GenPlan attempts leaked into Stats.Driver or exhaustion drifted: %+v",
@@ -3707,7 +3707,7 @@ func TestFilterRollbackPreservationDiscardTaintAndDriverSeamModels(t *testing.T)
 	stepDrv := NewDriver([]Operation[int, *int]{stepOp}, WithSteps(1, 1))
 
 	// 1. Full unaccepted Filter / inner-Discard rollback vs failing-attempt preservation across
-	//    Error, Fatal, Panic, and unexpected runtime.Goexit() (REQ-eng-filter-modes, REQ-run-trial-methods).
+	//    Error, Fatal, Panic, and unexpected runtime.Goexit().
 	// (a) Prior non-fatal error + unaccepted Filter (both predicate rejection AND inner t.Discard unwind):
 	//     MUST roll back speculative Log, Verdict override, Labels, Targets, OnFailure, and Driver telemetry
 	//     while retaining registered Cleanup callbacks and keeping prior Verdict/logs/labels/targets intact!
@@ -3819,8 +3819,7 @@ func TestFilterRollbackPreservationDiscardTaintAndDriverSeamModels(t *testing.T)
 		}
 	}
 
-	// 2. Discard-source + reason taint matching & permanent non-discarded tightening during Check shrinking
-	//    (REQ-eng-shrink-fixpoint):
+	// 2. Discard-source + reason taint matching & permanent non-discarded tightening during Check shrinking:
 	// (a) Distinct t.Discard("same") call sites carry distinct source taint so shrinking cannot jump across sites.
 	spyTaintSite := newSpyTB(t, "TestShrinkDiscardSourceTaintIsolation")
 	var finalModeA, finalXA int
@@ -3910,7 +3909,7 @@ func TestFilterRollbackPreservationDiscardTaintAndDriverSeamModels(t *testing.T)
 
 	// 4. Driver.Property per-layer driverIdentity isolation at ONE single invocation call site
 	//    (pre-constructed same-factory-line, per-trial same-line, and per-trial single-site aggregation)
-	//    & variable-iteration loop trialInvokeStack aggregation (REQ-run-healthcheck stateful-vacuity).
+	//    & variable-iteration loop trialInvokeStack aggregation.
 	gatedOp := Op("PropLayerOp", func(m *int) { *m++ }, func(_ *T, s *int) { *s++ }).
 		Pre(func(m *int) bool { return *m > 0 })
 	sharedDrvForProp := NewDriver([]Operation[int, *int]{gatedOp}, WithSteps(0, 3))
@@ -4064,7 +4063,7 @@ func TestFilterRollbackPreservationDiscardTaintAndDriverSeamModels(t *testing.T)
 	}
 
 	// 6b. Discard-source taint isolation across //go:noinline t.Helper() wrappers, same-line
-	//     t.Discard closures, and same-line .Filter(...) constructors (REQ-eng-shrink-fixpoint).
+	//     t.Discard closures, and same-line .Filter(...) constructors.
 	spyHelperTaint := newSpyTB(t, "TestShrinkDiscardHelperCallerSiteIsolation")
 	var helperMode, helperX int
 	Check(spyHelperTaint, func(at *T) {
@@ -4118,7 +4117,7 @@ func TestFilterRollbackPreservationDiscardTaintAndDriverSeamModels(t *testing.T)
 	Check(spySameLineFilt, func(at *T) {
 		gate := Range(0, 10).Draw(at, "gate")
 		// Two distinct .Filter(...) constructors on ONE line drawn at ONE .Draw site:
-		// boundary trial #0 (gate=0, arm=0) passes; boundary trial #1 (gate=10, arm=1) fails & discards via Filter #2;
+		// boundary trial #0 (gate=0, arm=0) passes, boundary trial #1 (gate=10, arm=1) fails & discards via Filter #2, and
 		// shrinking OneOf arm 1 -> 0 hits Filter #1 discard, which MUST NOT match Filter #2's taint!
 		sameLineOneOf := OneOf(Range(0, 2).Filter(func(int) bool { return false }), Range(0, 5).Filter(func(int) bool { return false }))
 		if gate < 5 {
@@ -4131,7 +4130,7 @@ func TestFilterRollbackPreservationDiscardTaintAndDriverSeamModels(t *testing.T)
 		// When OneOf shrinks Choice(1) -> Choice(0), arm 0's Filter #1 has a distinct constructor #0xPC from arm 1's Filter #2!
 		_ = sameLineOneOf.Draw(at, "v")
 	}, WithChecks(20), WithSeed(83), WithEnv(nil))
-	// Initial failing witness on trial #1 had Choice(1) (or Choice(0) if boundary #1 picked arm 1); verify repro token replays arm 1:
+	// Initial failing witness on trial #1 had Choice(1) (or Choice(0) if boundary #1 picked arm 1), so verify repro token replays arm 1:
 	msgSLF := spySameLineFilt.requireFail(t, spyFailProperty, "draw gate = 5")
 	tokSLF, okSLF := extractReplayToken(msgSLF)
 	if !okSLF {
@@ -4200,7 +4199,7 @@ func TestFilterRollbackPreservationDiscardTaintAndDriverSeamModels(t *testing.T)
 		}
 	}, WithChecks(40), WithSeed(23), mapEnv(map[string]string{"ASSAY_VERBOSE": "1"}))
 	spyVerboseTight.requireFail(t, spyFailProperty, "draw gate = 0", "draw x = 5")
-	// At (gate=0, x=2..4), each tape has 6 events (2 SpanDraw * (Push, Int, Pop));
+	// At (gate=0, x=2..4), each tape has 6 events (2 SpanDraw * (Push, Int, Pop)),
 	// the only committed 6-event tapes are x >= 5, and binary/linear probes on x=2, 3, 4 are rejected!
 	// Specifically, probe x=2, x=3, x=4 must NOT increase accepted log lines beyond actual tightening commits:
 	// From initial (gate=1, x=20): (gate=0, x=20) [commit #1], (gate=0, x=10) [commit #2],
@@ -4212,8 +4211,7 @@ func TestFilterRollbackPreservationDiscardTaintAndDriverSeamModels(t *testing.T)
 
 	// 9. Filter attempt panicking inside a user defer while unwinding an earlier t.Discard("pre")
 	//    MUST preserve the panicking attempt's logs, Verdict override, OnFailure callbacks, labels,
-	//    targets, and Driver telemetry while rolling back any earlier rejected attempt (REQ-eng-filter-modes,
-	//    REQ-run-trial-lifecycle).
+	//    targets, and Driver telemetry while rolling back any earlier rejected attempt.
 	deferTickDrv := NewDriver([]Operation[int, *int]{
 		Op("DeferTick", func(m *int) { *m++ }, func(_ *T, s *int) { *s++ }),
 	}, WithSteps(1, 1))
@@ -4565,7 +4563,7 @@ func TestFilterRollbackPreservationDiscardTaintAndDriverSeamModels(t *testing.T)
 		}
 	}
 
-	// 12. Driver adaptive < minSteps unwind matrix (REQ-state-selection-and-shrink shrink-pre-drop):
+	// 12. Driver adaptive < minSteps unwind matrix (shrink-pre-drop):
 	//     - Outer Discard before defer { drv.Run } aborting at step 0 (< minSteps=2) via Fatal or panic MUST shrink x: 50 -> 10!
 	//     - In-step OpIn Custom generator calling inner.Discard + defer { panic / Fatal } at step 0 (< minSteps=2) MUST shrink x: 50 -> 10!
 	//     - Step 0 recording non-fatal et.Error followed by Step 1 (< minSteps=2) aborting via Filter strict-discard MUST reject < minSteps candidates!

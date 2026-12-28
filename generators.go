@@ -455,8 +455,8 @@ func (f Fraction) Index(n int) int {
 }
 
 // Float returns an IEEE-754 floating-point generator at F's native 32-bit or
-// 64-bit width (finite and non-subnormal by default; configurable via
-// WithSubnormal, WithInf, and WithNaN). Panics on any nil option.
+// 64-bit width (finite and non-subnormal by default, configurable via
+// [WithSubnormal], [WithInf], and [WithNaN]). Panics on any nil option.
 func Float[F ~float32 | ~float64](opts ...FloatOption) *Gen[F] {
 	var cfg floatConfig
 	for _, opt := range opts {
@@ -480,7 +480,7 @@ func Float[F ~float32 | ~float64](opts ...FloatOption) *Gen[F] {
 
 // FloatRange returns an IEEE-754 floating-point generator over the finite
 // interval [min, max] at F's native 32-bit or 64-bit width (non-subnormal and
-// biased by default; configurable via WithSubnormal and Uniform). Panics on
+// biased by default, configurable via [WithSubnormal] and [Uniform]). Panics on
 // any nil option, non-finite min or max (NaN or +/-Inf), IEEE-754 total-order
 // inversion (including +0.0 > -0.0), or an interval containing zero legal
 // values under active flags.
@@ -583,8 +583,8 @@ func Rune(opts ...RuneOption) *Gen[rune] {
 // --- Collections ---
 
 // Slice returns a slice generator with length in [min, max] (default SmallLen,
-// non-nil empty slice at length 0). Panics if elem == nil, min < 0 || max < min,
-// or on any nil option.
+// non-nil empty slice at length 0). Panics if elem is nil or uninitialized,
+// min < 0 || max < min, or on any nil option.
 func Slice[E any](elem *Gen[E], min, max int, opts ...LenOption) *Gen[[]E] {
 	if !elem.valid() {
 		panic("assay: Slice requires non-nil element *Gen")
@@ -642,15 +642,15 @@ func DepSlice[E any](elemFn func(*T, []E) E, min, max int, opts ...LenOption) *G
 
 // UniqueSlice returns a slice generator of distinct comparable elements with
 // length in [min, max] under mode-sound retry and exhaustion rules. Panics if
-// elem == nil, min < 0 || max < min, or on any nil option.
+// elem is nil or uninitialized, min < 0 || max < min, or on any nil option.
 func UniqueSlice[E comparable](elem *Gen[E], min, max int, opts ...LenOption) *Gen[[]E] {
 	return buildUniqueSliceGen("UniqueSlice", captureDiscardOrigin("unique"), elem, min, max, func(e E) E { return e }, opts)
 }
 
 // UniqueSliceBy returns a slice generator whose elements have distinct keys
 // under keyFn with length in [min, max] under mode-sound retry and exhaustion
-// rules. Panics if elem == nil, keyFn == nil, min < 0 || max < min, or on any
-// nil option.
+// rules. Panics if elem is nil or uninitialized, keyFn == nil,
+// min < 0 || max < min, or on any nil option.
 func UniqueSliceBy[E any, K comparable](elem *Gen[E], min, max int, keyFn func(E) K, opts ...LenOption) *Gen[[]E] {
 	if keyFn == nil {
 		panic("assay: UniqueSliceBy requires non-nil key callback")
@@ -703,7 +703,8 @@ func buildUniqueSliceGen[E any, K comparable](
 // MapOf returns a map generator with entry count in [min, max] checking key
 // uniqueness before drawing each entry's value so colliding keys never consume
 // value draws or multiply finite exhaustion counts by value cardinality.
-// Panics if k == nil, v == nil, min < 0 || max < min, or on any nil option.
+// Panics if k or v is nil or uninitialized, min < 0 || max < min, or on any
+// nil option.
 func MapOf[K comparable, V any](k *Gen[K], v *Gen[V], min, max int, opts ...LenOption) *Gen[map[K]V] {
 	if !k.valid() {
 		panic("assay: MapOf requires non-nil key *Gen")
@@ -773,9 +774,9 @@ func Perm[E any](items []E) *Gen[[]E] {
 }
 
 // Subslice returns an order-preserving combination generator selecting k
-// elements (min <= k <= max) from a defensive clone of items via Knuth
-// Algorithm S skip-coins inside SpanSubslice, shrinking toward items[:min].
-// Panics if min < 0 || max < min || max > len(items) or on any nil option.
+// elements (min <= k <= max) from a defensive clone of items, shrinking toward
+// items[:min]. Panics if min < 0 || max < min || max > len(items) or on any nil
+// option.
 func Subslice[E any](items []E, min, max int, opts ...LenOption) *Gen[[]E] {
 	dist := resolveLenOptions("Subslice", opts)
 	if min < 0 || max < min || max > len(items) {
@@ -826,10 +827,10 @@ func Just[V any](v V) *Gen[V] {
 	return newGen(func(*T) V { return v })
 }
 
-// Sample returns a generator selecting uniformly from a defensive clone of vals
-// (participating in runner-level WithSwarm when len(vals) >= 2 without
-// SpanBranch or recursion-depth forcing, and acting as a zero-choice singleton
-// when len(vals) == 1). Panics if len(vals) == 0.
+// Sample returns a generator selecting uniformly from a defensive clone of
+// vals, shrinking toward vals[0]. Multi-element Sample participates in
+// runner-level [WithSwarm] without recursion-depth forcing, and single-element
+// Sample acts as a zero-choice singleton. Panics if len(vals) == 0.
 func Sample[V any](vals ...V) *Gen[V] {
 	if len(vals) == 0 {
 		panic("assay: Sample requires at least one value")
@@ -857,7 +858,7 @@ type WeightedAlt[V any] struct {
 }
 
 // Alt constructs a WeightedAlt with relative weight and branch generator gen.
-// Panics if gen == nil.
+// Panics if gen is nil or uninitialized.
 func Alt[V any](weight uint32, gen *Gen[V]) WeightedAlt[V] {
 	if !gen.valid() {
 		panic("assay: Alt requires non-nil *Gen")
@@ -866,8 +867,8 @@ func Alt[V any](weight uint32, gen *Gen[V]) WeightedAlt[V] {
 }
 
 // OneOf returns a generator selecting uniformly among gens, shrinking toward
-// gens[0] (delegating directly without Choice or SpanBranch when len(gens) == 1).
-// Panics if len(gens) == 0 or any element is nil.
+// gens[0] (delegating directly to gens[0] when len(gens) == 1). Panics if
+// len(gens) == 0 or any element is nil or uninitialized.
 func OneOf[V any](gens ...*Gen[V]) *Gen[V] {
 	if len(gens) == 0 {
 		panic("assay: OneOf requires at least one *Gen")
@@ -881,8 +882,8 @@ func OneOf[V any](gens ...*Gen[V]) *Gen[V] {
 
 // Weighted returns a generator selecting among alts proportionally to their
 // weights, shrinking toward the lowest-index positive-weight arm (delegating
-// directly without Choice or SpanBranch when exactly one arm has positive
-// weight). Panics if len(alts) == 0, any alt has a nil generator, or total
+// directly to that arm when only one arm has positive weight). Panics if
+// len(alts) == 0, any alt has a nil or uninitialized generator, or total
 // weight summed in uint64 is zero.
 func Weighted[V any](alts ...WeightedAlt[V]) *Gen[V] {
 	if len(alts) == 0 {
@@ -923,8 +924,9 @@ func buildBranchGen[V any](caller string, alts []WeightedAlt[V]) *Gen[V] {
 	})
 }
 
-// Map transforms values drawn from gen via fn without emitting an extra
-// SpanDraw. Panics if gen == nil or fn == nil.
+// Map transforms values drawn from gen via fn without recording an extra
+// top-level [Gen.Draw] frame. Panics if gen is nil or uninitialized or
+// fn == nil.
 func Map[A, B any](gen *Gen[A], fn func(A) B) *Gen[B] {
 	if !gen.valid() {
 		panic("assay: Map requires non-nil *Gen")
@@ -937,10 +939,10 @@ func Map[A, B any](gen *Gen[A], fn func(A) B) *Gen[B] {
 	})
 }
 
-// Deferred constructs a recursive generator lazily resolving fn via a
-// per-instance sync.Once on first draw and wrapping each draw in a
-// SpanRecursive frame tagged with V's canonical recursive reflect.Type
-// identity. Panics if fn == nil or if fn() returns nil at draw time.
+// Deferred constructs a recursive generator that lazily resolves fn once on
+// first draw via a per-instance [sync.Once] and bounds recursion depth
+// automatically during generation and shrinking. Panics if fn == nil or if
+// fn() returns a nil or uninitialized generator at draw time.
 func Deferred[V any](fn func() *Gen[V]) *Gen[V] {
 	if fn == nil {
 		panic("assay: Deferred requires non-nil callback")

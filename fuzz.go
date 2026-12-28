@@ -10,9 +10,9 @@ import (
 )
 
 // fuzzDecoder implements split-from-both-ends deterministic []byte decoding
-// for MakeFuzz (REQ-run-makefuzz): structural/control choices consume
-// right-to-left from tail while payload values consume left-to-right from head,
-// maintaining 0 <= head <= tail <= len(buf) with zero escape framing.
+// for MakeFuzz: structural and control choices consume right-to-left from tail
+// while payload values consume left-to-right from head, maintaining
+// 0 <= head <= tail <= len(buf) with zero escape framing.
 type fuzzDecoder struct {
 	buf  []byte
 	head int
@@ -126,7 +126,7 @@ func (f *fuzzDecoder) choosePermDigit(maxDigit int64) int64 {
 
 // chooseLen decodes a variable length in [minLen, maxLen] from tail using a
 // fixed modulus (span + 1) decoupled from remaining byte count and clamps the
-// result to min(L, tail - head) (REQ-run-makefuzz).
+// result to min(L, tail - head).
 func (f *fuzzDecoder) chooseLen(minLen, maxLen int) int {
 	if minLen >= maxLen {
 		return minLen
@@ -244,9 +244,10 @@ func (f *fuzzDecoder) chooseRune(alpha ir.RuneAlphabet) rune {
 	return f.chooseSingleRuneFromHead(alpha, elemW)
 }
 
-// MakeFuzz bridges an Assay property prop into a native testing.F fuzz target
-// callback func(*testing.T, []byte) using deterministic split-from-both-ends
-// decoding (REQ-run-entrypoints, REQ-run-makefuzz). Panics if prop == nil.
+// MakeFuzz bridges an Assay property prop into a native [*testing.F] fuzz
+// target callback func(*[testing.T], []byte) using deterministic
+// split-from-both-ends decoding. Panics if prop == nil, and the returned
+// callback panics if called with a nil *[testing.T].
 func MakeFuzz(prop func(*T)) func(*testing.T, []byte) {
 	if prop == nil {
 		panic("assay: MakeFuzz requires non-nil property")

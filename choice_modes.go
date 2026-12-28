@@ -302,8 +302,8 @@ func (t *T) rewindFilterRetryState(cp filterCheckpoint, tMark int) {
 }
 
 // filterRetry is the single canonical four-mode local retry and exhaustion
-// kernel shared across Filter, UniqueSlice, UniqueSliceBy, and MapOf
-// (REQ-eng-filter-modes). Every unaccepted attempt that records no new failure,
+// kernel shared across Filter, UniqueSlice, UniqueSliceBy, and MapOf. Every
+// unaccepted attempt that records no new failure,
 // panic, or unexpected runtime.Goexit() rolls back speculative logs, Verdict
 // overrides, labels, targets, OnFailure callbacks, draw captures/counts, and
 // Driver phases/telemetry (retaining Cleanup callbacks and retaining strictly

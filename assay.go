@@ -1,14 +1,3 @@
-// Package assay provides standard-library-only property-based testing, finite
-// domain exhaustion, deterministic fixpoint counterexample shrinking, targeted
-// simulated annealing, native fuzzing integration, and typed model-based
-// state-machine verification for Go.
-//
-// All generation, exhaustion, targeted search, shrinking, and strict replay
-// operate over one typed Choice-Sequence and Span-Tree intermediate
-// representation backed by a path-compressed Patricia ChoiceTree. Every
-// production package in the module maintains zero init() functions, zero
-// non-blank package-level variable declarations, zero wall-clock or ambient
-// filesystem reads, and safe execution inside testing/synctest bubbles.
 package assay
 
 import (
@@ -23,8 +12,8 @@ import (
 	"github.com/greatliontech/assay/internal/shrink"
 )
 
-// TB is the narrow 15-method testing interface natively satisfied by
-// *testing.T, *testing.B, *testing.F, and *assay.T.
+// TB is the narrow 15-method testing interface satisfied by [*testing.T],
+// [*testing.B], [*testing.F], and *[T].
 type TB interface {
 	Helper()
 	Name() string
@@ -44,37 +33,48 @@ type TB interface {
 }
 
 // DriverStats reports aggregated state-machine telemetry across non-discarded
-// search trials or single-trial ASSAY_REPLAY.
+// search or ASSAY_REPLAY trials.
 type DriverStats struct {
-	Executed   map[string]int
+	// Executed counts completed operation executions by operation name.
+	Executed map[string]int
+	// Ineligible counts false precondition evaluations on positive-weight operations by operation name (excluding static zero-weight operations and [WithSwarm] masking).
 	Ineligible map[string]int
+	// EarlyStops counts sequences that stopped early after reaching minimum steps because no operation remained eligible.
 	EarlyStops int
 }
 
-// Stats summarizes a completed Check invocation.
+// Stats summarizes a completed [Check] invocation.
 type Stats struct {
-	Checks       int
-	Discards     int
-	Exhausted    bool
-	Seed         uint64
+	// Checks is the number of non-discarded search or ASSAY_REPLAY trials executed.
+	Checks int
+	// Discards is the number of discarded search or ASSAY_REPLAY trials executed.
+	Discards int
+	// Exhausted reports whether the finite choice space was completely explored (always false during ASSAY_REPLAY).
+	Exhausted bool
+	// Seed is the root seed used for the run (derived deterministically by default, pinned via [WithSeed] or ASSAY_SEED, or drawn via ASSAY_SEED=random).
+	Seed uint64
+	// ShrinkTrials is the number of candidate trials evaluated during shrinking.
 	ShrinkTrials int
-	Labels       map[string]int
-	Targets      map[string]float64
-	Driver       DriverStats
+	// Labels maps each [T.Classify] or [T.Event] label to its hit count across non-discarded search or ASSAY_REPLAY trials.
+	Labels map[string]int
+	// Targets maps each [T.Target] label to its highest non-NaN score across non-discarded search trials (nil when unused or during ASSAY_REPLAY).
+	Targets map[string]float64
+	// Driver holds aggregated state-machine telemetry across non-discarded search or ASSAY_REPLAY trials.
+	Driver DriverStats
 }
 
-// Option configures Check or AssertShrinks. Option is a sealed interface.
+// Option configures [Check] or [AssertShrinks]. Option is a sealed interface.
 type Option interface {
 	applyRunOption(*runConfig)
 }
 
-// DriverOption configures NewDriver. DriverOption is a sealed interface.
+// DriverOption configures [NewDriver]. DriverOption is a sealed interface.
 type DriverOption interface {
 	applyDriverOption(*driverConfig)
 }
 
 // SwarmOption is the compile-time sealed option interface returned by
-// WithSwarm(), accepted by Check, AssertShrinks, and NewDriver.
+// [WithSwarm], accepted by [Check], [AssertShrinks], and [NewDriver].
 type SwarmOption interface {
 	Option
 	DriverOption
@@ -93,8 +93,8 @@ func (swarmOpt) sealSwarmOption()                    {}
 
 var _ SwarmOption = swarmOpt{}
 
-// WithChecks sets the target number of non-discarded passing trials in AUTO
-// mode (default 100). Panics if n <= 0.
+// WithChecks sets the target number of non-discarded passing trials in default
+// search mode (default 100). Panics if n <= 0.
 func WithChecks(n int) Option {
 	if n <= 0 {
 		panic("assay: WithChecks requires n > 0")
@@ -114,7 +114,7 @@ func WithSeed(seed uint64) Option {
 }
 
 // WithShrinkTrials sets the deterministic shrink candidate trial budget
-// (default 2000; 0 disables shrinking). Panics if n < 0.
+// (default 2000, where 0 disables shrinking). Panics if n < 0.
 func WithShrinkTrials(n int) Option {
 	if n < 0 {
 		panic("assay: WithShrinkTrials requires n >= 0")
@@ -140,7 +140,7 @@ func WithMinChecks(m int) Option {
 	})
 }
 
-// MustExhaust requires Check to exhaust the entire finite choice space within
+// MustExhaust requires [Check] to exhaust the entire finite choice space within
 // at most maxCases total executed trials (Checks + Discards). Panics if
 // maxCases <= 0.
 func MustExhaust(maxCases int) Option {
@@ -153,9 +153,9 @@ func MustExhaust(maxCases int) Option {
 	})
 }
 
-// WithSwarm enables per-trial generation-time Swarm subset masking in AUTO
-// mode across multi-element Sample, multi-arm OneOf/Weighted, and Driver
-// instances (or per-driver when passed to NewDriver).
+// WithSwarm enables per-trial generation-time subset masking in default search
+// mode across multi-element [Sample], multi-arm [OneOf] and [Weighted], and
+// [Driver] instances (or per-driver when passed to [NewDriver]).
 func WithSwarm() SwarmOption {
 	return swarmOpt{}
 }
@@ -168,8 +168,8 @@ func WithEagerRepro() Option {
 	})
 }
 
-// WithEagerOutput directs per-trial eager headers and FlushRepro output to w
-// (defaulting to os.Stderr) without implicitly enabling per-trial headers.
+// WithEagerOutput directs per-trial eager headers and [T.FlushRepro] output to
+// w (defaulting to [os.Stderr]) without implicitly enabling per-trial headers.
 // Panics if w == nil.
 func WithEagerOutput(w io.Writer) Option {
 	if w == nil {
@@ -181,7 +181,7 @@ func WithEagerOutput(w io.Writer) Option {
 }
 
 // WithEnv supplies the environment lookup function used to read ASSAY_*
-// variables (defaulting to os.LookupEnv). Passing nil evaluates an empty
+// variables (defaulting to [os.LookupEnv]). Passing nil evaluates an empty
 // environment.
 func WithEnv(lookup func(string) (string, bool)) Option {
 	return funcRunOption(func(cfg *runConfig) {
@@ -231,8 +231,8 @@ func (g *Gen[V]) valid() bool {
 	return g != nil && g.draw != nil
 }
 
-// Custom constructs a generator from fn without emitting an extra SpanDraw
-// beyond any enclosing Draw or combinator span. Panics if fn == nil.
+// Custom constructs a generator from fn without recording an extra top-level
+// [Gen.Draw] frame. Panics if fn == nil.
 func Custom[V any](fn func(*T) V) *Gen[V] {
 	if fn == nil {
 		panic("assay: Custom requires non-nil callback")
@@ -240,9 +240,12 @@ func Custom[V any](fn func(*T) V) *Gen[V] {
 	return newGen(fn)
 }
 
-// Draw evaluates g inside t within a SpanDraw scope. Depth-0 SpanDraw scopes
-// are formatted on the final minimized counterexample. Panics if g == nil,
-// t == nil, or label is not valid UTF-8.
+// Draw generates a value from g inside t under label. Top-level Draw calls
+// (outside nested Draw calls or [InputOp] input generation) are formatted on
+// the final minimized counterexample. Fails immediately as a non-shrinkable
+// contract error if called inside a [Driver] executor or invariant callback.
+// Panics if g is nil or uninitialized, t is nil or inactive, or label is not
+// valid UTF-8.
 func (g *Gen[V]) Draw(t *T, label string) V {
 	if !g.valid() {
 		panic("assay: Draw called on nil or uninitialized *Gen")
@@ -281,7 +284,8 @@ func (g *Gen[V]) Draw(t *T, label string) V {
 }
 
 // Filter returns a new generator yielding values from g satisfying pred under
-// mode-sound local retry and exhaustion rules. Panics if g == nil or pred == nil.
+// mode-sound local retry and exhaustion rules. Panics if g is nil or
+// uninitialized or pred == nil.
 func (g *Gen[V]) Filter(pred func(V) bool) *Gen[V] {
 	if !g.valid() {
 		panic("assay: Filter called on nil or uninitialized *Gen")

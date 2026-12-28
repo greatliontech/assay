@@ -3,11 +3,14 @@ package assay
 import (
 	"fmt"
 	"go/ast"
+	"go/doc"
+	"go/doc/comment"
 	"go/importer"
 	"go/parser"
 	"go/token"
 	"go/types"
 	"io/fs"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"os"
@@ -19,6 +22,7 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/greatliontech/assay/internal/choicetree"
 	"github.com/greatliontech/assay/internal/ir"
@@ -354,8 +358,8 @@ func TestInternalHelperTotalityAndEdgeContracts(t *testing.T) {
 			atRew.drawCalls, atRew.capturedDraws)
 	}
 
-	// Single-trial ASSAY_REPLAY failure rendering omits check-count/shrink summary (REQ-run-eager-and-rendering)
-	// and rolls back speculative capturedDraws during prefix post-EOF Filter retries (REQ-eng-filter-modes).
+	// Single-trial ASSAY_REPLAY failure rendering omits check-count/shrink summary
+	// and rolls back speculative capturedDraws during prefix post-EOF Filter retries.
 	var capPrefID ir.TargetID
 	runPrefReplayProp := func(tb TB, env map[string]string) {
 		Check(tb, func(at *T) {
@@ -466,8 +470,8 @@ type (
 )
 
 func TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract(t *testing.T) {
-	// 1. Closed 12x12 compile-time option subtyping adjacency matrix (REQ-gen-options-sealing, REQ-run-tb-surface)
-	//    plus closed 17x12 concrete-option & static-signature verification (REQ-arch-packages).
+	// 1. Closed 12x12 compile-time option subtyping adjacency matrix
+	//    plus closed 27x12 concrete-option & static-signature verification.
 	tRunOpt := reflect.TypeFor[Option]()
 	tDrvOpt := reflect.TypeFor[DriverOption]()
 	tSwarmOpt := reflect.TypeFor[SwarmOption]()
@@ -668,7 +672,7 @@ func TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract(t *testing.T) 
 	spyClone.requirePass(t)
 
 	// 1-arm OneOf(Deferred(...)) and Weighted(Alt(1, Deferred(...))) unwrap d.draw directly,
-	// dropping the outer *Gen[V] reference; Deferred's closure MUST retain its GenID anchor
+	// dropping the outer *Gen[V] reference, so Deferred's closure MUST retain its GenID anchor
 	// across GC cycles via runtime.KeepAlive so SpanRecursive EventMeta.GenID() values never
 	// collide via recycled tiny-allocator addresses.
 	wrappedDefs := make([]*Gen[int], 64)
@@ -695,7 +699,7 @@ func TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract(t *testing.T) 
 				at.Fatalf("wrapped Deferred #%d drew %d, want %d", idx, got, idx)
 			}
 			runtime.GC()
-			// tape[mark] is SpanDraw; tape[mark+1] is SpanRecursive carrying RecursiveMeta(genID).
+			// tape[mark] is SpanDraw and tape[mark+1] is SpanRecursive carrying RecursiveMeta(genID).
 			gid := at.tape.MetaAt(mark + 1).GenID()
 			if gid == 0 {
 				at.Fatalf("wrapped Deferred #%d recorded zero GenID", idx)
@@ -1000,6 +1004,8 @@ type moduleCorpusSnapshot struct {
 	hasVendor    bool
 	nestedGoMods []string
 	license      string
+	readmeText   string
+	specDocs     map[string]string
 	pkgs         map[string]*parsedPkgSnapshot
 }
 
@@ -1024,6 +1030,26 @@ func loadRealModuleCorpus(t *testing.T, rootDir string) *moduleCorpusSnapshot {
 	licBytes, err := os.ReadFile(filepath.Join(rootDir, "LICENSE"))
 	if err != nil {
 		t.Fatalf("read LICENSE: %v", err)
+	}
+	readmeBytes, err := os.ReadFile(filepath.Join(rootDir, "README.md"))
+	if err != nil {
+		t.Fatalf("read README.md: %v", err)
+	}
+	specsDir := filepath.Join(rootDir, "docs", "specs")
+	specEntries, err := os.ReadDir(specsDir)
+	if err != nil {
+		t.Fatalf("read docs/specs: %v", err)
+	}
+	specDocs := make(map[string]string)
+	for _, se := range specEntries {
+		if se.IsDir() || !strings.HasSuffix(se.Name(), ".md") {
+			continue
+		}
+		sb, serr := os.ReadFile(filepath.Join(specsDir, se.Name()))
+		if serr != nil {
+			t.Fatalf("read docs/specs/%s: %v", se.Name(), serr)
+		}
+		specDocs[se.Name()] = string(sb)
 	}
 	_, goSumErr := os.Stat(filepath.Join(rootDir, "go.sum"))
 	_, vendorErr := os.Stat(filepath.Join(rootDir, "vendor"))
@@ -1123,6 +1149,8 @@ func loadRealModuleCorpus(t *testing.T, rootDir string) *moduleCorpusSnapshot {
 		hasVendor:    vendorErr == nil,
 		nestedGoMods: nestedGoMods,
 		license:      string(licBytes),
+		readmeText:   string(readmeBytes),
+		specDocs:     specDocs,
 		pkgs:         pkgs,
 	}
 }
@@ -1154,6 +1182,8 @@ func cloneModuleCorpus(src *moduleCorpusSnapshot) *moduleCorpusSnapshot {
 		hasVendor:    src.hasVendor,
 		nestedGoMods: slices.Clone(src.nestedGoMods),
 		license:      src.license,
+		readmeText:   src.readmeText,
+		specDocs:     maps.Clone(src.specDocs),
 		pkgs:         make(map[string]*parsedPkgSnapshot, len(src.pkgs)),
 	}
 	for k, p := range src.pkgs {
@@ -1460,7 +1490,7 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 	stdTestingTBIface := stdTestingPkg.Scope().Lookup("TB").Type().Underlying().(*types.Interface)
 
 	// 1. Exact package-level exported symbol sets and zero unexported return types
-	//    across every exported function and method (REQ-arch-packages, REQ-arch-scope).
+	//    across every exported function and method.
 	wantAssayExports := []string{
 		"ASCII", "AdversarialUTF8", "Alphabet", "Alt", "AssertShrinks",
 		"Bool", "BoundaryLen", "ByteAlphabet", "ByteRange", "Bytes", "BytesOption",
@@ -1550,8 +1580,7 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		}
 	}
 
-	// 2. Closed struct-field & exported method-set closure across every exported named type in assay and assay/law
-	//    (REQ-arch-scope, REQ-run-tb-surface, REQ-state-ops, REQ-law-codecs).
+	// 2. Closed struct-field & exported method-set closure across every exported named type in assay and assay/law.
 	for _, opaqueName := range []string{"T", "Gen", "Driver", "UnitOp", "InputOp", "Plan", "Step", "Call", "WeightedAlt"} {
 		st, ok := assayScope.Lookup(opaqueName).Type().Underlying().(*types.Struct)
 		if !ok {
@@ -1715,7 +1744,7 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		return fmt.Errorf("REQ-gen-bool-int-frac: Integer union terms = %v, want %v", gotIntTerms, wantIntTerms)
 	}
 
-	// 3. TB, *T, and testing.TB exclusion proofs (REQ-run-tb-surface).
+	// 3. TB, *T, and testing.TB exclusion proofs.
 	tbNamed := assayScope.Lookup("TB").Type()
 	tbIface := tbNamed.Underlying().(*types.Interface)
 	tNamed := assayScope.Lookup("T").Type()
@@ -1769,7 +1798,7 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 	}
 
 	// 4. Complete 12-interface sealed option subtyping matrix, closed 27 option constructors,
-	//    and closed 16 variadic option consumers (REQ-run-tb-surface, REQ-gen-options-sealing).
+	//    and closed 16 variadic option consumers.
 	optIfaceNames := []string{
 		"Option", "DriverOption", "SwarmOption",
 		"IntOption", "FloatOption", "FloatRangeOption",
@@ -1918,7 +1947,7 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		}
 	}
 
-	// 5. Complete REQ-state-ops static proofs: constructors, Operation subtyping, lexical model isolation,
+	// 5. Complete state-machine operation static proofs: constructors, Operation subtyping, lexical model isolation,
 	//    UnitOp/InputOp modifiers, and distinct Call vs Step surfaces.
 	genNamed := assayScope.Lookup("Gen").Type().(*types.Named)
 	drvNamed := assayScope.Lookup("Driver").Type().(*types.Named)
@@ -2391,10 +2420,11 @@ func isTrackedAuthorityTypeWith(t types.Type, stdTestingTBIface *types.Interface
 }
 
 func isInModulePkgPath(p string) bool {
+	p = strings.TrimSuffix(p, "_test")
 	return p == assayModulePath || strings.HasPrefix(p, assayModulePath+"/")
 }
 
-func isCanonicalSpyType(t types.Type) bool {
+func isInternalSpyType(t types.Type) bool {
 	named, ok := types.Unalias(t).(*types.Named)
 	if !ok || named.Origin().Obj() == nil {
 		return false
@@ -2404,18 +2434,32 @@ func isCanonicalSpyType(t types.Type) bool {
 		(obj.Name() == "spyTB" || obj.Name() == "nonExitingTB")
 }
 
-func isCanonicalSpyOrPtr(t types.Type) bool {
+func isInternalSpyOrPtr(t types.Type) bool {
 	if t == nil {
 		return false
 	}
 	ut := types.Unalias(t)
-	if isCanonicalSpyType(ut) {
+	if isInternalSpyType(ut) {
 		return true
 	}
 	if p, isPtr := ut.(*types.Pointer); isPtr {
-		return isCanonicalSpyType(p.Elem())
+		return isInternalSpyType(p.Elem())
 	}
 	return false
+}
+
+func isCanonicalSpyType(t types.Type) bool {
+	if isInternalSpyType(t) {
+		return true
+	}
+	named, ok := types.Unalias(t).(*types.Named)
+	if !ok || named.Origin().Obj() == nil {
+		return false
+	}
+	obj := named.Origin().Obj()
+	return obj.Pkg() != nil &&
+		(obj.Pkg().Path() == assayModulePath+"_test" || obj.Pkg().Path() == lawPkgPath+"_test") &&
+		obj.Name() == "exampleTB"
 }
 
 func buildSuiteCallGraph(
@@ -2862,6 +2906,303 @@ func buildSuiteCallGraph(
 	return g
 }
 
+func typeContainsTrackedAuthorityWith(t types.Type, stdTestingTBIface *types.Interface, seen map[types.Type]bool) bool {
+	if t == nil || seen[t] {
+		return false
+	}
+	if isTrackedAuthorityTypeWith(t, stdTestingTBIface) {
+		return true
+	}
+	seen[t] = true
+	switch tt := t.(type) {
+	case *types.TypeParam:
+		return typeContainsTrackedAuthorityWith(tt.Constraint(), stdTestingTBIface, seen)
+	case *types.Tuple:
+		for i := 0; i < tt.Len(); i++ {
+			if typeContainsTrackedAuthorityWith(tt.At(i).Type(), stdTestingTBIface, seen) {
+				return true
+			}
+		}
+		return false
+	case *types.Alias:
+		if targs := tt.TypeArgs(); targs != nil {
+			for i := 0; i < targs.Len(); i++ {
+				if typeContainsTrackedAuthorityWith(targs.At(i), stdTestingTBIface, seen) {
+					return true
+				}
+			}
+		}
+		return typeContainsTrackedAuthorityWith(types.Unalias(tt), stdTestingTBIface, seen)
+	case *types.Named:
+		if isCanonicalSpyType(tt) {
+			return false
+		}
+		if targs := tt.TypeArgs(); targs != nil {
+			for i := 0; i < targs.Len(); i++ {
+				if typeContainsTrackedAuthorityWith(targs.At(i), stdTestingTBIface, seen) {
+					return true
+				}
+			}
+		}
+		return typeContainsTrackedAuthorityWith(tt.Underlying(), stdTestingTBIface, seen)
+	case *types.Pointer:
+		return typeContainsTrackedAuthorityWith(tt.Elem(), stdTestingTBIface, seen)
+	case *types.Slice:
+		return typeContainsTrackedAuthorityWith(tt.Elem(), stdTestingTBIface, seen)
+	case *types.Array:
+		return typeContainsTrackedAuthorityWith(tt.Elem(), stdTestingTBIface, seen)
+	case *types.Chan:
+		return typeContainsTrackedAuthorityWith(tt.Elem(), stdTestingTBIface, seen)
+	case *types.Map:
+		return typeContainsTrackedAuthorityWith(tt.Key(), stdTestingTBIface, seen) ||
+			typeContainsTrackedAuthorityWith(tt.Elem(), stdTestingTBIface, seen)
+	case *types.Struct:
+		for i := 0; i < tt.NumFields(); i++ {
+			if typeContainsTrackedAuthorityWith(tt.Field(i).Type(), stdTestingTBIface, seen) {
+				return true
+			}
+		}
+		return false
+	case *types.Interface:
+		for i := 0; i < tt.NumMethods(); i++ {
+			if typeContainsTrackedAuthorityWith(tt.Method(i).Type(), stdTestingTBIface, seen) {
+				return true
+			}
+		}
+		for i := 0; i < tt.NumEmbeddeds(); i++ {
+			if typeContainsTrackedAuthorityWith(tt.EmbeddedType(i), stdTestingTBIface, seen) {
+				return true
+			}
+		}
+		return false
+	case *types.Union:
+		for i := 0; i < tt.Len(); i++ {
+			if typeContainsTrackedAuthorityWith(tt.Term(i).Type(), stdTestingTBIface, seen) {
+				return true
+			}
+		}
+		return false
+	case *types.Signature:
+		for i := 0; i < tt.Params().Len(); i++ {
+			if typeContainsTrackedAuthorityWith(tt.Params().At(i).Type(), stdTestingTBIface, seen) {
+				return true
+			}
+		}
+		for i := 0; i < tt.Results().Len(); i++ {
+			if typeContainsTrackedAuthorityWith(tt.Results().At(i).Type(), stdTestingTBIface, seen) {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+func typeContainsCallableOrIface(t types.Type, seen map[types.Type]bool) bool {
+	if t == nil || seen[t] {
+		return false
+	}
+	seen[t] = true
+	if al, isAlias := t.(*types.Alias); isAlias {
+		if targs := al.TypeArgs(); targs != nil {
+			for i := 0; i < targs.Len(); i++ {
+				if typeContainsCallableOrIface(targs.At(i), seen) {
+					return true
+				}
+			}
+		}
+		return typeContainsCallableOrIface(types.Unalias(al), seen)
+	}
+	switch tt := t.(type) {
+	case *types.Signature, *types.Interface:
+		return true
+	case *types.Named:
+		if targs := tt.TypeArgs(); targs != nil {
+			for i := 0; i < targs.Len(); i++ {
+				if typeContainsCallableOrIface(targs.At(i), seen) {
+					return true
+				}
+			}
+		}
+		return typeContainsCallableOrIface(tt.Underlying(), seen)
+	case *types.Pointer:
+		return typeContainsCallableOrIface(tt.Elem(), seen)
+	case *types.Slice:
+		return typeContainsCallableOrIface(tt.Elem(), seen)
+	case *types.Array:
+		return typeContainsCallableOrIface(tt.Elem(), seen)
+	case *types.Chan:
+		return typeContainsCallableOrIface(tt.Elem(), seen)
+	case *types.Map:
+		return typeContainsCallableOrIface(tt.Key(), seen) || typeContainsCallableOrIface(tt.Elem(), seen)
+	case *types.Struct:
+		for i := 0; i < tt.NumFields(); i++ {
+			if typeContainsCallableOrIface(tt.Field(i).Type(), seen) {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+func checkExampleTBStructLayout(st *types.Struct, stdTestingTBIface *types.Interface) (types.Object, error) {
+	var cleanupsFieldObj types.Object
+	for i := 0; i < st.NumFields(); i++ {
+		f := st.Field(i)
+		if f.Name() == "cleanups" {
+			cleanupsFieldObj = normalizeGraphObj(f)
+			sl, ok := f.Type().(*types.Slice)
+			var sig types.Type
+			if ok {
+				sig = sl.Elem()
+			}
+			fnSig, isSig := sig.(*types.Signature)
+			if !isSig || fnSig.Params().Len() != 0 || fnSig.Results().Len() != 0 {
+				return nil, fmt.Errorf("exampleTB.cleanups must have exact type []func(), got %s", f.Type())
+			}
+			continue
+		}
+		if f.Name() == "parent" || f.Name() == "ctx" || typeContainsTrackedAuthorityWith(f.Type(), stdTestingTBIface, make(map[types.Type]bool)) {
+			return nil, fmt.Errorf("exampleTB field %s (%s) must not carry testing.TB or outer authority", f.Name(), f.Type())
+		}
+		if typeContainsCallableOrIface(f.Type(), make(map[types.Type]bool)) {
+			return nil, fmt.Errorf("exampleTB field %s (%s) must not hold callbacks or interfaces", f.Name(), f.Type())
+		}
+	}
+	return cleanupsFieldObj, nil
+}
+
+func auditSpyCleanupBody(
+	fset *token.FileSet,
+	tInfo *types.Info,
+	recvName string,
+	cleanupMethodObj types.Object,
+	graph *suiteCallGraph,
+) error {
+	if cleanupMethodObj == nil {
+		return nil
+	}
+	clnDecl := graph.funcDecls[cleanupMethodObj]
+	if clnDecl == nil || clnDecl.Body == nil {
+		return fmt.Errorf("REQ-harn-stratification: missing (*%s).Cleanup declaration", recvName)
+	}
+	var clnBodyErr error
+	ast.Inspect(clnDecl.Body, func(n ast.Node) bool {
+		if clnBodyErr != nil || n == nil {
+			return false
+		}
+		ce, isCall := n.(*ast.CallExpr)
+		if !isCall || tInfo.Types[ce.Fun].IsType() {
+			return true
+		}
+		id := resolveExprIdent(ce.Fun)
+		var u types.Object
+		if id != nil {
+			u = normalizeGraphObj(tInfo.Uses[id])
+		}
+		allowedCleanupCall := false
+		switch callee := u.(type) {
+		case *types.Builtin:
+			allowedCleanupCall = callee.Name() == "append" || callee.Name() == "panic"
+		case *types.Func:
+			if callee.Pkg() != nil && callee.Pkg().Path() == "sync" &&
+				(callee.Name() == "Lock" || callee.Name() == "Unlock") {
+				allowedCleanupCall = true
+			}
+		}
+		if !allowedCleanupCall {
+			clnBodyErr = fmt.Errorf("REQ-harn-stratification: (*%s).Cleanup (%s) executes disallowed call (only sync.Mutex Lock/Unlock, append, and panic permitted)",
+				recvName, fset.Position(ce.Pos()))
+			return false
+		}
+		return true
+	})
+	return clnBodyErr
+}
+
+func auditSpyTBMethodGraphPurity(
+	fset *token.FileSet,
+	recvName string,
+	suitePkgPath string,
+	tInfo *types.Info,
+	graph *suiteCallGraph,
+	roots []types.Object,
+	cleanupMethodObj types.Object,
+	cleanupsFieldObj types.Object,
+	contextMethodObj types.Object,
+	ctxFieldObj types.Object,
+) error {
+	for _, root := range roots {
+		seen := map[types.Object]bool{root: true}
+		q := []types.Object{root}
+		for len(q) > 0 {
+			cur := q[0]
+			q = q[1:]
+			if desc, bad := graph.verdictForwarders[cur]; bad {
+				return fmt.Errorf("REQ-harn-stratification: Level-2 assay.TB method %s (%s) forwards verdict authority (%s)",
+					suitePkgPath, root.Name(), desc)
+			}
+			if vObj, isVar := cur.(*types.Var); isVar && !vObj.IsField() && vObj.Pkg() != nil && vObj.Parent() == vObj.Pkg().Scope() {
+				return fmt.Errorf("REQ-harn-stratification: Level-2 assay.TB method %s (%s) accesses package-scope var %s.%s",
+					suitePkgPath, root.Name(), vObj.Pkg().Path(), vObj.Name())
+			}
+			if fnDecl := graph.funcDecls[cur]; fnDecl != nil && fnDecl.Body != nil {
+				var dynCallErr error
+				ast.Inspect(fnDecl.Body, func(n ast.Node) bool {
+					if dynCallErr != nil || n == nil {
+						return false
+					}
+					ce, isCall := n.(*ast.CallExpr)
+					if !isCall || tInfo.Types[ce.Fun].IsType() {
+						return true
+					}
+					id := resolveExprIdent(ce.Fun)
+					var u types.Object
+					if id != nil {
+						u = normalizeGraphObj(tInfo.Uses[id])
+					}
+					switch u.(type) {
+					case *types.Func, *types.Builtin:
+						return true
+					default:
+						dynCallErr = fmt.Errorf("REQ-harn-stratification: Level-2 assay.TB method %s (%s -> %s at %s) invokes dynamic closure or variable callback",
+							suitePkgPath, root.Name(), cur.Name(), fset.Position(ce.Pos()))
+						return false
+					}
+				})
+				if dynCallErr != nil {
+					return dynCallErr
+				}
+			}
+			for _, nxt := range graph.edges[cur] {
+				if nxt == nil {
+					continue
+				}
+				if root != cleanupMethodObj &&
+					((cleanupsFieldObj != nil && nxt == cleanupsFieldObj) ||
+						(cleanupMethodObj != nil && nxt == cleanupMethodObj)) {
+					return fmt.Errorf("REQ-harn-stratification: Level-2 assay.TB method %s (%s) accesses %s.cleanups or (*%s).Cleanup outside Cleanup",
+						suitePkgPath, root.Name(), recvName, recvName)
+				}
+				if root != contextMethodObj &&
+					((ctxFieldObj != nil && nxt == ctxFieldObj) ||
+						(contextMethodObj != nil && nxt == contextMethodObj)) {
+					return fmt.Errorf("REQ-harn-stratification: Level-2 assay.TB method %s (%s) accesses %s.ctx or (*%s).Context outside Context",
+						suitePkgPath, root.Name(), recvName, recvName)
+				}
+				if !seen[nxt] {
+					seen[nxt] = true
+					q = append(q, nxt)
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func auditLevel2OuterAuthority(
 	fset *token.FileSet,
 	suitePkgPath string,
@@ -2927,102 +3268,13 @@ func auditLevel2OuterAuthority(
 
 	isCanonicalSpyNamed := isCanonicalSpyType
 
-	var typeContainsTrackedAuthority func(t types.Type, seen map[types.Type]bool) bool
-	typeContainsTrackedAuthority = func(t types.Type, seen map[types.Type]bool) bool {
-		if t == nil || seen[t] {
-			return false
-		}
-		if isTrackedAuthorityType(t) {
-			return true
-		}
-		seen[t] = true
-		switch tt := t.(type) {
-		case *types.TypeParam:
-			return typeContainsTrackedAuthority(tt.Constraint(), seen)
-		case *types.Tuple:
-			for i := 0; i < tt.Len(); i++ {
-				if typeContainsTrackedAuthority(tt.At(i).Type(), seen) {
-					return true
-				}
-			}
-			return false
-		case *types.Alias:
-			if targs := tt.TypeArgs(); targs != nil {
-				for i := 0; i < targs.Len(); i++ {
-					if typeContainsTrackedAuthority(targs.At(i), seen) {
-						return true
-					}
-				}
-			}
-			return typeContainsTrackedAuthority(types.Unalias(tt), seen)
-		case *types.Named:
-			if isCanonicalSpyNamed(tt) {
-				return false
-			}
-			if targs := tt.TypeArgs(); targs != nil {
-				for i := 0; i < targs.Len(); i++ {
-					if typeContainsTrackedAuthority(targs.At(i), seen) {
-						return true
-					}
-				}
-			}
-			return typeContainsTrackedAuthority(tt.Underlying(), seen)
-		case *types.Pointer:
-			return typeContainsTrackedAuthority(tt.Elem(), seen)
-		case *types.Slice:
-			return typeContainsTrackedAuthority(tt.Elem(), seen)
-		case *types.Array:
-			return typeContainsTrackedAuthority(tt.Elem(), seen)
-		case *types.Chan:
-			return typeContainsTrackedAuthority(tt.Elem(), seen)
-		case *types.Map:
-			return typeContainsTrackedAuthority(tt.Key(), seen) || typeContainsTrackedAuthority(tt.Elem(), seen)
-		case *types.Struct:
-			for i := 0; i < tt.NumFields(); i++ {
-				if typeContainsTrackedAuthority(tt.Field(i).Type(), seen) {
-					return true
-				}
-			}
-			return false
-		case *types.Interface:
-			for i := 0; i < tt.NumMethods(); i++ {
-				if typeContainsTrackedAuthority(tt.Method(i).Type(), seen) {
-					return true
-				}
-			}
-			for i := 0; i < tt.NumEmbeddeds(); i++ {
-				if typeContainsTrackedAuthority(tt.EmbeddedType(i), seen) {
-					return true
-				}
-			}
-			return false
-		case *types.Union:
-			for i := 0; i < tt.Len(); i++ {
-				if typeContainsTrackedAuthority(tt.Term(i).Type(), seen) {
-					return true
-				}
-			}
-			return false
-		case *types.Signature:
-			for i := 0; i < tt.Params().Len(); i++ {
-				if typeContainsTrackedAuthority(tt.Params().At(i).Type(), seen) {
-					return true
-				}
-			}
-			for i := 0; i < tt.Results().Len(); i++ {
-				if typeContainsTrackedAuthority(tt.Results().At(i).Type(), seen) {
-					return true
-				}
-			}
-			return false
-		default:
-			return false
-		}
+	typeContainsTrackedAuthority := func(t types.Type, seen map[types.Type]bool) bool {
+		return typeContainsTrackedAuthorityWith(t, stdTestingTBIface, seen)
 	}
 
 	// Forbid compound data carriers (slices, arrays, maps, channels, pointers-to-authority,
 	// non-spyTB structs, multi-value tuples) and authority-producing function return signatures
-	// anywhere in Level-2 test files, while allowing function parameters to consume scalar
+	// anywhere in root runner test files, while allowing function parameters to consume scalar
 	// authority downward (e.g. func(*testing.T, ...)).
 	var typeCarriesStoredOrReturnedAuthority func(t types.Type, seen map[types.Type]bool) bool
 	slotHasAuthority := func(u types.Type, seen map[types.Type]bool) bool {
@@ -3123,62 +3375,13 @@ func auditLevel2OuterAuthority(
 		}
 	}
 
-	var typeContainsCallableOrIface func(t types.Type, seen map[types.Type]bool) bool
-	typeContainsCallableOrIface = func(t types.Type, seen map[types.Type]bool) bool {
-		if t == nil || seen[t] {
-			return false
-		}
-		seen[t] = true
-		if al, isAlias := t.(*types.Alias); isAlias {
-			if targs := al.TypeArgs(); targs != nil {
-				for i := 0; i < targs.Len(); i++ {
-					if typeContainsCallableOrIface(targs.At(i), seen) {
-						return true
-					}
-				}
-			}
-			return typeContainsCallableOrIface(types.Unalias(al), seen)
-		}
-		switch tt := t.(type) {
-		case *types.Signature, *types.Interface:
-			return true
-		case *types.Named:
-			if targs := tt.TypeArgs(); targs != nil {
-				for i := 0; i < targs.Len(); i++ {
-					if typeContainsCallableOrIface(targs.At(i), seen) {
-						return true
-					}
-				}
-			}
-			return typeContainsCallableOrIface(tt.Underlying(), seen)
-		case *types.Pointer:
-			return typeContainsCallableOrIface(tt.Elem(), seen)
-		case *types.Slice:
-			return typeContainsCallableOrIface(tt.Elem(), seen)
-		case *types.Array:
-			return typeContainsCallableOrIface(tt.Elem(), seen)
-		case *types.Chan:
-			return typeContainsCallableOrIface(tt.Elem(), seen)
-		case *types.Map:
-			return typeContainsCallableOrIface(tt.Key(), seen) || typeContainsCallableOrIface(tt.Elem(), seen)
-		case *types.Struct:
-			for i := 0; i < tt.NumFields(); i++ {
-				if typeContainsCallableOrIface(tt.Field(i).Type(), seen) {
-					return true
-				}
-			}
-			return false
-		default:
-			return false
-		}
-	}
-
 	var (
 		spyParentFieldObj   types.Object
 		spyCtxFieldObj      types.Object
 		spyContextMethodObj types.Object
 		spyCleanupsFieldObj types.Object
 		spyCleanupMethodObj types.Object
+		spyCleanupRecvName  string
 	)
 	checkCanonicalSpyStructLayout := func(name string, st *types.Struct) error {
 		switch name {
@@ -3289,6 +3492,9 @@ func auditLevel2OuterAuthority(
 	var assayTBImplRoots []types.Object
 
 	for _, fn := range sortedNames {
+		if fn == "example_test.go" {
+			continue
+		}
 		af := testOnlyFiles[fn]
 		directCalleeIdents := make(map[*ast.Ident]bool)
 
@@ -3311,9 +3517,9 @@ func auditLevel2OuterAuthority(
 				if tn, ok := tInfo.Defs[x.Name].(*types.TypeName); ok && tn != nil {
 					instT := instGenericWithOwnTypeParams(tn.Type())
 					if types.Implements(instT, assayTBIface) || types.Implements(types.NewPointer(instT), assayTBIface) {
-						if suitePkgPath != assayModulePath || (tn.Name() != "spyTB" && tn.Name() != "nonExitingTB") ||
-							tn.IsAlias() || x.TypeParams != nil {
-							preErr = fmt.Errorf("REQ-harn-stratification: Level-2 test %s (%s) defines disallowed assay.TB implementation %s (only non-alias non-generic spyTB and nonExitingTB permitted)",
+						allowedNamedImpl := suitePkgPath == assayModulePath && (tn.Name() == "spyTB" || tn.Name() == "nonExitingTB")
+						if !allowedNamedImpl || tn.IsAlias() || x.TypeParams != nil {
+							preErr = fmt.Errorf("REQ-harn-stratification: Level-2 test %s (%s) defines disallowed assay.TB implementation %s",
 								suitePkgPath, fset.Position(x.Pos()), tn.Name())
 							return false
 						}
@@ -3342,6 +3548,7 @@ func auditLevel2OuterAuthority(
 								switch mObj.Name() {
 								case "Cleanup":
 									spyCleanupMethodObj = mObj
+									spyCleanupRecvName = "spyTB"
 								case "Context":
 									spyContextMethodObj = mObj
 								}
@@ -3604,7 +3811,7 @@ func auditLevel2OuterAuthority(
 				}
 				ctv, ok := tInfo.Types[comp]
 				kid, okID := p.Key.(*ast.Ident)
-				if !ok || !okID || ctv.Type == nil || !isCanonicalSpyNamed(ctv.Type) ||
+				if !ok || !okID || ctv.Type == nil || !isInternalSpyType(ctv.Type) ||
 					!isSpyParentField(tInfo.Uses[kid]) || !isStdTBType(tv.Type) {
 					return failEscape("stored in non-spyTB.parent composite literal")
 				}
@@ -3664,7 +3871,7 @@ func auditLevel2OuterAuthority(
 			return escErr
 		}
 
-		// Pass 3: seal white-box production seams in Level-2 test files so real *testing.T
+		// Pass 3: seal white-box production seams in root runner test files so real *testing.T
 		// passed legitimately to MakeFuzz(prop)(t, ...) or standalone bridges (Driver.Replay,
 		// Plan.Run, Plan.CheckInit, Step.Exec) can never be extracted back out of T.outerTB,
 		// runnerEnv.outerTB, T.env, or searchSession.env or routed as standalone *assay.T
@@ -3773,7 +3980,7 @@ func auditLevel2OuterAuthority(
 								if len(x.Args) > 0 {
 									arg0Type = tInfo.Types[x.Args[0]].Type
 								}
-								if !isCanonicalSpyOrPtr(arg0Type) {
+								if !isInternalSpyOrPtr(arg0Type) {
 									seamErr = fmt.Errorf("REQ-harn-stratification: Level-2 test %s (%s) passes non-spy %v to internal runner sink %s (want *spyTB or nonExitingTB)",
 										suitePkgPath, fset.Position(x.Pos()), arg0Type, fnObj.Name())
 									return false
@@ -3814,116 +4021,22 @@ func auditLevel2OuterAuthority(
 			return ctxBodyErr
 		}
 	}
-	if spyCleanupMethodObj != nil {
-		clnDecl := graph.funcDecls[spyCleanupMethodObj]
-		if clnDecl == nil || clnDecl.Body == nil {
-			return fmt.Errorf("REQ-harn-stratification: missing (*spyTB).Cleanup declaration")
-		}
-		var clnBodyErr error
-		ast.Inspect(clnDecl.Body, func(n ast.Node) bool {
-			if clnBodyErr != nil || n == nil {
-				return false
-			}
-			ce, isCall := n.(*ast.CallExpr)
-			if !isCall || tInfo.Types[ce.Fun].IsType() {
-				return true
-			}
-			id := resolveExprIdent(ce.Fun)
-			var u types.Object
-			if id != nil {
-				u = normalizeGraphObj(tInfo.Uses[id])
-			}
-			allowedCleanupCall := false
-			switch callee := u.(type) {
-			case *types.Builtin:
-				allowedCleanupCall = callee.Name() == "append" || callee.Name() == "panic"
-			case *types.Func:
-				if callee.Pkg() != nil && callee.Pkg().Path() == "sync" &&
-					(callee.Name() == "Lock" || callee.Name() == "Unlock") {
-					allowedCleanupCall = true
-				}
-			}
-			if !allowedCleanupCall {
-				clnBodyErr = fmt.Errorf("REQ-harn-stratification: (*spyTB).Cleanup (%s) executes disallowed call (only sync.Mutex Lock/Unlock, append, and panic permitted)",
-					fset.Position(ce.Pos()))
-				return false
-			}
-			return true
-		})
-		if clnBodyErr != nil {
-			return clnBodyErr
-		}
+	if err := auditSpyCleanupBody(fset, tInfo, spyCleanupRecvName, spyCleanupMethodObj, graph); err != nil {
+		return err
 	}
-
-	// Verify via the unified suite call graph that no assay.TB interface method implementation
-	// transitively delegates verdict authority to a tracked authority receiver, reads any
-	// package-scope variable (in-package or imported stdlib), invokes any dynamic closure/var
-	// value, or touches spyTB.cleanups / (*spyTB).Cleanup outside Cleanup or spyTB.ctx /
-	// (*spyTB).Context outside Context.
-	for _, root := range assayTBImplRoots {
-		seen := map[types.Object]bool{root: true}
-		q := []types.Object{root}
-		for len(q) > 0 {
-			cur := q[0]
-			q = q[1:]
-			if desc, bad := graph.verdictForwarders[cur]; bad {
-				return fmt.Errorf("REQ-harn-stratification: Level-2 assay.TB method %s (%s) forwards verdict authority (%s)",
-					suitePkgPath, root.Name(), desc)
-			}
-			if vObj, isVar := cur.(*types.Var); isVar && !vObj.IsField() && vObj.Pkg() != nil && vObj.Parent() == vObj.Pkg().Scope() {
-				return fmt.Errorf("REQ-harn-stratification: Level-2 assay.TB method %s (%s) accesses package-scope var %s.%s",
-					suitePkgPath, root.Name(), vObj.Pkg().Path(), vObj.Name())
-			}
-			if fnDecl := graph.funcDecls[cur]; fnDecl != nil && fnDecl.Body != nil {
-				var dynCallErr error
-				ast.Inspect(fnDecl.Body, func(n ast.Node) bool {
-					if dynCallErr != nil || n == nil {
-						return false
-					}
-					ce, isCall := n.(*ast.CallExpr)
-					if !isCall || tInfo.Types[ce.Fun].IsType() {
-						return true
-					}
-					id := resolveExprIdent(ce.Fun)
-					var u types.Object
-					if id != nil {
-						u = normalizeGraphObj(tInfo.Uses[id])
-					}
-					switch u.(type) {
-					case *types.Func, *types.Builtin:
-						return true
-					default:
-						dynCallErr = fmt.Errorf("REQ-harn-stratification: Level-2 assay.TB method %s (%s -> %s at %s) invokes dynamic closure or variable callback",
-							suitePkgPath, root.Name(), cur.Name(), fset.Position(ce.Pos()))
-						return false
-					}
-				})
-				if dynCallErr != nil {
-					return dynCallErr
-				}
-			}
-			for _, nxt := range graph.edges[cur] {
-				if nxt == nil {
-					continue
-				}
-				if root != spyCleanupMethodObj &&
-					((spyCleanupsFieldObj != nil && nxt == spyCleanupsFieldObj) ||
-						(spyCleanupMethodObj != nil && nxt == spyCleanupMethodObj)) {
-					return fmt.Errorf("REQ-harn-stratification: Level-2 assay.TB method %s (%s) accesses spyTB.cleanups or (*spyTB).Cleanup outside Cleanup",
-						suitePkgPath, root.Name())
-				}
-				if root != spyContextMethodObj &&
-					((spyCtxFieldObj != nil && nxt == spyCtxFieldObj) ||
-						(spyContextMethodObj != nil && nxt == spyContextMethodObj)) {
-					return fmt.Errorf("REQ-harn-stratification: Level-2 assay.TB method %s (%s) accesses spyTB.ctx or (*spyTB).Context outside Context",
-						suitePkgPath, root.Name())
-				}
-				if !seen[nxt] {
-					seen[nxt] = true
-					q = append(q, nxt)
-				}
-			}
-		}
+	if err := auditSpyTBMethodGraphPurity(
+		fset,
+		"spyTB",
+		suitePkgPath,
+		tInfo,
+		graph,
+		assayTBImplRoots,
+		spyCleanupMethodObj,
+		spyCleanupsFieldObj,
+		spyContextMethodObj,
+		spyCtxFieldObj,
+	); err != nil {
+		return err
 	}
 
 	// Confine spyTB.parent accesses strictly to composite-literal initialization in newSpyTB
@@ -4012,7 +4125,7 @@ func auditLevel2OuterAuthority(
 }
 
 func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) error {
-	// 1. go.mod, go.sum, vendor, nested go.mod, and Apache-2.0 LICENSE checks (REQ-arch-packages).
+	// 1. go.mod, go.sum, vendor, nested go.mod, and Apache-2.0 LICENSE checks.
 	if corpus.hasGoSum {
 		return fmt.Errorf("REQ-arch-packages: unexpected go.sum file in zero-dependency module")
 	}
@@ -4063,9 +4176,12 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 	if !strings.Contains(corpus.license, "Apache License") || !strings.Contains(corpus.license, "Version 2.0") {
 		return fmt.Errorf("REQ-arch-packages: LICENSE missing Apache License, Version 2.0 text")
 	}
+	if !strings.Contains(corpus.license, "Copyright 2026 Great Lion Technologies") || strings.Contains(corpus.license, "[yyyy]") {
+		return fmt.Errorf("REQ-arch-packages: LICENSE missing filled Copyright 2026 Great Lion Technologies notice")
+	}
 
 	// 2. Exact package set, zero non-test harness packages, strict DAG, closed production stdlib allowlist,
-	//    and canonical 5-file test layout (REQ-arch-packages, REQ-arch-purity, REQ-harn-stratification).
+	//    and canonical 5-file test layout.
 	wantPkgs := []string{assayModulePath, lawPkgPath, irPkgPath, ctPkgPath, shrinkPkgPath}
 	slices.Sort(wantPkgs)
 	var gotPkgs []string
@@ -4091,6 +4207,13 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 		assayModulePath: {irPkgPath, ctPkgPath, shrinkPkgPath},
 		lawPkgPath:      {assayModulePath},
 	}
+	allowedInModXTests := map[string][]string{
+		irPkgPath:       {},
+		ctPkgPath:       {},
+		shrinkPkgPath:   {},
+		assayModulePath: {},
+		lawPkgPath:      {assayModulePath},
+	}
 	pkgBasePrefix := map[string]string{
 		assayModulePath: "assay",
 		lawPkgPath:      "law",
@@ -4112,7 +4235,8 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 		"crypto/rand": true, "os": true, "path/filepath": true, "testing": true,
 	}
 	allowedTestOnlyStdlib := map[string]bool{
-		"go/ast": true, "go/importer": true, "go/parser": true,
+		"go/ast": true, "go/doc": true, "go/doc/comment": true,
+		"go/importer": true, "go/parser": true,
 		"go/token": true, "go/types": true, "io/fs": true,
 		"regexp": true, "testing/synctest": true,
 	}
@@ -4204,7 +4328,7 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 		if err := checkImportSet(pkgPath, "test", testImps, allowedInModTests[pkgPath]); err != nil {
 			return err
 		}
-		if err := checkImportSet(pkgPath, "xtest", xtestImps, allowedInModTests[pkgPath]); err != nil {
+		if err := checkImportSet(pkgPath, "xtest", xtestImps, allowedInModXTests[pkgPath]); err != nil {
 			return err
 		}
 		if err := auditASTSoundness(pkgPath, "prod", p.prodFiles); err != nil {
@@ -4220,8 +4344,15 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 			return fmt.Errorf("REQ-harn-stratification: assay/law tests must live strictly in external package law_test, found internal test files %v",
 				p.testFiles)
 		}
+		if _, inInternalTest := p.testFiles["example_test.go"]; inInternalTest {
+			return fmt.Errorf("REQ-harn-stratification: %s/example_test.go must live in external _test package, not internal package %s",
+				pkgPath, p.prodPkgName)
+		}
+		if _, inXTest := p.xtestFiles["example_test.go"]; inXTest && pkgPath != assayModulePath && pkgPath != lawPkgPath {
+			return fmt.Errorf("REQ-harn-stratification: internal package %s must not declare example_test.go", pkgPath)
+		}
 
-		// Canonical 5-file test layout (+ optional bench_test.go).
+		// Canonical 5-file test layout (+ optional bench_test.go and public external example_test.go).
 		base := pkgBasePrefix[pkgPath]
 		requiredTests := []string{
 			base + "_contracts_test.go",
@@ -4243,6 +4374,9 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 			if fn == "bench_test.go" {
 				continue
 			}
+			if fn == "example_test.go" && (pkgPath == assayModulePath || pkgPath == lawPkgPath) {
+				continue
+			}
 			filteredTests = append(filteredTests, fn)
 		}
 		if !slices.Equal(filteredTests, requiredTests) {
@@ -4252,30 +4386,12 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 	}
 
 	// 3. Topological go/types type-checking across all 5 production packages.
-	topoOrder := []string{irPkgPath, ctPkgPath, shrinkPkgPath, assayModulePath, lawPkgPath}
-	checkedProd := make(map[string]*types.Package, len(topoOrder))
-	prodInfos := make(map[string]*types.Info, len(topoOrder))
-
-	for _, pkgPath := range topoOrder {
-		p := corpus.pkgs[pkgPath]
-		info := &types.Info{
-			Types:      make(map[ast.Expr]types.TypeAndValue),
-			Defs:       make(map[*ast.Ident]types.Object),
-			Uses:       make(map[*ast.Ident]types.Object),
-			Selections: make(map[*ast.SelectorExpr]*types.Selection),
-		}
-		cfg := types.Config{
-			Importer: &mapFallbackImporter{pkgs: checkedProd, std: stdImp},
-		}
-		tpkg, err := cfg.Check(pkgPath, corpus.fset, orderedASTSlice(p.prodFiles), info)
-		if err != nil {
-			return fmt.Errorf("typecheck production %s: %w", pkgPath, err)
-		}
-		checkedProd[pkgPath] = tpkg
-		prodInfos[pkgPath] = info
+	topoOrder, checkedProd, prodInfos, err := typecheckCorpusProd(stdImp, corpus)
+	if err != nil {
+		return err
 	}
 
-	// 4. Production static and runtime purity AST + types.Info audit (REQ-arch-purity).
+	// 4. Production static and runtime purity AST + types.Info audit.
 	allowedOSUses := map[string]bool{
 		"LookupEnv": true, "MkdirTemp": true, "RemoveAll": true, "Stderr": true,
 	}
@@ -4397,15 +4513,13 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 	}
 
 	// 5 & 6. Full exported surface, struct/method closure, TB/*T/Stats, 12-interface Option subtyping/constructors/consumers,
-	//        and Driver/Operation model isolation (REQ-arch-packages, REQ-arch-scope, REQ-run-tb-surface,
-	//        REQ-gen-options-sealing, REQ-state-ops).
+	//        and Driver/Operation model isolation.
 	if err := auditAssayAndLawStaticSurfaces(stdImp, checkedProd); err != nil {
 		return err
 	}
 
 	// 7. Consolidated two-suite (internal test + external xtest) stratification proof:
-	//    Level-0 transitive call-graph isolation & Level-2 spyTB outer-authority enforcement
-	//    (REQ-harn-stratification).
+	//    harness self-test transitive call-graph isolation & spyTB outer-authority enforcement.
 	stdTestingPkg, err := stdImp.Import("testing")
 	if err != nil {
 		return fmt.Errorf("import stdlib testing: %w", err)
@@ -4869,7 +4983,7 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 		totalL0Roots := 0
 		for _, suite := range suites {
 			// Forbid pre-test init() and TestMain across all test files so no ambient pre-test
-			// execution can run before Level-0 harness self-tests.
+			// execution can run before harness self-tests.
 			for testFileName, af := range suite.testOnlyFiles {
 				for _, decl := range af.Decls {
 					if fd, ok := decl.(*ast.FuncDecl); ok && fd.Recv == nil && (fd.Name.Name == "init" || fd.Name.Name == "TestMain") {
@@ -4928,6 +5042,25 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 					return err
 				}
 			}
+			if (pkgPath == assayModulePath || pkgPath == lawPkgPath) && suite.suitePkgPath == pkgPath+"_test" {
+				if exAF, hasEx := suite.testOnlyFiles["example_test.go"]; hasEx {
+					if err := auditExampleTestFile(
+						corpus,
+						pkgPath,
+						suiteTPkg,
+						exAF,
+						suite.testOnlyFiles,
+						tInfo,
+						suiteGraph,
+						stdTestingTBIface,
+						stdContextNamedType.Underlying().(*types.Interface),
+						assayTBIface,
+						allowedSpyExportedMethods,
+					); err != nil {
+						return err
+					}
+				}
+			}
 
 			totalL0Roots += len(suiteGraph.l0Roots)
 			allSuiteL0Roots := make([]types.Object, 0, len(suiteGraph.l0Roots)+len(suiteGraph.extraInitRoots))
@@ -4971,6 +5104,1137 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 		}
 	}
 
+	// 8. External assay_test file layout check (only example_test.go is permitted in assay_test).
+	assayXTests := corpus.pkgs[assayModulePath].xtestFiles
+	assayXNames := make([]string, 0, len(assayXTests))
+	for fn := range assayXTests {
+		assayXNames = append(assayXNames, fn)
+	}
+	slices.Sort(assayXNames)
+	for _, fn := range assayXNames {
+		if fn != "example_test.go" {
+			return fmt.Errorf("REQ-harn-stratification: %s external package assay_test allows only example_test.go, found %s",
+				assayModulePath, fn)
+		}
+	}
+
+	// 9. Go comment, README/spec Markdown, and public Godoc hygiene verification.
+	if err := auditCorpusDocumentationAndHygiene(stdImp, corpus, topoOrder, checkedProd); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func typecheckCorpusProd(
+	stdImp types.Importer,
+	corpus *moduleCorpusSnapshot,
+) ([]string, map[string]*types.Package, map[string]*types.Info, error) {
+	topoOrder := []string{irPkgPath, ctPkgPath, shrinkPkgPath, assayModulePath, lawPkgPath}
+	checkedProd := make(map[string]*types.Package, len(topoOrder))
+	prodInfos := make(map[string]*types.Info, len(topoOrder))
+
+	for _, pkgPath := range topoOrder {
+		p := corpus.pkgs[pkgPath]
+		info := &types.Info{
+			Types:      make(map[ast.Expr]types.TypeAndValue),
+			Defs:       make(map[*ast.Ident]types.Object),
+			Uses:       make(map[*ast.Ident]types.Object),
+			Selections: make(map[*ast.SelectorExpr]*types.Selection),
+		}
+		cfg := types.Config{
+			Importer: &mapFallbackImporter{pkgs: checkedProd, std: stdImp},
+		}
+		tpkg, err := cfg.Check(pkgPath, corpus.fset, orderedASTSlice(p.prodFiles), info)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("typecheck production %s: %w", pkgPath, err)
+		}
+		checkedProd[pkgPath] = tpkg
+		prodInfos[pkgPath] = info
+	}
+	return topoOrder, checkedProd, prodInfos, nil
+}
+
+func collectTopLevelFileDefs(af *ast.File, tInfo *types.Info) map[types.Object]bool {
+	defs := make(map[types.Object]bool)
+	for _, decl := range af.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			if fnObj := normalizeGraphObj(tInfo.Defs[d.Name]); fnObj != nil {
+				defs[fnObj] = true
+			}
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				switch s := spec.(type) {
+				case *ast.TypeSpec:
+					if tnObj := normalizeGraphObj(tInfo.Defs[s.Name]); tnObj != nil {
+						defs[tnObj] = true
+					}
+				case *ast.ValueSpec:
+					for _, id := range s.Names {
+						if id.Name == "_" {
+							continue
+						}
+						if vObj := normalizeGraphObj(tInfo.Defs[id]); vObj != nil {
+							defs[vObj] = true
+						}
+					}
+				}
+			}
+		}
+	}
+	return defs
+}
+
+func auditExampleTestFile(
+	corpus *moduleCorpusSnapshot,
+	pubPkgPath string,
+	suiteTPkg *types.Package,
+	exAF *ast.File,
+	suiteFiles map[string]*ast.File,
+	tInfo *types.Info,
+	graph *suiteCallGraph,
+	stdTestingTBIface *types.Interface,
+	stdContextIface *types.Interface,
+	assayTBIface *types.Interface,
+	allowedSpyExportedMethods map[string]bool,
+) error {
+	// 1. Declaration purity, go/doc whole-file promotion exclusion, Output directive,
+	//    and doc.NewFromFiles symbol attachment proof.
+	nonImportDecls := 0
+	exportedTopFuncCount := 0
+	for _, decl := range exAF.Decls {
+		switch d := decl.(type) {
+		case *ast.GenDecl:
+			if d.Tok == token.IMPORT {
+				continue
+			}
+			nonImportDecls++
+			for _, spec := range d.Specs {
+				switch s := spec.(type) {
+				case *ast.TypeSpec:
+					if s.Name.IsExported() {
+						return fmt.Errorf("REQ-harn-stratification: %s/example_test.go declares exported package-level type %s",
+							pubPkgPath, s.Name.Name)
+					}
+				case *ast.ValueSpec:
+					for _, id := range s.Names {
+						if id.IsExported() {
+							return fmt.Errorf("REQ-harn-stratification: %s/example_test.go declares exported package-level %s %s",
+								pubPkgPath, d.Tok, id.Name)
+						}
+					}
+				}
+			}
+		case *ast.FuncDecl:
+			nonImportDecls++
+			if d.Recv != nil {
+				continue
+			}
+			name := d.Name.Name
+			if name == "init" || name == "TestMain" {
+				return fmt.Errorf("REQ-harn-stratification: %s/example_test.go declares forbidden %s()",
+					pubPkgPath, name)
+			}
+			if !d.Name.IsExported() {
+				continue
+			}
+			if !strings.HasPrefix(name, "Example") {
+				return fmt.Errorf("REQ-harn-stratification: %s/example_test.go declares non-Example exported function %s",
+					pubPkgPath, name)
+			}
+			if d.Type.TypeParams != nil && len(d.Type.TypeParams.List) > 0 {
+				return fmt.Errorf("REQ-harn-stratification: %s/example_test.go Example function %s must not be generic",
+					pubPkgPath, name)
+			}
+			if (d.Type.Params != nil && len(d.Type.Params.List) > 0) ||
+				(d.Type.Results != nil && len(d.Type.Results.List) > 0) {
+				return fmt.Errorf("REQ-harn-stratification: %s/example_test.go Example function %s must have zero params and zero results",
+					pubPkgPath, name)
+			}
+			exportedTopFuncCount++
+		default:
+			nonImportDecls++
+		}
+	}
+
+	exs := doc.Examples(cloneASTFilesForDoc([]*ast.File{exAF})...)
+	if len(exs) < 1 || len(exs) != exportedTopFuncCount {
+		return fmt.Errorf("REQ-harn-stratification: %s/example_test.go extracted %d runnable examples for %d exported functions (require >= 1 matched 1-to-1)",
+			pubPkgPath, len(exs), exportedTopFuncCount)
+	}
+	if nonImportDecls > len(exs) && len(exs) < 2 {
+		return fmt.Errorf("REQ-harn-stratification: %s/example_test.go declares helper symbols with only %d example (triggers whole-file godoc promotion)",
+			pubPkgPath, len(exs))
+	}
+	for _, ex := range exs {
+		if ex.Output == "" && !ex.EmptyOutput {
+			return fmt.Errorf("REQ-harn-stratification: %s/example_test.go Example%s is missing an explicit Output directive",
+				pubPkgPath, ex.Name)
+		}
+	}
+
+	p := corpus.pkgs[pubPkgPath]
+	dPkgWithEx, err := doc.NewFromFiles(
+		corpus.fset,
+		append(cloneASTFilesForDoc(orderedASTSlice(p.prodFiles)), cloneASTFilesForDoc([]*ast.File{exAF})...),
+		pubPkgPath,
+		doc.PreserveAST,
+	)
+	if err != nil {
+		return fmt.Errorf("go/doc with example_test.go for %s: %w", pubPkgPath, err)
+	}
+	attachedCount := len(dPkgWithEx.Examples)
+	for _, fn := range dPkgWithEx.Funcs {
+		attachedCount += len(fn.Examples)
+	}
+	for _, dt := range dPkgWithEx.Types {
+		attachedCount += len(dt.Examples)
+		for _, fn := range dt.Funcs {
+			attachedCount += len(fn.Examples)
+		}
+		for _, m := range dt.Methods {
+			attachedCount += len(m.Examples)
+		}
+	}
+	if attachedCount != len(exs) {
+		return fmt.Errorf("REQ-harn-stratification: %s/example_test.go attached %d of %d examples in go/doc (orphaned target or malformed suffix dropped)",
+			pubPkgPath, attachedCount, len(exs))
+	}
+
+	// 2. Unified exampleTB outer-authority and call-graph method-purity proof across assay_test and law_test.
+	allowedExampleTBSpecTypes := make(map[ast.Expr]bool)
+	var (
+		exTBRoots        []types.Object
+		cleanupsFieldObj types.Object
+		cleanupMethodObj types.Object
+		tbErr            error
+	)
+	ast.Inspect(exAF, func(n ast.Node) bool {
+		if tbErr != nil || n == nil {
+			return false
+		}
+		switch x := n.(type) {
+		case *ast.TypeSpec:
+			tn, ok := tInfo.Defs[x.Name].(*types.TypeName)
+			if !ok || tn == nil {
+				return true
+			}
+			instT := instGenericWithOwnTypeParams(tn.Type())
+			if types.Implements(instT, assayTBIface) ||
+				(!types.IsInterface(instT) && types.Implements(types.NewPointer(instT), assayTBIface)) {
+				if tn.Name() != "exampleTB" || tn.Parent() != suiteTPkg.Scope() || tn.IsAlias() || x.TypeParams != nil {
+					tbErr = fmt.Errorf("REQ-harn-stratification: %s/example_test.go (%s) defines disallowed assay.TB implementation %s",
+						pubPkgPath, corpus.fset.Position(x.Pos()), tn.Name())
+					return false
+				}
+				st, isSt := instT.Underlying().(*types.Struct)
+				if !isSt {
+					tbErr = fmt.Errorf("REQ-harn-stratification: %s/example_test.go exampleTB must be a struct", pubPkgPath)
+					return false
+				}
+				cfObj, lerr := checkExampleTBStructLayout(st, stdTestingTBIface)
+				if lerr != nil {
+					tbErr = fmt.Errorf("REQ-harn-stratification: %s/example_test.go exampleTB layout violation: %w", pubPkgPath, lerr)
+					return false
+				}
+				cleanupsFieldObj = cfObj
+				allowedExampleTBSpecTypes[x.Type] = true
+				ptrMSet := types.NewMethodSet(types.NewPointer(instT))
+				for i := 0; i < ptrMSet.Len(); i++ {
+					mObj := normalizeGraphObj(ptrMSet.At(i).Obj())
+					if mObj == nil || !mObj.Exported() {
+						continue
+					}
+					if !allowedSpyExportedMethods[mObj.Name()] {
+						tbErr = fmt.Errorf("REQ-harn-stratification: %s/example_test.go exampleTB exposes disallowed exported method %s",
+							pubPkgPath, mObj.Name())
+						return false
+					}
+					if mObj.Name() == "Cleanup" {
+						cleanupMethodObj = mObj
+					}
+					exTBRoots = append(exTBRoots, mObj)
+				}
+			} else if types.Implements(instT, stdContextIface) ||
+				(!types.IsInterface(instT) && types.Implements(types.NewPointer(instT), stdContextIface)) {
+				tbErr = fmt.Errorf("REQ-harn-stratification: %s/example_test.go (%s) defines custom context.Context implementation %s",
+					pubPkgPath, corpus.fset.Position(x.Pos()), tn.Name())
+				return false
+			}
+		case *ast.StructType, *ast.InterfaceType:
+			expr := x.(ast.Expr)
+			if !allowedExampleTBSpecTypes[expr] {
+				if tv, ok := tInfo.Types[expr]; ok && tv.Type != nil {
+					if types.Implements(tv.Type, assayTBIface) ||
+						(!types.IsInterface(tv.Type) && types.Implements(types.NewPointer(tv.Type), assayTBIface)) {
+						tbErr = fmt.Errorf("REQ-harn-stratification: %s/example_test.go (%s) constructs anonymous type implementing assay.TB",
+							pubPkgPath, corpus.fset.Position(x.Pos()))
+						return false
+					}
+					if types.Implements(tv.Type, stdContextIface) ||
+						(!types.IsInterface(tv.Type) && types.Implements(types.NewPointer(tv.Type), stdContextIface)) {
+						tbErr = fmt.Errorf("REQ-harn-stratification: %s/example_test.go (%s) constructs anonymous type implementing context.Context",
+							pubPkgPath, corpus.fset.Position(x.Pos()))
+						return false
+					}
+				}
+			}
+		}
+		return true
+	})
+	if tbErr != nil {
+		return tbErr
+	}
+	if err := auditSpyCleanupBody(corpus.fset, tInfo, "exampleTB", cleanupMethodObj, graph); err != nil {
+		return err
+	}
+	if err := auditSpyTBMethodGraphPurity(
+		corpus.fset,
+		"exampleTB",
+		suiteTPkg.Path(),
+		tInfo,
+		graph,
+		exTBRoots,
+		cleanupMethodObj,
+		cleanupsFieldObj,
+		nil,
+		nil,
+	); err != nil {
+		return err
+	}
+
+	// 3. Per-file "testing" and "testing/synctest" import and object exclusion on example_test.go.
+	exImps, err := extractASTImports(map[string]*ast.File{"example_test.go": exAF})
+	if err != nil {
+		return err
+	}
+	for _, imp := range exImps {
+		if imp == "testing" || imp == "testing/synctest" {
+			return fmt.Errorf("REQ-harn-stratification: %s/example_test.go must not import %q", pubPkgPath, imp)
+		}
+	}
+	var useErr error
+	ast.Inspect(exAF, func(n ast.Node) bool {
+		if useErr != nil || n == nil {
+			return false
+		}
+		if id, ok := n.(*ast.Ident); ok {
+			if u := normalizeGraphObj(tInfo.Uses[id]); u != nil && u.Pkg() != nil {
+				upath := u.Pkg().Path()
+				if upath == "testing" || upath == "testing/synctest" {
+					useErr = fmt.Errorf("REQ-harn-stratification: %s/example_test.go (%s) references forbidden %s.%s",
+						pubPkgPath, corpus.fset.Position(id.Pos()), upath, u.Name())
+					return false
+				}
+			}
+		}
+		return true
+	})
+	if useErr != nil {
+		return useErr
+	}
+
+	// 4. Bidirectional symbol isolation between example_test.go and sibling xtest files.
+	exDefs := collectTopLevelFileDefs(exAF, tInfo)
+	var sibNames []string
+	for fn := range suiteFiles {
+		if fn != "example_test.go" {
+			sibNames = append(sibNames, fn)
+		}
+	}
+	slices.Sort(sibNames)
+	sibDefs := make(map[types.Object]bool)
+	for _, fn := range sibNames {
+		maps.Copy(sibDefs, collectTopLevelFileDefs(suiteFiles[fn], tInfo))
+	}
+
+	var isoErr error
+	ast.Inspect(exAF, func(n ast.Node) bool {
+		if isoErr != nil || n == nil {
+			return false
+		}
+		if id, ok := n.(*ast.Ident); ok {
+			if u := normalizeGraphObj(tInfo.Uses[id]); u != nil && sibDefs[u] {
+				isoErr = fmt.Errorf("REQ-harn-stratification: %s/example_test.go (%s) references sibling xtest symbol %s",
+					pubPkgPath, corpus.fset.Position(id.Pos()), u.Name())
+				return false
+			}
+		}
+		return true
+	})
+	if isoErr != nil {
+		return isoErr
+	}
+
+	for _, fn := range sibNames {
+		ast.Inspect(suiteFiles[fn], func(n ast.Node) bool {
+			if isoErr != nil || n == nil {
+				return false
+			}
+			if id, ok := n.(*ast.Ident); ok {
+				if u := normalizeGraphObj(tInfo.Uses[id]); u != nil && exDefs[u] {
+					isoErr = fmt.Errorf("REQ-harn-stratification: %s/%s (%s) references example_test.go symbol %s",
+						pubPkgPath, fn, corpus.fset.Position(id.Pos()), u.Name())
+					return false
+				}
+			}
+			return true
+		})
+		if isoErr != nil {
+			return isoErr
+		}
+	}
+
+	return nil
+}
+
+func isHygieneWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
+}
+
+func containsWholeLowerWord(lowerText, lowerWord string) bool {
+	if lowerWord == "" || len(lowerText) < len(lowerWord) {
+		return false
+	}
+	offset := 0
+	for {
+		idx := strings.Index(lowerText[offset:], lowerWord)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(lowerWord)
+		prevWord := false
+		if start > 0 {
+			r, _ := utf8.DecodeLastRuneInString(lowerText[:start])
+			prevWord = isHygieneWordRune(r)
+		}
+		nextWord := false
+		if end < len(lowerText) {
+			r, _ := utf8.DecodeRuneInString(lowerText[end:])
+			nextWord = isHygieneWordRune(r)
+		}
+		if !prevWord && !nextWord {
+			return true
+		}
+		offset = start + 1
+	}
+}
+
+func auditProseHygiene(where, text string) error {
+	for _, bad := range []struct {
+		sub  string
+		desc string
+	}{
+		{"\u2014", "em-dash (U+2014)"},
+		{"\u2013", "en-dash (U+2013)"},
+		{"&mdash;", "HTML &mdash; entity"},
+		{"&ndash;", "HTML &ndash; entity"},
+		{" -- ", "spaced double-hyphen"},
+		{";", "semicolon"},
+		{"TODO", "TODO marker"},
+		{"FIXME", "FIXME marker"},
+	} {
+		if strings.Contains(text, bad.sub) {
+			return fmt.Errorf("hygiene: %s contains forbidden %s", where, bad.desc)
+		}
+	}
+	lowerText := strings.ToLower(text)
+	for _, tool := range []string{
+		"gofresh", "phage", "stipulator", "gomutant",
+		"anneal", "pew", "godfly", "rapid",
+	} {
+		if containsWholeLowerWord(lowerText, tool) {
+			return fmt.Errorf("hygiene: %s mentions consumer tool %q", where, tool)
+		}
+	}
+	return nil
+}
+
+func hasCanonicalSpecReqHeader(line string) bool {
+	const prefix = "**REQ-"
+	if !strings.HasPrefix(line, prefix) {
+		return false
+	}
+	rest := line[len(prefix):]
+	end := strings.Index(rest, "** (")
+	if end <= 0 {
+		return false
+	}
+	for i := 0; i < end; i++ {
+		ch := rest[i]
+		if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-') {
+			return false
+		}
+	}
+	return strings.Count(line, "REQ-") == 1
+}
+
+func typeHasExportedDocMember(t types.Type, member string) bool {
+	var checkSets []*types.MethodSet
+	if types.IsInterface(t) {
+		checkSets = []*types.MethodSet{types.NewMethodSet(t)}
+	} else {
+		checkSets = []*types.MethodSet{types.NewMethodSet(t), types.NewMethodSet(types.NewPointer(t))}
+	}
+	for _, mset := range checkSets {
+		for i := 0; i < mset.Len(); i++ {
+			if m := mset.At(i).Obj(); m.Exported() && m.Name() == member {
+				return true
+			}
+		}
+	}
+	if st, ok := t.Underlying().(*types.Struct); ok {
+		for i := 0; i < st.NumFields(); i++ {
+			if f := st.Field(i); f.Exported() && f.Name() == member {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func cloneASTTypeExprForDoc(expr ast.Expr) ast.Expr {
+	if expr == nil {
+		return nil
+	}
+	cloneFieldList := func(fl *ast.FieldList) *ast.FieldList {
+		if fl == nil {
+			return nil
+		}
+		cp := *fl
+		cp.List = make([]*ast.Field, len(fl.List))
+		for i, f := range fl.List {
+			fcp := *f
+			fcp.Names = slices.Clone(f.Names)
+			fcp.Type = cloneASTTypeExprForDoc(f.Type)
+			cp.List[i] = &fcp
+		}
+		return &cp
+	}
+	switch t := expr.(type) {
+	case *ast.ParenExpr:
+		cp := *t
+		cp.X = cloneASTTypeExprForDoc(t.X)
+		return &cp
+	case *ast.StarExpr:
+		cp := *t
+		cp.X = cloneASTTypeExprForDoc(t.X)
+		return &cp
+	case *ast.UnaryExpr:
+		cp := *t
+		cp.X = cloneASTTypeExprForDoc(t.X)
+		return &cp
+	case *ast.BinaryExpr:
+		cp := *t
+		cp.X = cloneASTTypeExprForDoc(t.X)
+		cp.Y = cloneASTTypeExprForDoc(t.Y)
+		return &cp
+	case *ast.ArrayType:
+		cp := *t
+		cp.Elt = cloneASTTypeExprForDoc(t.Elt)
+		return &cp
+	case *ast.StructType:
+		cp := *t
+		cp.Fields = cloneFieldList(t.Fields)
+		return &cp
+	case *ast.FuncType:
+		cp := *t
+		cp.TypeParams = cloneFieldList(t.TypeParams)
+		cp.Params = cloneFieldList(t.Params)
+		cp.Results = cloneFieldList(t.Results)
+		return &cp
+	case *ast.InterfaceType:
+		cp := *t
+		cp.Methods = cloneFieldList(t.Methods)
+		return &cp
+	case *ast.MapType:
+		cp := *t
+		cp.Key = cloneASTTypeExprForDoc(t.Key)
+		cp.Value = cloneASTTypeExprForDoc(t.Value)
+		return &cp
+	case *ast.ChanType:
+		cp := *t
+		cp.Value = cloneASTTypeExprForDoc(t.Value)
+		return &cp
+	default:
+		return expr
+	}
+}
+
+func cloneASTValueExprForDoc(expr ast.Expr) ast.Expr {
+	switch x := expr.(type) {
+	case *ast.CompositeLit:
+		cp := *x
+		cp.Type = cloneASTTypeExprForDoc(x.Type)
+		cp.Elts = make([]ast.Expr, len(x.Elts))
+		for i, e := range x.Elts {
+			cp.Elts[i] = cloneASTValueExprForDoc(e)
+		}
+		return &cp
+	case *ast.KeyValueExpr:
+		cp := *x
+		cp.Value = cloneASTValueExprForDoc(x.Value)
+		return &cp
+	default:
+		return expr
+	}
+}
+
+func cloneASTFilesForDoc(files []*ast.File) []*ast.File {
+	out := make([]*ast.File, len(files))
+	for i, src := range files {
+		fcp := *src
+		fcp.Decls = make([]ast.Decl, len(src.Decls))
+		for j, d := range src.Decls {
+			gd, ok := d.(*ast.GenDecl)
+			if !ok {
+				fcp.Decls[j] = d
+				continue
+			}
+			gcp := *gd
+			gcp.Specs = make([]ast.Spec, len(gd.Specs))
+			for k, sp := range gd.Specs {
+				switch s := sp.(type) {
+				case *ast.ValueSpec:
+					scp := *s
+					scp.Names = slices.Clone(s.Names)
+					scp.Type = cloneASTTypeExprForDoc(s.Type)
+					scp.Values = make([]ast.Expr, len(s.Values))
+					for vi, ve := range s.Values {
+						scp.Values[vi] = cloneASTValueExprForDoc(ve)
+					}
+					gcp.Specs[k] = &scp
+				case *ast.TypeSpec:
+					scp := *s
+					scp.Type = cloneASTTypeExprForDoc(s.Type)
+					gcp.Specs[k] = &scp
+				default:
+					gcp.Specs[k] = sp
+				}
+			}
+			fcp.Decls[j] = &gcp
+		}
+		out[i] = &fcp
+	}
+	return out
+}
+
+func collectDocLinksFromBlocks(blocks []comment.Block) []*comment.DocLink {
+	var out []*comment.DocLink
+	var walkTexts func(ts []comment.Text)
+	walkTexts = func(ts []comment.Text) {
+		for _, tx := range ts {
+			switch x := tx.(type) {
+			case *comment.DocLink:
+				out = append(out, x)
+			case *comment.Link:
+				walkTexts(x.Text)
+			}
+		}
+	}
+	var walkBlocks func(bs []comment.Block)
+	walkBlocks = func(bs []comment.Block) {
+		for _, blk := range bs {
+			switch b := blk.(type) {
+			case *comment.Paragraph:
+				walkTexts(b.Text)
+			case *comment.Heading:
+				walkTexts(b.Text)
+			case *comment.List:
+				for _, it := range b.Items {
+					walkBlocks(it.Content)
+				}
+			}
+		}
+	}
+	walkBlocks(blocks)
+	return out
+}
+
+func embeddedFieldIdent(e ast.Expr) *ast.Ident {
+	for e != nil {
+		switch x := e.(type) {
+		case *ast.StarExpr:
+			e = x.X
+		case *ast.ParenExpr:
+			e = x.X
+		case *ast.IndexExpr:
+			e = x.X
+		case *ast.IndexListExpr:
+			e = x.X
+		case *ast.SelectorExpr:
+			return x.Sel
+		case *ast.Ident:
+			return x
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
+func collectPlainTextsFromBlocks(blocks []comment.Block) []string {
+	var out []string
+	var walkTexts func(ts []comment.Text)
+	walkTexts = func(ts []comment.Text) {
+		var buf strings.Builder
+		flush := func() {
+			if buf.Len() > 0 {
+				out = append(out, buf.String())
+				buf.Reset()
+			}
+		}
+		for _, tx := range ts {
+			switch x := tx.(type) {
+			case comment.Plain:
+				buf.WriteString(string(x))
+			case comment.Italic:
+				buf.WriteString(string(x))
+			case *comment.Link:
+				if x.Auto {
+					for _, sub := range x.Text {
+						if p, ok := sub.(comment.Plain); ok {
+							buf.WriteString(string(p))
+						}
+					}
+				} else {
+					flush()
+					walkTexts(x.Text)
+				}
+			default:
+				flush()
+			}
+		}
+		flush()
+	}
+	var walkBlocks func(bs []comment.Block)
+	walkBlocks = func(bs []comment.Block) {
+		for _, blk := range bs {
+			switch b := blk.(type) {
+			case *comment.Paragraph:
+				walkTexts(b.Text)
+			case *comment.Heading:
+				walkTexts(b.Text)
+			case *comment.List:
+				for _, it := range b.Items {
+					walkBlocks(it.Content)
+				}
+			}
+		}
+	}
+	walkBlocks(blocks)
+	return out
+}
+
+func scanPlainForUnresolvedDocLinks(label, s string) error {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '[' {
+			continue
+		}
+		if i > 0 {
+			prevRune, _ := utf8.DecodeLastRuneInString(s[:i])
+			if isHygieneWordRune(prevRune) {
+				continue
+			}
+		}
+		depth := 1
+		parenDepth := 0
+		hasTopComma := false
+		j := -1
+		for k := i + 1; k < len(s); k++ {
+			switch s[k] {
+			case '(':
+				parenDepth++
+			case ')':
+				if parenDepth == 0 && depth == 1 {
+					k = len(s)
+					continue
+				}
+				if parenDepth > 0 {
+					parenDepth--
+				}
+			case ',':
+				if depth == 1 {
+					hasTopComma = true
+				}
+			case '[':
+				prevR, _ := utf8.DecodeLastRuneInString(s[:k])
+				if isHygieneWordRune(prevR) {
+					depth++
+				} else {
+					k = len(s)
+				}
+			case ']':
+				depth--
+				if depth == 0 {
+					j = k
+					k = len(s)
+				}
+			}
+		}
+		if j < 0 {
+			continue
+		}
+		inner := s[i+1 : j]
+		if inner == "" || hasTopComma {
+			i = j
+			continue
+		}
+		return fmt.Errorf("broken godoc symbol link [%s] in %s", inner, label)
+	}
+	return nil
+}
+
+func auditCorpusDocumentationAndHygiene(
+	stdImp types.Importer,
+	corpus *moduleCorpusSnapshot,
+	topoOrder []string,
+	checkedProd map[string]*types.Package,
+) error {
+	// 1. Go comments across all production, internal test, and external xtest files.
+	for _, pkgPath := range topoOrder {
+		p := corpus.pkgs[pkgPath]
+		for _, phaseSpec := range []struct {
+			phase string
+			files map[string]*ast.File
+		}{
+			{"prod", p.prodFiles},
+			{"test", p.testFiles},
+			{"xtest", p.xtestFiles},
+		} {
+			fnames := make([]string, 0, len(phaseSpec.files))
+			for fn := range phaseSpec.files {
+				fnames = append(fnames, fn)
+			}
+			slices.Sort(fnames)
+			for _, fn := range fnames {
+				af := phaseSpec.files[fn]
+				where := fmt.Sprintf("Go comment in %s (%s/%s)", pkgPath, phaseSpec.phase, fn)
+				for _, cg := range af.Comments {
+					for _, c := range cg.List {
+						if err := auditProseHygiene(where, c.Text); err != nil {
+							return err
+						}
+						if strings.Contains(c.Text, "REQ-") {
+							return fmt.Errorf("hygiene: %s contains forbidden REQ-* citation", where)
+						}
+						for _, lvl := range []string{
+							"Level 0", "Level 1", "Level 2", "Level 3",
+							"Level-0", "Level-1", "Level-2", "Level-3",
+						} {
+							if strings.Contains(c.Text, lvl) {
+								return fmt.Errorf("hygiene: %s contains forbidden stratification label %q", where, lvl)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// 2. README.md and docs/specs/*.md Markdown hygiene.
+	if strings.TrimSpace(corpus.readmeText) == "" {
+		return fmt.Errorf("hygiene: README.md must not be empty")
+	}
+	if err := auditProseHygiene("README.md", corpus.readmeText); err != nil {
+		return err
+	}
+	if strings.Contains(corpus.readmeText, "REQ-") {
+		return fmt.Errorf("hygiene: README.md contains forbidden REQ-* citation")
+	}
+	if len(corpus.specDocs) == 0 {
+		return fmt.Errorf("hygiene: docs/specs/*.md must not be empty")
+	}
+	specNames := make([]string, 0, len(corpus.specDocs))
+	for name := range corpus.specDocs {
+		specNames = append(specNames, name)
+	}
+	slices.Sort(specNames)
+	for _, specName := range specNames {
+		specText := corpus.specDocs[specName]
+		where := "docs/specs/" + specName
+		if strings.TrimSpace(specText) == "" {
+			return fmt.Errorf("hygiene: %s must not be empty", where)
+		}
+		if err := auditProseHygiene(where, specText); err != nil {
+			return err
+		}
+		for lineNo, line := range strings.Split(specText, "\n") {
+			if strings.Contains(line, "REQ-") && !hasCanonicalSpecReqHeader(line) {
+				return fmt.Errorf("hygiene: %s:%d contains inline or non-canonical REQ-* reference", where, lineNo+1)
+			}
+		}
+	}
+
+	// 3. Public Godoc completeness, doc.go purity, zero internal IR jargon, and zero-false-negative [Symbol] links.
+	forbiddenIRJargon := []string{
+		"SpanDraw", "SpanBranch", "SpanCollection", "SpanElement",
+		"SpanAction", "SpanSubslice", "SpanRecursive", "Choice-IR",
+	}
+	type exportedDocEntry struct {
+		label string
+		doc   string
+	}
+	for _, pubPkgPath := range []string{assayModulePath, lawPkgPath} {
+		p := corpus.pkgs[pubPkgPath]
+
+		// Enforce doc.go purity across public packages.
+		docAF, hasDocGo := p.prodFiles["doc.go"]
+		if !hasDocGo || docAF == nil {
+			return fmt.Errorf("missing exported godoc: %s/doc.go is missing", pubPkgPath)
+		}
+		if docAF.Doc == nil || strings.TrimSpace(docAF.Doc.Text()) == "" {
+			return fmt.Errorf("missing exported godoc: %s/doc.go has empty package Doc", pubPkgPath)
+		}
+		if len(docAF.Imports) > 0 || len(docAF.Decls) > 0 {
+			return fmt.Errorf("hygiene: %s/doc.go must contain only the package doc comment (found %d imports, %d decls)",
+				pubPkgPath, len(docAF.Imports), len(docAF.Decls))
+		}
+		prodNames := make([]string, 0, len(p.prodFiles))
+		for fn := range p.prodFiles {
+			prodNames = append(prodNames, fn)
+		}
+		slices.Sort(prodNames)
+		for _, fn := range prodNames {
+			if fn != "doc.go" && p.prodFiles[fn].Doc != nil {
+				return fmt.Errorf("hygiene: %s/%s must not declare a package comment outside doc.go",
+					pubPkgPath, fn)
+			}
+		}
+
+		dPkg, err := doc.NewFromFiles(corpus.fset, cloneASTFilesForDoc(orderedASTSlice(p.prodFiles)), pubPkgPath, doc.PreserveAST)
+		if err != nil {
+			return fmt.Errorf("go/doc %s: %w", pubPkgPath, err)
+		}
+		if strings.TrimSpace(dPkg.Doc) == "" {
+			return fmt.Errorf("missing exported godoc: package %s has empty package Doc", pubPkgPath)
+		}
+		var entries []exportedDocEntry
+		seenEntries := make(map[exportedDocEntry]bool)
+		recordEntry := func(label, text string) {
+			if text == "" {
+				return
+			}
+			ent := exportedDocEntry{label: label, doc: text}
+			if !seenEntries[ent] {
+				seenEntries[ent] = true
+				entries = append(entries, ent)
+			}
+		}
+		requireDoc := func(label, text string) error {
+			if strings.TrimSpace(text) == "" {
+				return fmt.Errorf("missing exported godoc: %s has empty Doc", label)
+			}
+			recordEntry(label, text)
+			return nil
+		}
+
+		recordEntry(pubPkgPath+" package doc", dPkg.Doc)
+		for _, val := range append(slices.Clone(dPkg.Consts), dPkg.Vars...) {
+			recordEntry(pubPkgPath+"."+strings.Join(val.Names, ","), val.Doc)
+		}
+		for _, fn := range dPkg.Funcs {
+			if err := requireDoc(pubPkgPath+"."+fn.Name, fn.Doc); err != nil {
+				return err
+			}
+		}
+		for _, dt := range dPkg.Types {
+			if err := requireDoc(pubPkgPath+"."+dt.Name, dt.Doc); err != nil {
+				return err
+			}
+			for _, val := range append(slices.Clone(dt.Consts), dt.Vars...) {
+				recordEntry(pubPkgPath+"."+strings.Join(val.Names, ","), val.Doc)
+			}
+			for _, fn := range dt.Funcs {
+				if err := requireDoc(pubPkgPath+"."+fn.Name, fn.Doc); err != nil {
+					return err
+				}
+			}
+			for _, m := range dt.Methods {
+				if err := requireDoc(pubPkgPath+"."+dt.Name+"."+m.Name, m.Doc); err != nil {
+					return err
+				}
+			}
+		}
+
+		// Walk raw production AST GenDecls directly so grouped const/var/type specs,
+		// multi-name struct fields, embedded *ExportedType pointer fields, interface
+		// methods, and trailing line comments never evade godoc completeness or link checks.
+		specDocText := func(gd *ast.GenDecl, specDoc *ast.CommentGroup) string {
+			if specDoc != nil {
+				return specDoc.Text()
+			}
+			if len(gd.Specs) == 1 && gd.Doc != nil {
+				return gd.Doc.Text()
+			}
+			return ""
+		}
+		for _, fn := range prodNames {
+			af := p.prodFiles[fn]
+			for _, decl := range af.Decls {
+				gd, ok := decl.(*ast.GenDecl)
+				if !ok {
+					continue
+				}
+				switch gd.Tok {
+				case token.CONST, token.VAR:
+					for _, spec := range gd.Specs {
+						vs, ok := spec.(*ast.ValueSpec)
+						if !ok {
+							continue
+						}
+						dText := specDocText(gd, vs.Doc)
+						for _, nameIdent := range vs.Names {
+							if !nameIdent.IsExported() {
+								continue
+							}
+							lbl := pubPkgPath + "." + nameIdent.Name
+							if err := requireDoc(lbl, dText); err != nil {
+								return err
+							}
+							if vs.Comment != nil {
+								recordEntry(lbl+" line comment", vs.Comment.Text())
+							}
+						}
+					}
+				case token.TYPE:
+					for _, spec := range gd.Specs {
+						ts, ok := spec.(*ast.TypeSpec)
+						if !ok || !ts.Name.IsExported() {
+							continue
+						}
+						typeLabel := pubPkgPath + "." + ts.Name.Name
+						if err := requireDoc(typeLabel, specDocText(gd, ts.Doc)); err != nil {
+							return err
+						}
+						if ts.Comment != nil {
+							recordEntry(typeLabel+" line comment", ts.Comment.Text())
+						}
+						switch st := ts.Type.(type) {
+						case *ast.StructType:
+							if st.Fields == nil {
+								continue
+							}
+							for _, fld := range st.Fields.List {
+								var expNames []string
+								if len(fld.Names) == 0 {
+									if id := embeddedFieldIdent(fld.Type); id != nil && id.IsExported() {
+										expNames = append(expNames, id.Name)
+									}
+								} else {
+									for _, fid := range fld.Names {
+										if fid.IsExported() {
+											expNames = append(expNames, fid.Name)
+										}
+									}
+								}
+								fdoc := ""
+								if fld.Doc != nil {
+									fdoc = fld.Doc.Text()
+								}
+								for _, expName := range expNames {
+									flbl := typeLabel + "." + expName
+									if err := requireDoc(flbl, fdoc); err != nil {
+										return err
+									}
+									if fld.Comment != nil {
+										recordEntry(flbl+" line comment", fld.Comment.Text())
+									}
+								}
+							}
+						case *ast.InterfaceType:
+							if st.Methods == nil {
+								continue
+							}
+							for _, m := range st.Methods.List {
+								mName := "embedded"
+								if len(m.Names) > 0 {
+									mName = m.Names[0].Name
+								}
+								mlbl := typeLabel + "." + mName
+								if m.Doc != nil {
+									recordEntry(mlbl, m.Doc.Text())
+								}
+								if m.Comment != nil {
+									recordEntry(mlbl+" line comment", m.Comment.Text())
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+
+		localScope := checkedProd[pubPkgPath].Scope()
+		stdParser := dPkg.Parser()
+		for _, ent := range entries {
+			for _, jargon := range forbiddenIRJargon {
+				if strings.Contains(ent.doc, jargon) {
+					return fmt.Errorf("public godoc %s leaks internal IR jargon %q", ent.label, jargon)
+				}
+			}
+			parsedDoc := stdParser.Parse(ent.doc)
+
+			// Check 3a: resolved *comment.DocLink targets and internal package exclusion.
+			for _, dl := range collectDocLinksFromBlocks(parsedDoc.Content) {
+				if dl.ImportPath == "" {
+					if dl.Recv == "" {
+						obj := localScope.Lookup(dl.Name)
+						if obj == nil || !obj.Exported() {
+							return fmt.Errorf("broken godoc symbol link in %s: [%s] does not resolve in %s",
+								ent.label, dl.Name, pubPkgPath)
+						}
+						continue
+					}
+					tn, ok := localScope.Lookup(dl.Recv).(*types.TypeName)
+					if !ok || !tn.Exported() || !typeHasExportedDocMember(tn.Type(), dl.Name) {
+						return fmt.Errorf("broken godoc symbol link in %s: [%s.%s] does not resolve in %s",
+							ent.label, dl.Recv, dl.Name, pubPkgPath)
+					}
+					continue
+				}
+				if slices.Contains(strings.Split(dl.ImportPath, "/"), "internal") {
+					return fmt.Errorf("public godoc %s must not link internal package %q",
+						ent.label, dl.ImportPath)
+				}
+				targetPkg := checkedProd[dl.ImportPath]
+				if targetPkg == nil {
+					var impErr error
+					targetPkg, impErr = stdImp.Import(dl.ImportPath)
+					if impErr != nil {
+						return fmt.Errorf("broken godoc symbol link in %s: import %q failed: %w",
+							ent.label, dl.ImportPath, impErr)
+					}
+				}
+				if dl.Name == "" {
+					continue
+				}
+				if dl.Recv == "" {
+					obj := targetPkg.Scope().Lookup(dl.Name)
+					if obj == nil || !obj.Exported() {
+						return fmt.Errorf("broken godoc symbol link in %s: [%s.%s] does not resolve",
+							ent.label, dl.ImportPath, dl.Name)
+					}
+					continue
+				}
+				tn, ok := targetPkg.Scope().Lookup(dl.Recv).(*types.TypeName)
+				if !ok || !tn.Exported() || !typeHasExportedDocMember(tn.Type(), dl.Name) {
+					return fmt.Errorf("broken godoc symbol link in %s: [%s.%s.%s] does not resolve",
+						ent.label, dl.ImportPath, dl.Recv, dl.Name)
+				}
+			}
+
+			// Check 3b: fallback Plain scanner catching unresolved or malformed [...] symbol links.
+			for _, plainText := range collectPlainTextsFromBlocks(parsedDoc.Content) {
+				if err := scanPlainForUnresolvedDocLinks(ent.label, plainText); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
 	return nil
 }
 
@@ -4981,9 +6245,15 @@ func TestModuleArchitecturePurityScopeAndStratificationAnalyzers(t *testing.T) {
 		t.Fatalf("module architecture/purity/scope/stratification analyzer failed on real workspace: %v", err)
 	}
 
+	synthSeq := 0
 	parseSynthetic := func(pkgName, code string) *ast.File {
 		t.Helper()
-		af, err := parser.ParseFile(realCorpus.fset, "synthetic.go", "package "+pkgName+"\n"+code, parser.ParseComments)
+		synthSeq++
+		fileName := fmt.Sprintf("synthetic_%d.go", synthSeq)
+		if strings.HasSuffix(pkgName, "_test") {
+			fileName = fmt.Sprintf("synthetic_%d_test.go", synthSeq)
+		}
+		af, err := parser.ParseFile(realCorpus.fset, fileName, "package "+pkgName+"\n"+code, parser.ParseComments)
 		if err != nil {
 			t.Fatalf("parseSynthetic(%s): %v", pkgName, err)
 		}
@@ -5062,6 +6332,12 @@ func TestModuleArchitecturePurityScopeAndStratificationAnalyzers(t *testing.T) {
 			"assay_laws_test.go":      parseSynthetic("assay", `func extractReplayToken(s string) (string, bool) { return s, false }`),
 			"assay_models_test.go":    parseSynthetic("assay", `import "testing"; var _ *testing.T; func benignNilTypeSwitch(x any) { switch x.(type) { case nil: case int: } }`),
 			"bench_test.go":           parseSynthetic("assay", `import "testing"; var _ *testing.B`),
+		}
+		ap.xtestFiles = map[string]*ast.File{
+			"example_test.go": parseSynthetic("assay_test", "import \"fmt\"\nfunc ExampleCheck() {\n\tfmt.Println(\"ok\")\n\t// Output:\n\t// ok\n}\nfunc ExampleBool() {\n\tfmt.Println(\"true\")\n\t// Output:\n\t// true\n}\n"),
+		}
+		miniBase.specDocs = map[string]string{
+			"README.md": "# Spec Stub\n\n**REQ-stub-control** (Spec): Minimal valid control.\n",
 		}
 	}
 	if err := auditModuleCorpus(stdImp, miniBase); err != nil {
@@ -5185,8 +6461,8 @@ func TestModuleArchitecturePurityScopeAndStratificationAnalyzers(t *testing.T) {
 	})
 	mustReject("stats_field_type_mutation", "REQ-run-tb-surface: Stats field", func(c *moduleCorpusSnapshot) {
 		replaceProdFile(c, assayModulePath, "assay.go", "assay.go",
-			"Seed         uint64",
-			"Seed         int64",
+			"Seed uint64",
+			"Seed int64",
 		)
 		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
 			"Stats{Seed: env.cfg.seed}",
@@ -5231,7 +6507,7 @@ func TestModuleArchitecturePurityScopeAndStratificationAnalyzers(t *testing.T) {
 	})
 
 	// 4. Direct unit checks on typeReferencesTypeParam & typeContainsUnexported over embedded interface unions
-	//    plus Level-0 and Level-2 stratification self-tests:
+	//    plus harness and spy outer-authority stratification self-tests:
 	{
 		tp := types.NewTypeParam(types.NewTypeName(0, nil, "M", nil), types.Universe.Lookup("any").Type())
 		term := types.NewTerm(true, types.NewPointer(tp))
@@ -6048,6 +7324,356 @@ func TestRuntimeAddCleanupHook(t *testing.T) {
 	anchor := new(byte)
 	runtime.AddCleanup(anchor, func(_ int) { t.Fail() }, 0)
 }
+`)
+	})
+
+	// 5. License, example_test.go stratification, comment/markdown hygiene, and public Godoc self-tests:
+	mustReject("unfilled_license_copyright", "LICENSE missing filled Copyright 2026 Great Lion Technologies", func(c *moduleCorpusSnapshot) {
+		c.license = strings.Replace(c.license, "Copyright 2026 Great Lion Technologies", "Copyright [yyyy] [name of copyright owner]", 1)
+	})
+	mustReject("example_file_in_internal_pkg", "internal package github.com/greatliontech/assay/internal/ir must not declare example_test.go", func(c *moduleCorpusSnapshot) {
+		c.pkgs[irPkgPath].xtestFiles["example_test.go"] = parseSynthetic("ir_test", "import \"fmt\"\nfunc Example() {\n\tfmt.Println(1)\n\t// Output:\n\t// 1\n}\n")
+	})
+	mustReject("example_file_in_internal_test_pkg", "example_test.go must live in external _test package", func(c *moduleCorpusSnapshot) {
+		c.pkgs[assayModulePath].testFiles["example_test.go"] = parseSynthetic("assay", "import \"fmt\"\nfunc ExampleCheck() {\n\tfmt.Println(1)\n\t// Output:\n\t// 1\n}\n")
+	})
+	mustReject("assay_xtest_non_example_file", "external package assay_test allows only example_test.go", func(c *moduleCorpusSnapshot) {
+		delete(c.pkgs[assayModulePath].testFiles, "bench_test.go")
+		c.pkgs[assayModulePath].xtestFiles["bench_test.go"] = parseSynthetic("assay_test", "func helperInXTest() {}\n")
+	})
+	mustReject("assay_example_imports_internal", "disallowed in-module package \"github.com/greatliontech/assay/internal/ir\"", func(c *moduleCorpusSnapshot) {
+		orig := c.pkgs[assayModulePath].xtestFiles["example_test.go"]
+		c.pkgs[assayModulePath].xtestFiles["example_test.go"] = appendDeclsToFile(orig, "assay_test", `
+import _ "github.com/greatliontech/assay/internal/ir"
+`)
+	})
+	mustReject("assay_example_imports_law", "disallowed in-module package \"github.com/greatliontech/assay/law\"", func(c *moduleCorpusSnapshot) {
+		orig := c.pkgs[assayModulePath].xtestFiles["example_test.go"]
+		c.pkgs[assayModulePath].xtestFiles["example_test.go"] = appendDeclsToFile(orig, "assay_test", `
+import _ "github.com/greatliontech/assay/law"
+`)
+	})
+	mustReject("example_file_empty_no_examples", "extracted 0 runnable examples", func(c *moduleCorpusSnapshot) {
+		c.pkgs[assayModulePath].xtestFiles["example_test.go"] = parseSynthetic("assay_test", "func helperOnly() {}\n")
+	})
+	mustReject("example_file_smuggled_test_func", "declares non-Example exported function TestSmuggledInExample", func(c *moduleCorpusSnapshot) {
+		orig := c.pkgs[assayModulePath].xtestFiles["example_test.go"]
+		c.pkgs[assayModulePath].xtestFiles["example_test.go"] = appendDeclsToFile(orig, "assay_test", `
+import "testing"
+func TestSmuggledInExample(t *testing.T) { _ = t }
+`)
+	})
+	mustReject("example_file_missing_output_directive", "missing an explicit Output directive", func(c *moduleCorpusSnapshot) {
+		orig := c.pkgs[assayModulePath].xtestFiles["example_test.go"]
+		c.pkgs[assayModulePath].xtestFiles["example_test.go"] = appendDeclsToFile(orig, "assay_test", `
+func ExampleJust() {
+	_ = 1
+}
+`)
+	})
+	mustReject("example_tb_carries_outer_testing_tb_field", "exampleTB field parent (testing.TB) must not carry testing.TB or outer authority", func(c *moduleCorpusSnapshot) {
+		origBytes, err := os.ReadFile("example_test.go")
+		if err != nil {
+			t.Fatal(err)
+		}
+		mutSrc := strings.Replace(string(origBytes),
+			"import (",
+			"import (\n\t\"testing\"",
+			1,
+		)
+		mutSrc = strings.Replace(mutSrc,
+			"type exampleTB struct {",
+			"type exampleTB struct {\n\tparent testing.TB",
+			1,
+		)
+		af, err := parser.ParseFile(c.fset, "example_mut_test.go", mutSrc, parser.ParseComments)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.pkgs[assayModulePath].xtestFiles["example_test.go"] = af
+	})
+	mustReject("go_comment_emdash", "em-dash (U+2014)", func(c *moduleCorpusSnapshot) {
+		c.pkgs[irPkgPath].testFiles["ir_laws_test.go"] = parseSynthetic("ir", "// bad \u2014 dash\n")
+	})
+	mustReject("go_comment_semicolon", "semicolon", func(c *moduleCorpusSnapshot) {
+		c.pkgs[irPkgPath].testFiles["ir_laws_test.go"] = parseSynthetic("ir", "// bad; comment\n")
+	})
+	mustReject("go_comment_req_leak", "forbidden REQ-* citation", func(c *moduleCorpusSnapshot) {
+		c.pkgs[irPkgPath].testFiles["ir_laws_test.go"] = parseSynthetic("ir", "// leaks REQ-arch-scope\n")
+	})
+	mustReject("readme_req_leak", "README.md contains forbidden REQ-* citation", func(c *moduleCorpusSnapshot) {
+		c.readmeText += "\nImplements REQ-arch-scope.\n"
+	})
+	mustReject("readme_semicolon", "README.md contains forbidden semicolon", func(c *moduleCorpusSnapshot) {
+		c.readmeText += "\nFirst clause; second clause.\n"
+	})
+	mustReject("spec_inline_req_leak", "inline or non-canonical REQ-* reference", func(c *moduleCorpusSnapshot) {
+		c.specDocs["README.md"] += "\nSee REQ-arch-packages for details.\n"
+	})
+	mustReject("spec_emdash", "em-dash (U+2014)", func(c *moduleCorpusSnapshot) {
+		c.specDocs["README.md"] += "\nBad \u2014 dash.\n"
+	})
+	mustReject("missing_exported_godoc", "missing exported godoc", func(c *moduleCorpusSnapshot) {
+		replaceProdFile(c, assayModulePath, "generators.go", "generators.go",
+			"// Just returns a zero-choice singleton generator always yielding v.\nfunc Just[V any](v V) *Gen[V]",
+			"func Just[V any](v V) *Gen[V]",
+		)
+	})
+	mustReject("public_godoc_internal_span_jargon", "leaks internal IR jargon \"SpanDraw\"", func(c *moduleCorpusSnapshot) {
+		replaceProdFile(c, assayModulePath, "generators.go", "generators.go",
+			"// Just returns a zero-choice singleton generator always yielding v.",
+			"// Just returns a zero-choice singleton generator without SpanDraw.",
+		)
+	})
+	mustReject("broken_godoc_symbol_link", "broken godoc symbol link", func(c *moduleCorpusSnapshot) {
+		replaceProdFile(c, assayModulePath, "generators.go", "generators.go",
+			"// Just returns a zero-choice singleton generator always yielding v.",
+			"// Just returns a [NonExistentGenerator] always yielding v.",
+		)
+	})
+
+	// Paired valid control and negative controls for law/example_test.go typed stratification,
+	// bidirectional xtest isolation, go/doc attachment and whole-file promotion, doc.go purity,
+	// grouped const/embedded-star-field godoc coverage, and fallback Plain [...] link checking.
+	const validLawExampleBody = `
+import (
+	"context"
+	"fmt"
+	"io"
+	"sync"
+
+	"github.com/greatliontech/assay"
+	"github.com/greatliontech/assay/law"
+)
+
+type lawExDiscardWriter struct{}
+
+func (lawExDiscardWriter) Write(p []byte) (int, error) { return len(p), nil }
+
+type exampleTB struct {
+	mu       sync.Mutex
+	failed   bool
+	cleanups []func()
+}
+
+func (e *exampleTB) Helper()                         {}
+func (e *exampleTB) Name() string                    { return "Example" }
+func (e *exampleTB) Context() context.Context        { return context.Background() }
+func (e *exampleTB) TempDir() string                 { return "" }
+func (e *exampleTB) Output() io.Writer               { return lawExDiscardWriter{} }
+func (e *exampleTB) Log(args ...any)                 { _ = args }
+func (e *exampleTB) Logf(f string, args ...any)      { _, _ = f, args }
+func (e *exampleTB) Error(args ...any)               { _ = args; e.mu.Lock(); e.failed = true; e.mu.Unlock() }
+func (e *exampleTB) Errorf(f string, args ...any)    { _, _ = f, args; e.mu.Lock(); e.failed = true; e.mu.Unlock() }
+func (e *exampleTB) Fail()                           { e.mu.Lock(); e.failed = true; e.mu.Unlock() }
+func (e *exampleTB) Failed() bool                    { e.mu.Lock(); defer e.mu.Unlock(); return e.failed }
+func (e *exampleTB) Fatal(args ...any)               { e.Error(args...) }
+func (e *exampleTB) Fatalf(f string, args ...any)    { e.Errorf(f, args...) }
+func (e *exampleTB) FailNow()                        { e.Fail() }
+func (e *exampleTB) Cleanup(fn func()) {
+	if fn == nil {
+		panic("nil cleanup")
+	}
+	e.mu.Lock()
+	e.cleanups = append(e.cleanups, fn)
+	e.mu.Unlock()
+}
+
+func unexportedLawExHelper() *exampleTB { return &exampleTB{} }
+
+func ExampleRoundTrip() {
+	tb := unexportedLawExHelper()
+	_ = assay.WithChecks(1)
+	_ = law.Equal[int]()
+	fmt.Println(tb.Failed())
+	// Output:
+	// false
+}
+
+func ExampleEqual() {
+	diff := law.Equal[int]()
+	fmt.Println(diff(1, 1) == "")
+	// Output:
+	// true
+}
+`
+	{
+		lawExValid := cloneModuleCorpus(miniBase)
+		lawExValid.pkgs[lawPkgPath].xtestFiles["law_models_test.go"] = parseSynthetic("law_test", "func siblingLawHelper() {}\n")
+		lawExValid.pkgs[lawPkgPath].xtestFiles["example_test.go"] = parseSynthetic("law_test", validLawExampleBody)
+		if err := auditModuleCorpus(stdImp, lawExValid); err != nil {
+			t.Fatalf("valid law/example_test.go control failed auditModuleCorpus: %v", err)
+		}
+	}
+
+	mustReject("law_example_tb_carries_outer_testing_tb", "exampleTB field parent (testing.TB) must not carry testing.TB or outer authority", func(c *moduleCorpusSnapshot) {
+		mut := strings.Replace(validLawExampleBody, "import (", "import (\n\t\"testing\"", 1)
+		mut = strings.Replace(mut, "type exampleTB struct {", "type exampleTB struct {\n\tparent testing.TB", 1)
+		c.pkgs[lawPkgPath].xtestFiles["example_test.go"] = parseSynthetic("law_test", mut)
+	})
+	mustReject("example_file_imports_testing", "example_test.go must not import \"testing\"", func(c *moduleCorpusSnapshot) {
+		orig := c.pkgs[assayModulePath].xtestFiles["example_test.go"]
+		c.pkgs[assayModulePath].xtestFiles["example_test.go"] = appendDeclsToFile(orig, "assay_test", `
+import "testing"
+func helper(t *testing.T) { _ = t }
+`)
+	})
+	mustReject("example_file_imports_synctest", "example_test.go must not import \"testing/synctest\"", func(c *moduleCorpusSnapshot) {
+		orig := c.pkgs[assayModulePath].xtestFiles["example_test.go"]
+		c.pkgs[assayModulePath].xtestFiles["example_test.go"] = appendDeclsToFile(orig, "assay_test", `
+import _ "testing/synctest"
+`)
+	})
+	mustReject("law_example_references_sibling_xtest_helper", "references sibling xtest symbol siblingLawHelper", func(c *moduleCorpusSnapshot) {
+		c.pkgs[lawPkgPath].xtestFiles["law_models_test.go"] = parseSynthetic("law_test", "func siblingLawHelper() {}\n")
+		mut := strings.Replace(validLawExampleBody, "diff := law.Equal[int]()", "siblingLawHelper()\n\tdiff := law.Equal[int]()", 1)
+		c.pkgs[lawPkgPath].xtestFiles["example_test.go"] = parseSynthetic("law_test", mut)
+	})
+	mustReject("law_sibling_xtest_references_example_helper", "references example_test.go symbol unexportedLawExHelper", func(c *moduleCorpusSnapshot) {
+		c.pkgs[lawPkgPath].xtestFiles["example_test.go"] = parseSynthetic("law_test", validLawExampleBody)
+		c.pkgs[lawPkgPath].xtestFiles["law_models_test.go"] = parseSynthetic("law_test", "func leakIntoSibling() { _ = unexportedLawExHelper() }\n")
+	})
+	mustReject("example_file_orphaned_symbol_dropped_by_godoc", "orphaned target or malformed suffix dropped", func(c *moduleCorpusSnapshot) {
+		orig := c.pkgs[assayModulePath].xtestFiles["example_test.go"]
+		c.pkgs[assayModulePath].xtestFiles["example_test.go"] = appendDeclsToFile(orig, "assay_test", `
+func ExampleNoSuchSymbol() {
+	fmt.Println("x")
+	// Output:
+	// x
+}
+`)
+	})
+	mustReject("example_file_uppercase_suffix_dropped_by_godoc", "orphaned target or malformed suffix dropped", func(c *moduleCorpusSnapshot) {
+		orig := c.pkgs[assayModulePath].xtestFiles["example_test.go"]
+		c.pkgs[assayModulePath].xtestFiles["example_test.go"] = appendDeclsToFile(orig, "assay_test", `
+func ExampleCheck_BadUpper() {
+	fmt.Println("x")
+	// Output:
+	// x
+}
+`)
+	})
+	mustReject("example_file_single_example_with_helper_whole_file_promotion", "triggers whole-file godoc promotion", func(c *moduleCorpusSnapshot) {
+		c.pkgs[assayModulePath].xtestFiles["example_test.go"] = parseSynthetic("assay_test", `
+import "fmt"
+type localHelper struct{}
+func ExampleCheck() {
+	fmt.Println("ok")
+	// Output:
+	// ok
+}
+`)
+	})
+	mustReject("example_file_exported_pkg_level_type", "declares exported package-level type ExportedExHelper", func(c *moduleCorpusSnapshot) {
+		orig := c.pkgs[assayModulePath].xtestFiles["example_test.go"]
+		c.pkgs[assayModulePath].xtestFiles["example_test.go"] = appendDeclsToFile(orig, "assay_test", `
+type ExportedExHelper struct{}
+`)
+	})
+	mustReject("godoc_unimported_short_pkg_link_plain_fallback", "broken godoc symbol link [law.RoundTrip]", func(c *moduleCorpusSnapshot) {
+		replaceProdFile(c, assayModulePath, "doc.go", "doc.go",
+			"package assay",
+			"// See [law.RoundTrip].\npackage assay",
+		)
+	})
+	mustReject("godoc_lowercase_link_plain_fallback", "broken godoc symbol link [check]", func(c *moduleCorpusSnapshot) {
+		replaceProdFile(c, assayModulePath, "doc.go", "doc.go",
+			"package assay",
+			"// See [check].\npackage assay",
+		)
+	})
+	mustReject("godoc_malformed_generic_method_link_plain_fallback", "broken godoc symbol link [Gen[V].Draw]", func(c *moduleCorpusSnapshot) {
+		replaceProdFile(c, assayModulePath, "doc.go", "doc.go",
+			"package assay",
+			"// See [Gen[V].Draw].\npackage assay",
+		)
+	})
+	mustReject("godoc_internal_pkg_link", "must not link internal package \"github.com/greatliontech/assay/internal/ir\"", func(c *moduleCorpusSnapshot) {
+		replaceProdFile(c, assayModulePath, "doc.go", "doc.go",
+			"package assay",
+			"// See [github.com/greatliontech/assay/internal/ir].\npackage assay",
+		)
+	})
+	mustReject("non_doc_go_package_comment", "must not declare a package comment outside doc.go", func(c *moduleCorpusSnapshot) {
+		af, err := parser.ParseFile(c.fset, "extra_doc.go", "// Package assay extra comment.\npackage assay\n", parser.ParseComments)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.pkgs[assayModulePath].prodFiles["extra_doc.go"] = af
+	})
+	mustReject("doc_go_contains_decl", "doc.go must contain only the package doc comment", func(c *moduleCorpusSnapshot) {
+		replaceProdFile(c, assayModulePath, "doc.go", "doc.go",
+			"package assay",
+			"package assay\n\ntype hiddenInDocGo struct{}\n",
+		)
+	})
+
+	auditDocOnly := func(c *moduleCorpusSnapshot) error {
+		topoOrder, checkedProd, _, err := typecheckCorpusProd(stdImp, c)
+		if err != nil {
+			return err
+		}
+		return auditCorpusDocumentationAndHygiene(stdImp, c, topoOrder, checkedProd)
+	}
+	{
+		docValid := cloneModuleCorpus(miniBase)
+		docValid.pkgs[assayModulePath].prodFiles["inj_doc_ast.go"] = parseSynthetic("assay", `
+const (
+	// ExportedA is documented.
+	ExportedA = 1
+	// ExportedB is documented.
+	ExportedB = 2
+)
+
+// ExportedBase is documented.
+type ExportedBase struct{}
+
+// ExportedHolder embeds a documented pointer field.
+type ExportedHolder struct {
+	// ExportedBase embedded field is documented.
+	*ExportedBase
+}
+`)
+		if err := auditDocOnly(docValid); err != nil {
+			t.Fatalf("valid grouped-const and embedded-star-field doc control failed: %v", err)
+		}
+	}
+	mustRejectDoc := func(name, wantSub string, mutate func(*moduleCorpusSnapshot)) {
+		t.Helper()
+		cp := cloneModuleCorpus(miniBase)
+		mutate(cp)
+		err := auditDocOnly(cp)
+		if err == nil {
+			t.Fatalf("%s: doc analyzer silently accepted injected fault (wanted %q)", name, wantSub)
+		}
+		if !strings.Contains(err.Error(), wantSub) {
+			t.Fatalf("%s: doc analyzer error = %q, missing expected %q", name, err.Error(), wantSub)
+		}
+	}
+	mustRejectDoc("godoc_grouped_const_missing_second_doc", "missing exported godoc: github.com/greatliontech/assay.ExportedB has empty Doc", func(c *moduleCorpusSnapshot) {
+		c.pkgs[assayModulePath].prodFiles["inj_grouped_const.go"] = parseSynthetic("assay", `
+const (
+	// ExportedA is documented.
+	ExportedA = 1
+	ExportedB = 2
+)
+`)
+	})
+	mustRejectDoc("godoc_embedded_star_field_missing_doc", "missing exported godoc: github.com/greatliontech/assay.ExportedHolder.ExportedBase has empty Doc", func(c *moduleCorpusSnapshot) {
+		c.pkgs[assayModulePath].prodFiles["inj_star_field.go"] = parseSynthetic("assay", `
+// ExportedBase is documented.
+type ExportedBase struct{}
+
+// ExportedHolder embeds an undocumented pointer field.
+type ExportedHolder struct {
+	*ExportedBase
+}
+`)
+	})
+	mustRejectDoc("godoc_trailing_line_comment_broken_link", "broken godoc symbol link [noSuchTrailing]", func(c *moduleCorpusSnapshot) {
+		c.pkgs[assayModulePath].prodFiles["inj_trailing_comment.go"] = parseSynthetic("assay", `
+// ExportedConst is documented.
+const ExportedConst = 1 // trailing [noSuchTrailing]
 `)
 	})
 }

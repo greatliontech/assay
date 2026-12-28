@@ -813,7 +813,7 @@ func (drv *Driver[M, S]) executeAdaptiveSteps(
 		if !activeAdaptive {
 			// Unrecorded Driver sequence entered via an outer SpanBranch arm switch
 			// or newly entered conditional branch: default minSteps steps to their
-			// shrink targets (REQ-eng-spans adaptive-replay).
+			// shrink targets during adaptive replay.
 			for range minSteps {
 				eligCount, firstIdx := drv.evalEligibility(t, m, eligWeights)
 				if eligCount == 0 {
@@ -1080,12 +1080,12 @@ func (drv *Driver[M, S]) GenPlan(newModel func() M) *Gen[Plan[M, S]] {
 	})
 }
 
-// Replay deterministically replays calls against *m and s with zero Choice-IR
-// draws, checking initial invariants, validating each Call against drv's exact
-// registered operation identities and registered Pre(&m) callbacks (failing tb
-// immediately as a non-shrinkable contract error and halting replay on any
-// zero-value, foreign, or modified-copy Call or false Pre(&m)), and checking
-// all registered invariants after every step. Panics if drv is nil or
+// Replay deterministically replays calls against *m and s without generator
+// draws, checking initial invariants, validating each [Call] against drv's
+// exact registered operation identities and registered Pre(&m) callbacks
+// (failing tb immediately as a non-shrinkable contract error and halting replay
+// on any zero-value, foreign, or modified-copy [Call] or false Pre(&m)), and
+// checking all registered invariants after every step. Panics if drv is nil or
 // uninitialized, tb == nil, or m == nil.
 func (drv *Driver[M, S]) Replay(tb TB, m *M, s S, calls ...Call[M, S]) {
 	drv.requireValid("Driver.Replay")
