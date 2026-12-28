@@ -4146,3 +4146,46 @@ func TestGenerativeClosedLoopShrinkReplayOracle(t *testing.T) {
 		})
 	}
 }
+
+func TestShrinkOnAcceptFiresStrictlyOnCommittedTransitions(t *testing.T) {
+	seed := Tape{
+		Events: []ir.Event{ir.IntEvent(1), ir.IntEvent(20)},
+		Meta:   []EventMeta{IntMeta(0, 1, 0), IntMeta(0, 20, 0)},
+	}
+	var committed [][2]int64
+	res := checkedShrink(t, seed, Config{
+		Budget:              40,
+		InitialDiscarded:    true,
+		InitialDiscardTaint: "siteA\x00same",
+		OnAccept: func(best Tape) {
+			committed = append(committed, [2]int64{best.Events[0].IntVal, best.Events[1].IntVal})
+			// Mutating callback clone must not corrupt shrinker incumbent!
+			best.Events[1].IntVal = 999
+		},
+	}, func(cand Tape) EvalResult {
+		gate, x := cand.Events[0].IntVal, cand.Events[1].IntVal
+		if gate == 1 && x >= 12 {
+			return EvalResult{Accepted: true, Recorded: cand, Discarded: true, DiscardTaint: "siteA\x00same"}
+		}
+		if gate == 0 && x >= 5 {
+			// Clean non-discarded failure permanently tightens incumbent!
+			return EvalResult{Accepted: true, Recorded: cand, Discarded: false}
+		}
+		if gate == 0 && x >= 2 {
+			// Reproduces failure, but tainted with siteA after permanent tightening -> MUST NOT fire OnAccept!
+			return EvalResult{Accepted: true, Recorded: cand, Discarded: true, DiscardTaint: "siteA\x00same"}
+		}
+		return EvalResult{}
+	})
+	if res.Best.Events[0].IntVal != 0 || res.Best.Events[1].IntVal != 5 {
+		t.Fatalf("final Best = (%d, %d), want (0, 5)", res.Best.Events[0].IntVal, res.Best.Events[1].IntVal)
+	}
+	if len(committed) == 0 || committed[len(committed)-1] != [2]int64{0, 5} {
+		t.Fatalf("OnAccept committed sequence = %v, want non-empty ending in [0 5]", committed)
+	}
+	for _, step := range committed {
+		if step[0] == 0 && step[1] < 5 {
+			t.Fatalf("OnAccept fired on discard-taint-rejected candidate %v", step)
+		}
+	}
+}

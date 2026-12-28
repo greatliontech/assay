@@ -451,7 +451,9 @@ func auditShrink(
 	}
 
 	if !opts.nonCausalOrStateful && cfg.Budget > 0 && eval != nil {
-		res2 := hooks.run(initial, cfg, eval, nil)
+		detCfg := cfg
+		detCfg.OnAccept = nil
+		res2 := hooks.run(initial, detCfg, eval, nil)
 		if res2.Trials != res.Trials ||
 			res2.Best.Digest() != res.Best.Digest() ||
 			res2.Discarded != res.Discarded ||

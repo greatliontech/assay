@@ -42,6 +42,10 @@ type Config struct {
 	// InitialDiscardTaint identifies the initial witness's discard source and
 	// reason when InitialDiscarded is true.
 	InitialDiscardTaint string
+	// OnAccept, when non-nil, is invoked with a defensive clone of each newly
+	// committed incumbent tape strictly after post-replay shrink-order, cycle,
+	// and discard-taint guards succeed.
+	OnAccept func(Tape)
 }
 
 // Result reports the minimized counterexample tape, exact distinct candidate
@@ -87,6 +91,7 @@ type shrinkState struct {
 	visited            map[[sha256.Size]byte]EvalResult
 	acceptedIncumbents map[[sha256.Size]byte]struct{}
 	eval               func(Tape) EvalResult
+	onAccept           func(Tape)
 	onCommit           func(shrinkTransition)
 	improved           bool
 }
@@ -136,6 +141,7 @@ func shrinkWithObserver(initial Tape, cfg Config, eval func(Tape) EvalResult, on
 		},
 		acceptedIncumbents: map[[sha256.Size]byte]struct{}{dig: {}},
 		eval:               eval,
+		onAccept:           cfg.OnAccept,
 		onCommit:           onCommit,
 	}
 
@@ -271,6 +277,9 @@ func (s *shrinkState) tryCandKind(cand Tape, kind proposalKind) bool {
 	s.discarded = nextDisc
 	s.discardTaint = nextTaint
 	s.improved = true
+	if s.onAccept != nil {
+		s.onAccept(next.Clone())
+	}
 	if s.onCommit != nil {
 		s.onCommit(shrinkTransition{
 			prev:          prevBest.Clone(),
