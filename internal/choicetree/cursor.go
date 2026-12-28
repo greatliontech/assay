@@ -68,9 +68,9 @@ func (w *WalkCursor) inBoundaryPhase() bool {
 	return !w.mustExh && w.trialIdx >= 0 && w.trialIdx < w.boundCap
 }
 
-// boundaryStartIdx implements REQ-eng-boundary-phase's synchronized diagonal
-// index on early trials (trialIdx < nb) and off-diagonal index thereafter,
-// summing in uint64 so large trialIdx values near math.MaxInt cannot overflow.
+// boundaryStartIdx computes the synchronized diagonal boundary index on early
+// trials (trialIdx < nb) and the off-diagonal index thereafter, summing in
+// uint64 so large trialIdx values near math.MaxInt cannot overflow.
 func boundaryStartIdx(trialIdx, nodeDepth, nb int) int {
 	if trialIdx < nb {
 		return trialIdx
@@ -80,7 +80,7 @@ func boundaryStartIdx(trialIdx, nodeDepth, nb int) int {
 
 // StartTrial initializes and returns the reusable trial WalkCursor on t.
 // boundCap bounds the synchronized diagonal boundary phase in AUTO mode
-// (typically checks / 4; ignored when mustExh is true).
+// (typically checks / 4, ignored when mustExh is true).
 func (t *Tree) StartTrial(rng *rand.Rand, trialIdx, boundCap int, mustExh bool) *WalkCursor {
 	w := &t.cursor
 	w.tree = t
@@ -260,7 +260,7 @@ func (w *WalkCursor) ChooseBool(p float64) (bool, error) {
 // recursion depth recDepth >= 16 that arm is forced deterministically (lifting
 // any Swarm mask, consuming zero hints, and emitting zero ChoiceTree steps).
 // Statically zero-weight arms (baseWeights[i] == 0) are pre-accounted so they
-// never block exhaustion; Swarm-disabled arms are never marked exhausted and
+// never block exhaustion. Swarm-disabled arms are never marked exhausted and
 // automatically serve as fallback if all Swarm-enabled arms at this node are
 // already exhausted. Single positive-weight domains emit zero ChoiceTree steps.
 func (w *WalkCursor) ChooseChoice(baseWeights []uint32, swarmEnabled []bool, recDepth int) (uint64, error) {
@@ -381,8 +381,8 @@ func (w *WalkCursor) ChooseChoice(baseWeights []uint32, swarmEnabled []bool, rec
 }
 
 // ChooseU64 draws an unexhausted uint64 in inclusive [domLo, domHi].
-// If sampleFn is nil, sampling is uniform; otherwise sampleFn proposes biased
-// candidates in [domLo, domHi] stepped collision-free via IntervalSet.
+// If sampleFn is nil, sampling is uniform, and otherwise sampleFn proposes
+// biased candidates in [domLo, domHi] stepped collision-free via IntervalSet.
 // Singleton ranges (domLo == domHi) emit zero ChoiceTree steps.
 func (w *WalkCursor) ChooseU64(domLo, domHi uint64, sampleFn func(*rand.Rand) uint64, boundaries []uint64) (uint64, error) {
 	return w.chooseU64(domLo, domHi, 0, false, sampleFn, boundaries)
@@ -573,7 +573,7 @@ func (w *WalkCursor) ChooseUint(minV, maxV, target uint64, dist NumDist) (uint64
 
 // ChooseFloatRank draws an unexhausted dense legal float rank in [minRank, maxRank].
 // Under MustExhaust, any non-singleton float domain (minRank < maxRank) refuses
-// immediately with ErrNonSingletonFloat; singletons return minRank with zero choices.
+// immediately with ErrNonSingletonFloat, whereas singletons return minRank with zero choices.
 func (w *WalkCursor) ChooseFloatRank(bits uint8, flags ir.FloatFlags, minRank, maxRank uint64, dist NumDist) (uint64, error) {
 	if _, ok := ir.FloatShrinkTargetRank(bits, flags, minRank, maxRank); !ok {
 		return 0, ErrDomainExhausted

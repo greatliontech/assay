@@ -413,11 +413,10 @@ func SampleByte(rng *rand.Rand, alpha ir.ByteAlphabet) byte {
 }
 
 // SampleWeightedChoice draws a positive-weight arm index from baseWeights
-// filtered by allow (nil permits all positive-weight arms), applying the
-// REQ-eng-spans linear termination bias toward firstPos at recursion depths
-// 4 <= recDepth <= 15 (and forcing firstPos at recDepth >= 16) whenever
-// firstPos itself is allowed and positive-weight. Returns (0, false) if zero
-// positive-weight arms satisfy allow.
+// filtered by allow (nil permits all positive-weight arms), applying linear
+// termination bias toward firstPos at recursion depths 4 <= recDepth <= 15
+// (and forcing firstPos at recDepth >= 16) whenever firstPos itself is allowed
+// and positive-weight. Returns (0, false) if zero positive-weight arms satisfy allow.
 func SampleWeightedChoice(rng *rand.Rand, baseWeights []uint32, firstPos, recDepth int, allow func(int) bool) (uint64, bool) {
 	var firstWt, otherTotal uint64
 	for i, wt := range baseWeights {

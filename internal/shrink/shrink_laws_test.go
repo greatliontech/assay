@@ -527,7 +527,7 @@ func TestTapeSpliceCloneAndOrderingLaws(t *testing.T) {
 	if compareShrinkTapes(sibRecRight, sibRecLeft) >= 0 || compareShrinkTapes(sibRecLeft, sibRecRight) <= 0 {
 		t.Fatalf("expected sibling with earlier 0-recursive SpanDraw < sibling with earlier 1-recursive SpanDraw")
 	}
-	// Tier 3 matching PushSpan subtree logicalComp tie-breaker (equal total recCount=0, logicalComp=5;
+	// Tier 3 matching PushSpan subtree logicalComp tie-breaker (equal total recCount=0, logicalComp=5,
 	// Int(99) > Int(1) ensures event-1 order would flip sign if subtree logicalComp were omitted).
 	sibCompSmallLeft := Tape{
 		Events: []ir.Event{
@@ -754,8 +754,8 @@ func TestSubsliceAndLehmerBijectionLaws(t *testing.T) {
 	}
 
 	// Exhaustive combinadic rank-bijection law for removeIndexAt and insertUnselectedAt (n=1..6):
-	// 1) insertUnselectedAt(idxs, r) for r in [0, n-k) bijects onto [0, n) \ idxs;
-	// 2) single-element replacement r in [0, n-k) (skipping idxs[j]-j) bijects onto [0, n) \ idxs;
+	// 1) insertUnselectedAt(idxs, r) for r in [0, n-k) bijects onto [0, n) \ idxs,
+	// 2) single-element replacement r in [0, n-k) (skipping idxs[j]-j) bijects onto [0, n) \ idxs,
 	// 3) early-gap rank r in [0, idxs[j-1]-(j-1)) for j >= 1 bijects onto unselected indices < idxs[j-1].
 	for n := 1; n <= 6; n++ {
 		for mask := 0; mask < (1 << n); mask++ {
@@ -1269,7 +1269,7 @@ func TestShrinkVisitedCacheDeterminismAndIdempotencyLaw(t *testing.T) {
 		}
 		cand.Meta[0] = IntMeta(0, 99, 99)
 		if a == 5 && b == 7 && s == "zz" {
-			// Memoized before B1=[6,6,"aa"] commits; later scratchRec is mutated in place!
+			// Memoized before B1=[6,6,"aa"] commits, and later scratchRec is mutated in place!
 			scratchBytes[0], scratchBytes[1] = 'a', 'a'
 			scratchRec.Events[0] = ir.IntEvent(1)
 			scratchRec.Events[1] = ir.IntEvent(7)

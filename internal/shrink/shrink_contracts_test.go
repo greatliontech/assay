@@ -434,7 +434,7 @@ func TestShrinkEdgeContractsAndZeroMetaMode(t *testing.T) {
 	}
 	{
 		// shrinkFloatAt dynamic FloatFlags change in Recorded prevents reusing stale rank space.
-		// Initial range [-20.0, 20.0] with FloatInf (target +0.0); on accepting 5.0, Recorded switches
+		// Initial range [-20.0, 20.0] with FloatInf (target +0.0), and on accepting 5.0 Recorded switches
 		// to 0.0 with FloatMeta(0, 0, max64) (< 10.0 under target +0.0, and already at target +0.0 so
 		// pass 2 takes 0 trials and any post-switch eval call can only come from pass 1 ignoring fl != flags).
 		loInf, hiInf, _ := ir.Float64RangeBounds(-20.0, 20.0, ir.FloatInf)
@@ -517,7 +517,7 @@ func TestShrinkEdgeContractsAndZeroMetaMode(t *testing.T) {
 	}
 
 	// Non-monotonic element dedup on Bytes & Runes (Step 2 binary search cannot reach 'b'
-	// from 'z' because intermediate values fail; Step 3 element dedup jumps straight to "bb"!).
+	// from 'z' because intermediate values fail, so Step 3 element dedup jumps straight to "bb"!).
 	resNonMonoB := checkedShrink(t, Tape{
 		Events: []ir.Event{ir.BytesEvent([]byte("zb"))},
 		Meta:   []EventMeta{BytesMeta(2, 2, &azB)},
@@ -764,7 +764,7 @@ func TestShrinkEdgeContractsAndZeroMetaMode(t *testing.T) {
 			t.Fatalf("Step 2 tape shortening did not commit: %+v", resStep2.Best.Events)
 		}
 	}
-	// (b) Step 4 outer loop: idx==1 has "yyzz"; reject Steps 1-3, accept ONLY when "yy" -> "aa" ("aazz")
+	// (b) Step 4 outer loop: idx==1 has "yyzz", rejecting Steps 1-3 and accepting ONLY when "yy" -> "aa" ("aazz")
 	//     and return a 1-event tape [Bool(false)] so the second repVal ('z') MUST hit len==0 and NOT panic on Events[1]!
 	resBStep4Outer := checkedShrinkOpts(t, Tape{
 		Events: []ir.Event{ir.BoolEvent(false), ir.BytesEvent([]byte("yyzz"))},
@@ -790,7 +790,7 @@ func TestShrinkEdgeContractsAndZeroMetaMode(t *testing.T) {
 	if len(resRStep4Outer.Best.Events) != 1 || resRStep4Outer.Best.Events[0].Kind != ir.EvBool {
 		t.Fatalf("Runes Step 4 outer shortening did not commit: %+v", resRStep4Outer.Best.Events)
 	}
-	// (c) Step 4 inner binary-search loop: idx==1 has "zz"; reject single-char edits and "aa",
+	// (c) Step 4 inner binary-search loop: idx==1 has "zz", rejecting single-char edits and "aa",
 	//     accept first equal-pair binary-search midpoint and return 1-event [Bool(false)] so next inner iter MUST NOT panic!
 	resBStep4Inner := checkedShrinkOpts(t, Tape{
 		Events: []ir.Event{ir.BoolEvent(false), ir.BytesEvent([]byte("zz"))},
@@ -1544,7 +1544,7 @@ func TestShrinkAdaptiveRecordedDivergenceContracts(t *testing.T) {
 
 		// shrinkOneCollectionLength Open->Closed Recorded transition refreshes mn/minLen and refuses len < minLen.
 		// Start with Open collection (minLen=5, 6 elements: elem0 has 4 ints, elems 1..5 have 1 int each = 25 events).
-		// Dropping elem0 produces a closed 5-element collection (18 events < 25 events); subsequent len < 5 must NOT be proposed.
+		// Dropping elem0 produces a closed 5-element collection (18 events < 25 events), and subsequent len < 5 must NOT be proposed.
 		openColEvs := []ir.Event{
 			ir.PushSpanEvent(ir.SpanCollection, ""),
 			ir.IntEvent(6),
@@ -1629,7 +1629,7 @@ func TestShrinkAdaptiveRecordedDivergenceContracts(t *testing.T) {
 
 		// shrinkPrimitives refreshes cached spanEnds when tryCandKind invalidates spanEnds on structural Recorded divergence.
 		// Place a closed SpanCollection BEFORE Int(10) so spanEnds is already populated, and a second closed
-		// SpanCollection AFTER Int(10) that Recorded converts to Open on Int(10)->0; with Budget=2, pass 1
+		// SpanCollection AFTER Int(10) that Recorded converts to Open on Int(10)->0. With Budget=2, pass 1
 		// must immediately refresh spanEnds and shrink the second SpanCollection's lenEv 5->0 in trial #2.
 		divTriggered := false
 		resPrimDiv := checkedShrinkOpts(t, Tape{
@@ -1851,7 +1851,7 @@ func TestShrinkAdaptiveRecordedDivergenceContracts(t *testing.T) {
 		}
 
 		// shrinkBytesAt & shrinkRunesAt Step 3: dynamic Recorded narrows alpha so b[i]/rs[i] leaves alpha (!okI -> break).
-		// Use "ehz": Step 2 BS on 'h' (idx 7) probes a(0), d(3), f(5), g(6) — never e(4); Step 3 dedup probes "eez".
+		// Use "ehz": Step 2 BS on 'h' (idx 7) probes a(0), d(3), f(5), g(6) (never e(4)), and Step 3 dedup probes "eez".
 		step3DropB := false
 		resStep3B := checkedShrinkOpts(t, Tape{
 			Events: []ir.Event{ir.BytesEvent([]byte("ehz"))},
@@ -2256,7 +2256,7 @@ func TestShrinkWorstCaseLinearScaling(t *testing.T) {
 		choiceTape.Meta = append(choiceTape.Meta, ChoiceMeta([]uint32{1, 1, 1}))
 	}
 	resMultiChoice := checkedShrink(t, choiceTape, Config{Budget: 350}, func(cand Tape) EvalResult {
-		// Pin the 20 Bytes elements; allow all 10 trailing choices to shrink freely to 0.
+		// Pin the 20 Bytes elements and allow all 10 trailing choices to shrink freely to 0.
 		for i := range 20 {
 			evIdx := 2 + i*3
 			if len(cand.Events[evIdx].BytesVal) != 1 || cand.Events[evIdx].BytesVal[0] != byte('a'+i) {
@@ -2465,7 +2465,7 @@ func TestShrinkWorstCaseLinearScaling(t *testing.T) {
 	}
 
 	// Pass 4 SpanSubslice skip-coin non-starvation: Subslice(500,1,1) at [400] followed by Int(900)
-	// MUST NOT burn 400 trials flipping Knuth-S skip-coins in shrinkPrimitives; shrinks Int(900) -> 10 in Budget=60!
+	// MUST NOT burn 400 trials flipping Knuth-S skip-coins in shrinkPrimitives, shrinking Int(900) -> 10 in Budget=60!
 	sub500Meta := SubsliceMeta(500, 1, 1)
 	s500Ev, s500Me := EncodeSubsliceSpan("", sub500Meta, []int{400}, true)
 	subIntTape := Tape{
@@ -2582,7 +2582,7 @@ func TestShrinkWorstCaseLinearScaling(t *testing.T) {
 	// (c) shrinkOneCollection Step 1 dynamic collection removal fallback.
 	resLoReset := checkedShrinkOpts(t, bareAlignedTape(ir.BytesEvent([]byte("abcdefgh"))), Config{Budget: 30}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
 		b := cand.Events[0].BytesVal
-		if len(b) == 6 { // mid=4 failed -> lo=4; mid=6 accepts with Recorded len=2 < lo=4!
+		if len(b) == 6 { // mid=4 failed -> lo=4, and mid=6 accepts with Recorded len=2 < lo=4!
 			return EvalResult{Accepted: true, Recorded: bareAlignedTape(ir.BytesEvent([]byte("xy")))}
 		}
 		return EvalResult{}
@@ -3009,7 +3009,7 @@ func TestTargetMutateTapeAllPrimitivesAndSpans(t *testing.T) {
 		}
 	}
 
-	// SpanSubslice structural mutations (drop, add, perturb) plus fixed-k perturbation mutant killer.
+	// SpanSubslice structural mutations (drop, add, perturb) plus fixed-k perturbation probe.
 	subMeta := SubsliceMeta(8, 1, 5)
 	subEvs, subMetas := EncodeSubsliceSpan("", subMeta, []int{1, 3, 6}, true)
 	subTape := Tape{Events: subEvs, Meta: subMetas}

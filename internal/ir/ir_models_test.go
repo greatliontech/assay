@@ -68,7 +68,7 @@ func TestFloatRangeInwardClampingAndTargets(t *testing.T) {
 	negZ, _ := FloatNegZeroRank(64, 0)
 	posZ, _ := FloatPosZeroRank(64, 0)
 
-	// Valid -0.0..+0.0 has exactly 2 ranks; +0.0..1.0 and -1.0..-0.0 preserve exact zero endpoints
+	// Valid -0.0..+0.0 has exactly 2 ranks, while +0.0..1.0 and -1.0..-0.0 preserve exact zero endpoints
 	// without falsely clamping +/-0.0 as subnormals when FloatSubnormal is off.
 	lo, hi, ok := Float64RangeBounds(negZero64, posZero64, 0)
 	if !ok || hi != lo+1 {
@@ -709,7 +709,7 @@ func TestFormatTapeSummaryDepthZeroOnly(t *testing.T) {
 }
 
 func TestWireFormatGoldenBytesAndSeedingOracle(t *testing.T) {
-	// Independent SHA-256 oracle for TargetID and DefaultSeed (REQ-run-seeding, REQ-run-replay-wire).
+	// Independent SHA-256 oracle for TargetID and DefaultSeed.
 	const (
 		testName   = "TestGolden/sub"
 		propFunc   = "example.com/p.Prop"

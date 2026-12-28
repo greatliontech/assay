@@ -52,8 +52,8 @@ func padOrTrimRunes(rs []rune, l int, tgt rune) []rune {
 // ChooseBytes draws a legal byte slice of length [minBytes, maxBytes] over
 // alpha. Under MustExhaust, full-domain cardinality overflow is refused
 // deterministically before length sampling. Whenever |alpha|^l fits in uint64,
-// draws via bijective mixed-radix rank intervals; otherwise falls back to
-// value-set deduplication (exact for <=256B, SHA-256 digest keyed for >256B).
+// ChooseBytes draws via bijective mixed-radix rank intervals, and otherwise falls
+// back to value-set deduplication (exact for <=256B, SHA-256 digest keyed for >256B).
 func (w *WalkCursor) ChooseBytes(minBytes, maxBytes int, dist LenDist, alpha ir.ByteAlphabet) ([]byte, error) {
 	if minBytes < 0 || maxBytes < minBytes || alpha.Len() == 0 {
 		return nil, ErrDomainExhausted

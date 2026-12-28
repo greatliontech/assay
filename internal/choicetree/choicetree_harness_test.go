@@ -12,9 +12,9 @@ import (
 	"github.com/greatliontech/assay/internal/ir"
 )
 
-// Level-1 self-auditing Patricia ChoiceTree execution wrapper, independent
-// brute-force recursive Choice-IR grammar enumerator, and Level-0 single-point
-// fault-injection unit tests for internal/choicetree.
+// Self-auditing Patricia ChoiceTree execution wrapper, independent brute-force
+// recursive Choice-IR grammar enumerator, and single-point fault-injection unit
+// tests for internal/choicetree.
 
 type ctFailReporter interface {
 	Helper()
@@ -1539,7 +1539,7 @@ func evalGrammarOnCheckedCursor(
 	}
 }
 
-// --- Level-0 Harness Fault-Injection Self-Tests ---
+// --- Harness Fault-Injection Self-Tests ---
 
 func TestChoiceTreeHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 	rng := rand.New(rand.NewPCG(0xc70001, 0xc70002))
@@ -1551,7 +1551,7 @@ func TestChoiceTreeHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 		numDist: DistUniform,
 	}
 
-	// Positive Level-0 baseline control: unmodified production hooks pass all step, trie,
+	// Positive baseline control: unmodified production hooks pass all step, trie,
 	// Swarm, rewind/abort, digest-keying, and brute-force enumeration checks cleanly.
 	if failed, msg := runCTAuditCapture(func(r ctFailReporter) {
 		ct := newCheckedTreeWithReporter(r)
@@ -1744,7 +1744,7 @@ func TestChoiceTreeHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 		}
 		ct := newCheckedTreeWithHooks(r, raw, hooks)
 		w := ct.StartTrial(rng, 0, 0, false)
-		// Arm 2 has positive weight 1 but is Swarm-masked; exhausting after only arm 1 must fail!
+		// Arm 2 has positive weight 1 but is Swarm-masked, so exhausting after only arm 1 must fail!
 		_, _ = w.ChooseChoice([]uint32{0, 1, 1}, []bool{false, true, false}, 0)
 		w.Commit()
 	})

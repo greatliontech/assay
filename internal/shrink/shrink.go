@@ -309,7 +309,7 @@ func (s *shrinkState) getSpanEnds() []int {
 
 // proposeScalarGroup validates that buildEv(idx) is domain-legal and strictly
 // smaller under compareEvents for every member of group, then evaluates the
-// joint replacement candidate through the visited-digest fixpoint gate.
+// joint replacement candidate through the visited-digest fixpoint cache.
 func (s *shrinkState) proposeScalarGroup(group []int, kind ir.EventKind, buildEv func(idx int) (ir.Event, bool)) bool {
 	return s.proposeScalarGroupKind(group, kind, propDefault, buildEv)
 }
@@ -430,8 +430,8 @@ func (s *shrinkState) allKind(group []int, kind ir.EventKind) bool {
 // shrinkSliceLen is the single canonical length-reduction kernel shared across
 // SpanCollection, SpanSubslice, Bytes, Runes, and coupled sequence passes:
 // direct prefix/suffix minL, O(log N) prefix binary search preserving lo, and
-// Zeller ddmin chunk deletion staying at chunk = min(chunk, len-minL) and
-// continuing from start without restarting prefix search or resetting chunk.
+// Zeller ddmin block deletion clamping the window to len-minL and continuing
+// from start without restarting prefix search or resetting the block width.
 //
 // Callers MUST update *seq from s.best inside trySeq on every acceptance so
 // subsequent probes slice the committed normalized sequence.
@@ -469,7 +469,7 @@ func shrinkSliceLen[E any](s *shrinkState, seq *[]E, minL int, trySeq func([]E) 
 		}
 	}
 
-	// Stage 3: Zeller ddmin chunk deletion without restarting prefix BS or chunk size.
+	// Stage 3: Zeller ddmin block deletion without restarting prefix BS or block width.
 	chunk := max(1, (len(*seq)-minL)/2)
 	for len(*seq) > minL && s.used < s.budget {
 		deleted := false
@@ -887,8 +887,8 @@ func sameSideIntervalSharedRune(alpha0, shared ir.RuneAlphabet, cur rune) rune {
 
 // binarySearchRuneInSharedAlpha shrinks a coupled rune position strictly within
 // *shared ordered by the first group member's alphabet (*alpha0) shrink-target
-// order (REQ-eng-shrink-fixpoint coupled-draws), re-dispatching cleanly if an
-// accepted adaptive replay switches *shared between custom and interval modes.
+// order, re-dispatching cleanly if an accepted adaptive replay switches
+// *shared between custom and interval modes.
 func (s *shrinkState) binarySearchRuneInSharedAlpha(alpha0, shared *ir.RuneAlphabet, getCur func() (rune, bool), tryCh func(rune) bool) {
 	for s.used < s.budget {
 		startCur, ok := getCur()

@@ -95,7 +95,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 	}
 
 	// Non-monotonic element dedup in both directions: binary search on 20 tries 0, 10, 15, 17, 18, 19
-	// (never visiting 2); ONLY SpanCollection element dedup (cmp < 0 and cmp > 0) jumps straight to [2, 2]!
+	// (never visiting 2), so ONLY SpanCollection element dedup (cmp < 0 and cmp > 0) jumps straight to [2, 2]!
 	for _, start := range [][2]int64{{2, 20}, {20, 2}} {
 		dedupTape := buildSliceTape(2, 2, []int64{start[0], start[1]}, 0, 30)
 		resDedup := checkedShrink(t, dedupTape, Config{Budget: 200}, func(cand Tape) EvalResult {
@@ -139,7 +139,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 			resSwap.Best.Events[2].BytesVal, resSwap.Best.Events[5].BytesVal)
 	}
 
-	// Tight-budget shrinkSliceLen mutant killers:
+	// Tight-budget shrinkSliceLen probe isolation:
 	// (a) Direct suffix minL jump: 32 elements [0..0, 42, 43] with minLen=2 -> [42, 43] in Budget=3.
 	sufVals := make([]int64, 32)
 	sufVals[30], sufVals[31] = 42, 43
@@ -243,7 +243,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 			resOpenNoReg.Best.Events[2].IntVal, resOpenNoReg.Best.Events[5].IntVal)
 	}
 	resClosedIntoOpen := checkedShrink(t, openDedupNoRegress, Config{Budget: 50}, func(cand Tape) EvalResult {
-		// Reject single-int binary search on 999; accept ONLY closed-into-open dedup (len==7, both elements == 10)!
+		// Reject single-int binary search on 999 and accept ONLY closed-into-open dedup (len==7, both elements == 10)!
 		if len(cand.Events) == 7 && cand.Events[2].IntVal == 10 && cand.Events[5].IntVal == 10 {
 			return EvalResult{Accepted: true, Recorded: cand}
 		}
@@ -301,7 +301,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 		t.Fatalf("open nested tail unexpectedly mutated tape")
 	}
 
-	// Aborted Open SpanCollection prefix reduction (REQ-eng-spans / REQ-state-selection-and-shrink):
+	// Aborted Open SpanCollection prefix reduction:
 	// (a) Variable-length WithSteps(5, 20) crashing at step 3 (n=3 < minLen=5): drops steps 0 & 1
 	//     down to the 1 crashing step while keeping lenEv.IntVal == 5, and rejects padded replay.
 	openVarAbort := Tape{
@@ -346,7 +346,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 			rec.Meta = append(rec.Meta, EventMeta{})
 			if i == nSteps-1 && len(cand.Events) == 2 {
 				// Non-aborting padding path when Step 1 drops all actions: produces MORE events
-				// than openVarAbort; shrinkOneCollection's acceptRec (len < prevLen) MUST reject it!
+				// than openVarAbort, so shrinkOneCollection's acceptRec (len < prevLen) MUST reject it!
 				rec.Events = append(rec.Events, ir.PopSpanEvent())
 				rec.Meta = append(rec.Meta, EventMeta{})
 				return EvalResult{Accepted: true, Recorded: rec}
@@ -493,7 +493,7 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 	//     1. Real ReplayCursor open-prefix `len(keep) >= minLen` (`minLen = 1`) preceded by a coupled `SpanDraw`
 	//        header (`col.Start == 3`, `bodyStart == 4 != 1`):
 	//        - When `nSteps == 1` (`step0 == 2`), ReplayCursor trims surplus `step1` and fails to abort early,
-	//          padding out to EXACT equal length `len(rec.Events) == prevLen` (10 events) — BOTH Pass 1B and Pass 4
+	//          padding out to EXACT equal length `len(rec.Events) == prevLen` (10 events), so BOTH Pass 1B and Pass 4
 	//          (`shrinkIntAt` on open `lenEv`) MUST reject equal-length (`== prevLen`) and bloated (`> prevLen`)
 	//          diverged replays, while Pass 3 (`shrinkCoupledInts`) and Pass 6 (`shrinkPairedDelta`) MUST treat
 	//          open `SpanCollection` `lenEv` as structural (never coupling `hdr=2` with `lenEv=2` or transferring
@@ -592,11 +592,11 @@ func TestShrinkSpanCollectionPasses(t *testing.T) {
 	}
 
 	// Stateless causal open -> closed SpanCollection transition mid-shrinkIntAt binary search:
-	// n in [1, 10], each element draws v in [0, 100]; when k == 2 and xs[0], xs[1], v >= 1,
-	// trial fails (if n >= 6, draws 9 extra Ints inside element #2 and aborts open at len=19;
+	// n in [1, 10], each element draws v in [0, 100], and when k == 2 and xs[0], xs[1], v >= 1,
+	// trial fails (if n >= 6, draws 9 extra Ints inside element #2 and aborts open at len=19,
 	// if n <= 5, finishes all n elements and closes SpanCollection at len=18 < 19 for n=5).
 	// Once mid=5 closes SpanCollection, shrinkIntAt MUST NOT mutate the newly closed length
-	// header standalone; subsequent Pass 1B deletes trailing elements down to closed [1, 1, 1].
+	// header standalone, and subsequent Pass 1B deletes trailing elements down to closed [1, 1, 1].
 	openToClosedProg := func(r *recReplay) bool {
 		r.push(ir.SpanCollection, "", EventMeta{})
 		n := int(r.Int(1, 10, 1))
@@ -1054,7 +1054,7 @@ func TestShrinkSpanCollectionHeterogeneousAndOpenPrefixes(t *testing.T) {
 	}
 
 	// Heterogeneous targets: elem[0] tgt=0, elem[1] tgt=50.
-	// [20, 50] must NOT swap/oscillate; [50, 20] must swap directly to [20, 50].
+	// [20, 50] must NOT swap/oscillate, whereas [50, 20] must swap directly to [20, 50].
 	evalHeteroTgt := func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
 		r.push(ir.SpanCollection, "", EventMeta{})
@@ -1226,8 +1226,8 @@ func TestShrinkSpanCollectionHeterogeneousAndOpenPrefixes(t *testing.T) {
 	}
 
 	// Already-minimal heterogeneous DepSlice fixpoint (0 trials) on:
-	// 1) ["aaa" (minLen=3), "a" (minLen=1)] for Bytes and Runes (short < minLen penalty prevents swapping "a" into slot 0);
-	// 2) ["z" (custom "zyx" target idx 0), "\x00" (general)] for Bytes and Runes (out-of-alphabet penalty prevents swapping "\x00" into slot 0);
+	// 1) ["aaa" (minLen=3), "a" (minLen=1)] for Bytes and Runes (short < minLen penalty prevents swapping "a" into slot 0),
+	// 2) ["z" (custom "zyx" target idx 0), "\x00" (general)] for Bytes and Runes (out-of-alphabet penalty prevents swapping "\x00" into slot 0),
 	// 3) 2-element SpanCollection leftward swap of [Int(99)] (subtree comp=2) ahead of [OwnedSubslice + Int(0)] (subtree comp=3).
 	depBytesTargetInit := recordTape(func(r *recReplay) {
 		r.push(ir.SpanCollection, "", EventMeta{})
@@ -1608,7 +1608,7 @@ func TestShrinkSpanCollectionHeterogeneousAndOpenPrefixes(t *testing.T) {
 	}
 
 	// (3) Genuine diverged DepSlice swap clamping: Slot 0 [10,100] = 15, Slot 1 [0,100] = 8.
-	//     Predicate requires x0+x1 >= 23 && x0 >= 10 && x1 >= 8; Pass 5A swap proposes [8,15],
+	//     Predicate requires x0+x1 >= 23 && x0 >= 10 && x1 >= 8, so Pass 5A swap proposes [8,15],
 	//     replay clamps to [10,15] (recDig != dig -> exercises Step 2 diverged resync + acceptance).
 	evalDepSwapClamp := func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
@@ -1714,8 +1714,8 @@ func TestShrinkSpanSubslicePasses(t *testing.T) {
 
 	// Spectator elements trapped to the right of a required element MUST jump left across
 	// required elements into unselected prefix/interior gaps:
-	// 1) [3, 4] on Subslice(5, 2, 4) with index 3 required -> [0, 3];
-	// 2) [4, 5] on Subslice(6, 2, 2) with index 4 required and idxs[0] >= 2 -> [2, 4] (binary search across gap);
+	// 1) [3, 4] on Subslice(5, 2, 4) with index 3 required -> [0, 3],
+	// 2) [4, 5] on Subslice(6, 2, 2) with index 4 required and idxs[0] >= 2 -> [2, 4] (binary search across gap),
 	// 3) [3, 4, 5] on Subslice(6, 3, 3) with index 3 required and idxs[0] >= 1 -> [1, 2, 3].
 	metaTrap2 := SubsliceMeta(5, 2, 4)
 	eTrap2, mTrap2 := EncodeSubsliceSpan("", metaTrap2, []int{3, 4}, true)
@@ -1776,7 +1776,7 @@ func TestShrinkSpanSubslicePasses(t *testing.T) {
 	}
 
 	// Multi-gap binary search on [1, 4, 5] over Subslice(6, 3, 3) where 1 and 4 are required:
-	// - excluding {0} shrinks to [1, 2, 4] (lower-half unselected rank);
+	// - excluding {0} shrinks to [1, 2, 4] (lower-half unselected rank),
 	// - excluding {0, 2} shrinks to [1, 3, 4] (strict upper-half unselected rank > early/2, exercising loE = midE).
 	metaMultiGap := SubsliceMeta(6, 3, 3)
 	eMG, mMG := EncodeSubsliceSpan("", metaMultiGap, []int{1, 4, 5}, true)
@@ -2215,7 +2215,7 @@ func TestShrinkPermLehmerPasses(t *testing.T) {
 
 	// Non-separable adjacent inversion swap: [2,0,1,3] (d=[2,0,0], 2 inversions) failing ONLY
 	// for [2,0,1,3] or [0,2,1,3] (d=[0,1,0], 1 inversion). Single-digit shrink and paired-delta
-	// cannot move d=[2,0,0] -> d=[0,1,0]; ONLY Lehmer adjacent inversion swap (2,0)->(0,2) solves it!
+	// cannot move d=[2,0,0] -> d=[0,1,0], so ONLY Lehmer adjacent inversion swap (2,0)->(0,2) solves it!
 	swapPerm := buildPermTape([]int{2, 0, 1, 3})
 	resSwapP := checkedShrink(t, swapPerm, Config{Budget: 100}, func(cand Tape) EvalResult {
 		r := newRecReplay(cand)
@@ -2351,7 +2351,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 	if got := math.Float64frombits(resExpOnly.Best.Events[0].UintVal); got != 1.5 {
 		t.Fatalf("Float64 exponent halving produced %g (trials=%d), want 1.5", got, resExpOnly.Trials)
 	}
-	// Tight-budget shrinkFloatExponent binary-search mutant killer: Ldexp(1.5, 500) -> Ldexp(1.5, 100) in Budget=16.
+	// Tight-budget shrinkFloatExponent binary-search probe: Ldexp(1.5, 500) -> Ldexp(1.5, 100) in Budget=16.
 	resExpBS := checkedShrink(t, fExpOnly, Config{Budget: 16}, func(cand Tape) EvalResult {
 		x := math.Float64frombits(cand.Events[0].UintVal)
 		const mantMask uint64 = 0x000fffffffffffff
@@ -2496,8 +2496,8 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 		t.Fatalf("+Inf shrink produced %g, want 100", got)
 	}
 
-	// Tight-budget shrinkFloatAt mutant killers:
-	// (a) Trunc probe: [64.0, 127.0] has curExp == tgtExp so exponent halving skips; Trunc(100.75)=100.0 hits on trial 2!
+	// Tight-budget shrinkFloatAt probe isolation:
+	// (a) Trunc probe: [64.0, 127.0] has curExp == tgtExp so exponent halving skips, and Trunc(100.75)=100.0 hits on trial 2!
 	loT, hiT, _ := ir.Float64RangeBounds(64.0, 127.0, 0)
 	resTrunc := checkedShrink(t, recordTape(func(r *recReplay) { _ = r.Float64(0, loT, hiT) }, ir.Float64Event(100.75)), Config{Budget: 4}, func(cand Tape) EvalResult {
 		x := math.Float64frombits(cand.Events[0].UintVal)
@@ -2563,7 +2563,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 	if string(resBAll.Best.Events[0].BytesVal) != "aa" {
 		t.Fatalf("Bytes equal-byte direct target produced %q, want \"aa\"", resBAll.Best.Events[0].BytesVal)
 	}
-	// Bytes swap-only mutant killer: "za" -> "az" when only {"za","az"} fail.
+	// Bytes swap-only probe: "za" -> "az" when only {"za","az"} fail.
 	resBSwap := checkedShrink(t, bytes2Of("za"), Config{Budget: 100}, func(cand Tape) EvalResult {
 		s := string(cand.Events[0].BytesVal)
 		return EvalResult{Accepted: s == "za" || s == "az"}
@@ -2668,7 +2668,7 @@ func TestShrinkPrimitivesAndFloatPrecisionHalving(t *testing.T) {
 	if resRAll.Best.Events[0].StrVal != "zz" {
 		t.Fatalf("Runes equal-rune direct target produced %q, want \"zz\"", resRAll.Best.Events[0].StrVal)
 	}
-	// Runes swap-only mutant killer: "za" -> "az" when only {"za","az"} fail.
+	// Runes swap-only probe: "za" -> "az" when only {"za","az"} fail.
 	resRSwap := checkedShrink(t, runes2Of(&u8, "za"), Config{Budget: 100}, func(cand Tape) EvalResult {
 		s := cand.Events[0].StrVal
 		return EvalResult{Accepted: s == "za" || s == "az"}
@@ -2738,7 +2738,7 @@ func TestTargetSchedulerAnnealingRoundRobinAndStructuralMutations(t *testing.T) 
 		}
 	}
 
-	// Simulated annealing hill-climbing test on [0, 1000]^2.
+	// Metropolis hill-climbing test on [0, 1000]^2.
 	sa := NewTargetScheduler(TargetConfig{ArchiveK: 4})
 	saRng := rand.New(rand.NewPCG(7777, 9999))
 	const totalTrials = 300
@@ -3029,8 +3029,8 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 
 	// 5d. Straddling disjoint interval spans {'0'..'2'} U {'A'..'C'} U {'x'..'z'} U {'\u0100'..'\u0105'}
 	//     under UTF8 (target 'a'):
-	//     - from ("AA", "AA") (dist 32) jumps to positive mirror side and binary-searches down to ("yy", "yy") (dist 24);
-	//     - under r <= 'B' stays on negative side and shrinks ("AA", "AA") -> ("BB", "BB");
+	//     - from ("AA", "AA") (dist 32) jumps to positive mirror side and binary-searches down to ("yy", "yy") (dist 24),
+	//     - under r <= 'B' stays on negative side and shrinks ("AA", "AA") -> ("BB", "BB"),
 	//     - from ("\u0105\u0105", "\u0105\u0105") (positive side, dist 164, key 327) under runeOrderKey >= 62
 	//       mirrors across 'a' into negative spans {'0'..'2'} U {'A'..'C'} (>= 2 disjoint spans < 'a') and
 	//       binary-searches across both spans to ("BB", "BB") (dist 31, key 62).
@@ -3087,8 +3087,8 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 	}
 
 	// 5e. UTF8 x ASCII (both interval alphabets containing target 'a'):
-	//     - ("zz", "zz") under r >= 'd' -> ("dd", "dd");
-	//     - ("zz", "zz") under r == 'b' -> ("bb", "bb") (cur == tgt0+1 boundary where no negative rune has key < 1);
+	//     - ("zz", "zz") under r >= 'd' -> ("dd", "dd"),
+	//     - ("zz", "zz") under r == 'b' -> ("bb", "bb") (cur == tgt0+1 boundary where no negative rune has key < 1),
 	//     - ("00", "00") (key 98) under r == '0' || r == 'W' || r >= 'l' jumps negative -> positive ('\x7f'),
 	//       narrows positive side to 'l' (key 21), and re-mirrors positive -> negative to 'W' (key 20 < 21)!
 	u8AsciiInit := recordTape(func(r *recReplay) {
@@ -3161,7 +3161,7 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 	// 5f. Stateless causal branch-to-closed-SpanCollection mid-shrinkCoupledInts:
 	//     shrinking group {0, 1} from (3, 3) -> (0, 0) removes 4 prefix Ints so pre-collected
 	//     pair {3, 5} (formerly plain Int(2), Int(2)) now lands on [3]=closed SpanCollection
-	//     length header Int(2) and [5]=xs[0] Int(2) — MUST NOT mutate [3] standalone!
+	//     length header Int(2) and [5]=xs[0] Int(2), so MUST NOT mutate [3] standalone!
 	coupledBranchProg := func(r *recReplay) bool {
 		a := r.Int(0, 10, 0)
 		b := r.Int(0, 10, 0)
@@ -3201,7 +3201,7 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 
 	// 5g. Stateless causal live shared.Mode transitions inside binarySearchRuneInSharedAlpha:
 	//     - Interval (UTF8 x RuneTable('x'..'z')) -> Custom ("zyxw") on both direct bestR ('x')
-	//       and binary-search midpoint ('y') without panicking on Spans(), continuing to "ww";
+	//       and binary-search midpoint ('y') without panicking on Spans(), continuing to "ww",
 	//     - Custom ("zyxm") -> Interval (UTF8 x UTF8, 1.1M scalar values) re-dispatching to O(log |UTF8|)
 	//       interval binary search down to "dd" without materializing 1.1M runes in reorderCustomRuneAlpha.
 	xyzTable := ir.FromRuneTables(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 'x', Hi: 'z', Stride: 1}}})
@@ -3648,7 +3648,7 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 			resJump.Best.Events[0].IntVal, resJump.Best.Events[1].IntVal)
 	}
 
-	// Asymmetric bHeadroom: b=110 in [0,120] has 110 downward headroom vs only 10 upward headroom;
+	// Asymmetric bHeadroom: b=110 in [0,120] has 110 downward headroom vs only 10 upward headroom,
 	// shrinking b-a==10 from (100,110) must jump directly to (0,10) once Pass 6 runs (Budget=20).
 	resAsym := checkedShrink(t, recordTape(func(r *recReplay) {
 		_ = r.Int(0, 120, 0)
@@ -3859,7 +3859,7 @@ func TestGenerativeClosedLoopShrinkReplayOracle(t *testing.T) {
 
 	// Family 1B (4 synthesized programs): Dependent Choice + SpanBranch arm switch (arm 3 -> arm 1)
 	// followed by a trailing sibling SpanDraw, verifying replaced-arm subtree discard onto non-zero
-	// ShrinkTo target AND sibling-span alignment preservation across the arm switch (REQ-eng-spans).
+	// ShrinkTo target AND sibling-span alignment preservation across the arm switch.
 	for range 4 {
 		arm1Target := int64(60 + rng.IntN(30))
 		sibFloor := int64(7 + rng.IntN(25))

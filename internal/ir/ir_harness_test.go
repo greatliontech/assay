@@ -21,9 +21,9 @@ import (
 	"unicode/utf8"
 )
 
-// Level-1 self-auditing verification wrappers and independent mathematical
-// reference models for internal/ir, paired with Level-0 fault-injection
-// unit tests proving every auditor detects single-point defects.
+// Self-auditing verification wrappers and independent mathematical reference
+// models for internal/ir, paired with fault-injection unit tests proving every
+// auditor detects single-point defects.
 
 type irFailReporter interface {
 	Helper()
@@ -1176,7 +1176,7 @@ func genValidEventStream(rng *rand.Rand, allowOpen bool, maxOps int) []Event {
 	return out
 }
 
-// --- Level-0 Harness Fault-Injection Self-Tests ---
+// --- Harness Fault-Injection Self-Tests ---
 
 func TestIRHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 	rng := rand.New(rand.NewPCG(0x51a71f10, 0x001e7e10))
@@ -1191,7 +1191,7 @@ func TestIRHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 	}
 	malformedTok := "assay2:bad"
 
-	// Positive Level-0 controls: unmodified production hooks MUST pass every auditor cleanly.
+	// Positive baseline controls: unmodified production hooks MUST pass every auditor cleanly.
 	if failed, msg := runIRAuditCapture(func(r irFailReporter) {
 		auditFloatRank(r, prodFloatRankHooks(), 32, FloatSubnormal|FloatInf|FloatNaN, nil)
 		auditFloatRank(r, prodFloatRankHooks(), 64, FloatSubnormal|FloatInf|FloatNaN, nil)

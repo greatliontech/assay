@@ -494,8 +494,8 @@ func TestDecodeTokenFaultMatrix(t *testing.T) {
 }
 
 func TestEncodeTokenFlateGateOver1MiB(t *testing.T) {
-	// Per REQ-run-replay-wire: raw flate is enabled strictly when uncompressed
-	// opcode stream <= 1 MiB AND compressed < uncompressed.
+	// Raw flate is enabled strictly when uncompressed opcode stream <= 1 MiB
+	// AND compressed < uncompressed.
 	target := MakeTargetID("TestBig", "pkg.TestBig")
 
 	// Exact 1 MiB compressible stream MUST set bit 1 and round-trip cleanly.

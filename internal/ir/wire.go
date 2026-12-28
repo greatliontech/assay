@@ -18,7 +18,7 @@ import (
 const (
 	TokenPrefix          = "assay1:"
 	MinHeaderSize        = 10      // 1B flags + 8B EnclosingFuncHash + >=1B TestName length uvarint
-	MaxDecompressedBytes = 1 << 20 // 1 MiB compression gate and bomb cap
+	MaxDecompressedBytes = 1 << 20 // 1 MiB compression threshold and bomb cap
 
 	flagPrefix   byte = 1 << 0
 	flagDeflated byte = 1 << 1
@@ -392,7 +392,7 @@ func DecodeToken(s string) (Token, error) {
 		return Token{}, &DecodeError{Kind: ErrBadPrefix, Offset: -1}
 	}
 	body := s[len(TokenPrefix):]
-	// base64.RawURLEncoding.Strict() still ignores CR and LF; refuse them explicitly.
+	// base64.RawURLEncoding.Strict() still ignores CR and LF, so refuse them explicitly.
 	if strings.ContainsAny(body, "\r\n") {
 		return Token{}, &DecodeError{Kind: ErrBadBase64, Offset: -1}
 	}

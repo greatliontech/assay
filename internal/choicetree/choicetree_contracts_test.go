@@ -70,7 +70,7 @@ func TestPrefixExtensionShortToLongAndLongToShort(t *testing.T) {
 	w2 := tree.StartTrial(rng, 1, 0, false)
 	k0 := tree.raw.prefixSlab[0].key
 	w2.advance(prefixStep{key: k0, domLo: 0, domHi: 1, finite: true})
-	// Now w2 is at leaf end; advancing again triggers nd.isLeaf -> diverged=true.
+	// Now w2 is at leaf end, so advancing again triggers nd.isLeaf -> diverged=true.
 	b2, err := w2.ChooseBool(0.5)
 	if err != nil {
 		t.Fatal(err)
@@ -658,7 +658,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 
 	// 2. !isValue finite branch [0, 1] with child 0 exhausted and child 1 having Bool=false exhausted
 	//    followed by divergent isValue ChooseBytes(300, 300) (ChoiceKey(1)):
-	//    (a) stepCursor must diverge (so boundary trial 0 Bool still picks false);
+	//    (a) stepCursor must diverge (so boundary trial 0 Bool still picks false),
 	//    (b) committing [ChoiceKey(1), Bool=true] or 1-step [ChoiceKey(1)] must NOT touch !isValue child 1!
 	nsTree2 := newCheckedTree(t)
 	wnu0 := nsTree2.StartTrial(rng, 0, 0, false)
@@ -668,7 +668,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 	wnu1 := nsTree2.StartTrial(rng, 0, 10, false)
 	_, _ = wnu1.ChooseU64(0, 1, func(*rand.Rand) uint64 { return 1 }, nil)
 	_, _ = wnu1.ChooseBool(0.5) // boundary trial 0 -> false (key=0)
-	wnu1.Commit()               // root is !isValue branch [0, 1]; child 1 has Bool=false exhausted, Bool=true unexhausted
+	wnu1.Commit()               // root is !isValue branch [0, 1], child 1 has Bool=false exhausted and Bool=true unexhausted
 
 	wnuDiv := nsTree2.StartTrial(rng, 0, 10, false)
 	firstBytes, err := wnuDiv.ChooseBytes(300, 300, LenSmall, ir.FullByteAlphabet()) // ChoiceKey(1), isValue=true
@@ -1145,9 +1145,9 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 	}
 
 	// Single-rounding subnormal intervals with FloatSubnormal enabled:
-	// 1) 64-bit & 32-bit [-SmallestNonzero, +SmallestNonzero] (4 legal ranks, 25% each, preserving -0.0 vs +0.0);
+	// 1) 64-bit & 32-bit [-SmallestNonzero, +SmallestNonzero] (4 legal ranks, 25% each, preserving -0.0 vs +0.0),
 	// 2) Asymmetric [-3*eps64, +eps64] (zero crossing at u = 0.75: ~50% negative subnormals, ~25% -0.0 or -eps,
-	//    verifying u < (-lo)/span zero-sign threshold at u > 0.5);
+	//    verifying u < (-lo)/span zero-sign threshold at u > 0.5),
 	// 3) 64-bit [-minNorm64, +minNorm64] with FloatSubnormal hitting both even and odd subnormal ranks (~50% each).
 	loEps64, hiEps64, _ := ir.Float64RangeBounds(-math.SmallestNonzeroFloat64, math.SmallestNonzeroFloat64, ir.FloatSubnormal)
 	var eps64Counts [4]int
@@ -1176,7 +1176,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 			posZeroHits++
 		}
 	}
-	// Span = 4*eps64: (-0.5*eps64, 0) -> -0.0 (1/8 = 75/600); (0, +0.5*eps64) -> +0.0 (1/8 = 75/600).
+	// Span = 4*eps64: (-0.5*eps64, 0) -> -0.0 (1/8 = 75/600), and (0, +0.5*eps64) -> +0.0 (1/8 = 75/600).
 	// Critically, -0.0 falls inside u in (0.625, 0.75) where u > 0.5, exercising hi - (1-u)*span == 0 with u < (-lo)/span!
 	if negZeroHits < 35 || negZeroHits > 125 || posZeroHits < 35 || posZeroHits > 125 {
 		t.Fatalf("64-bit [-3*eps,+eps] zero-sign balance broken: -0.0=%d/600 +0.0=%d/600 (want ~75 each)",
@@ -1282,9 +1282,9 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 	}
 
 	// Deterministic boundary table for roundSubnormalGapRank and interpolateUniformFloat:
-	// - exact +/-halfMinNorm threshold behavior and all 4 adjacent rank outputs;
-	// - Inf-span u=0 and u=1 endpoint totality (0 * +Inf must never happen);
-	// - nearer-endpoint precision at u near 0, u == 0.5, and u near 1 on [-1e16, 1] and [-1, 1e16];
+	// - exact +/-halfMinNorm threshold behavior and all 4 adjacent rank outputs,
+	// - Inf-span u=0 and u=1 endpoint totality (0 * +Inf must never happen),
+	// - nearer-endpoint precision at u near 0, u == 0.5, and u near 1 on [-1e16, 1] and [-1, 1e16],
 	// - exact zero-sign threshold u < (-lo)/span across lo<0<hi, lo==+0, and hi==-0.
 	const halfMin64 = 0x1p-1023
 	gapCases := []struct {
@@ -1331,7 +1331,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 		t.Fatalf("interpolateUniformFloat(0.0, -0.0, 1.0) = %v (signbit=%v), want -0.0", z, math.Signbit(z))
 	}
 	// Nearer-endpoint anchoring preserves precision near the smaller-magnitude endpoint
-	// (lo + u*span would round to -1.0 at u = 1-2^-53 on [-1e16, 1]; hi - (1-u)*span would round to +1.0 at u = 2^-53 on [-1, 1e16]).
+	// (lo + u*span would round to -1.0 at u = 1-2^-53 on [-1e16, 1], and hi - (1-u)*span would round to +1.0 at u = 2^-53 on [-1, 1e16]).
 	if got := interpolateUniformFloat(1.0-0x1p-53, -1e16, 1.0); math.Abs(got - -0.11022302462515654) > 1e-12 {
 		t.Fatalf("interpolateUniformFloat(1-2^-53, -1e16, 1) = %.17g, want ~-0.11022302462515654", got)
 	}

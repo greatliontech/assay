@@ -81,7 +81,7 @@ func TestIntervalSetAlgebraicLaws(t *testing.T) {
 	if v, ok := ext.NearestUnexhausted(math.MaxUint64, 0, math.MaxUint64); !ok || v != math.MaxUint64-2 {
 		t.Fatalf("NearestUnexhausted(MaxUint64) = (%d,%v), want (MaxUint64-2,true)", v, ok)
 	}
-	// Singleton [MaxUint64, MaxUint64] is full; [0, 0] is full.
+	// Singleton [MaxUint64, MaxUint64] is full and [0, 0] is full.
 	if !ext.Full(0, 0) || !ext.Full(math.MaxUint64, math.MaxUint64) || !ext.Full(0, 1) {
 		t.Fatalf("Full on covered sub-ranges failed")
 	}

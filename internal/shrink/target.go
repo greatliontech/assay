@@ -14,7 +14,7 @@ const (
 	maxMutateAttempts = 8
 )
 
-// TargetConfig configures deterministic Target simulated annealing.
+// TargetConfig configures deterministic Metropolis target-guided search.
 type TargetConfig struct {
 	// ArchiveK is the maximum number of elite tapes retained per distinct label.
 	// Values <= 0 default to 4.
@@ -38,10 +38,10 @@ type labelArchive struct {
 	elites    []archivedElite
 }
 
-// TargetScheduler implements deterministic simulated annealing with
+// TargetScheduler implements deterministic Metropolis target-guided search with
 // independent top-K elite archives per distinct non-empty label, round-robin
 // label selection, NaN-free +/-Inf delta ordering, and structural span
-// mutations sharing Tape splice primitives (REQ-eng-target).
+// mutations sharing Tape splice primitives.
 //
 // A zero-value TargetScheduler allocates nothing and has zero overhead until
 // RecordTrial observes at least one non-NaN score.
@@ -121,7 +121,7 @@ func ScoreDelta(cand, cur float64) (delta float64, improving bool, equal bool) {
 	return cand - cur, false, false
 }
 
-// Temperature computes the deterministic simulated annealing temperature in
+// Temperature computes the deterministic Metropolis cooling temperature in
 // [0.01, 1.0] purely from trial progress (zero wall-clock reads).
 func Temperature(trialIdx, totalBudget int) float64 {
 	if totalBudget <= 1 || trialIdx <= 0 {
@@ -134,8 +134,8 @@ func Temperature(trialIdx, totalBudget int) float64 {
 	return math.Pow(0.01, frac)
 }
 
-// AcceptAnneal evaluates the deterministic Metropolis simulated annealing
-// acceptance rule without ever producing NaN on +/-Inf scores.
+// AcceptAnneal evaluates the deterministic Metropolis acceptance rule without
+// ever producing NaN on +/-Inf scores.
 func AcceptAnneal(rng *rand.Rand, candScore, curScore, temp float64) bool {
 	if math.IsNaN(candScore) {
 		return false
@@ -156,7 +156,7 @@ func AcceptAnneal(rng *rand.Rand, candScore, curScore, temp float64) bool {
 }
 
 // RecordTrial updates per-label peak scores, top-K elite archives, and
-// simulated annealing current states from one non-discarded top-level search
+// Metropolis current states from one non-discarded top-level search
 // trial. Discarded, shrink, and flaky-replay trials MUST NOT call RecordTrial.
 func (ts *TargetScheduler) RecordTrial(rng *rand.Rand, trialIdx, totalBudget int, tape Tape, trialScores map[string]float64) {
 	if len(trialScores) == 0 {
@@ -273,7 +273,7 @@ func (ts *TargetScheduler) Elites(label string) []TargetElite {
 }
 
 // Propose selects the next label strictly round-robin across sorted labels,
-// picks a parent from its simulated annealing current state or top-K elite
+// picks a parent from its Metropolis current state or top-K elite
 // archive, and returns a mutated non-duplicate candidate Tape. Returns
 // (Tape{}, "", false) if no targets are archived, or (Tape{}, label, false) if
 // the selected label's parent is empty or all local mutation attempts collide
@@ -306,7 +306,7 @@ func (ts *TargetScheduler) Propose(rng *rand.Rand) (Tape, string, bool) {
 }
 
 // NextCandidate interleaves 25% fresh ChoiceTree exploration (returning ok == false)
-// with 75% round-robin simulated annealing mutations via Propose.
+// with 75% round-robin Metropolis target mutations via Propose.
 func (ts *TargetScheduler) NextCandidate(rng *rand.Rand) (Tape, string, bool) {
 	if !ts.HasTargets() || rng.IntN(4) == 0 {
 		return Tape{}, "", false

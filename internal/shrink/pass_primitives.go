@@ -217,8 +217,7 @@ func (s *shrinkState) shrinkFloatAt(idx int, bits uint8) {
 	}
 
 	// 2. Positive mirror, IEEE-754 exponent/mantissa precision halving, and exact
-	//    integer probes (finite floats ONLY; explicitly skip on NaN and +/-Inf per
-	//    REQ-eng-shrink-fixpoint).
+	//    integer probes (finite floats ONLY, explicitly skipping NaN and +/-Inf).
 	curF, _ := rankToFloat64Value(bits, flags, curR)
 	tgtF, _ := rankToFloat64Value(bits, flags, tgtR)
 	if !math.IsNaN(curF) && !math.IsInf(curF, 0) && !math.IsNaN(tgtF) && !math.IsInf(tgtF, 0) {

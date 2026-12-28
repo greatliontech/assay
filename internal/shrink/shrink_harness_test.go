@@ -11,9 +11,9 @@ import (
 	"github.com/greatliontech/assay/internal/ir"
 )
 
-// Level-1 universal candidate, span-tree, four-tier shrink-order, discard-taint,
+// Universal candidate, span-tree, four-tier shrink-order, discard-taint,
 // budget, determinism, and fixpoint auditor plus Choice-IR ReplayCursor fixture
-// builders and Level-0 single-point fault-injection unit tests for internal/shrink.
+// builders and single-point fault-injection unit tests for internal/shrink.
 
 type shrinkFailReporter interface {
 	Helper()
@@ -271,7 +271,7 @@ func buildPermTape(perm []int) Tape {
 	}, seed...)
 }
 
-// --- Universal Shrink Auditor (REQ-harn-shrink-auditors) ---
+// --- Universal Shrink Auditor ---
 
 type shrinkAuditOpts struct {
 	allowMalformedSeed     bool
@@ -703,7 +703,7 @@ func auditTape(r shrinkFailReporter, label string, t Tape) {
 	}
 }
 
-// --- Level-0 Fault-Injection Self-Tests (REQ-harn-stratification, REQ-harn-shrink-auditors) ---
+// --- Fault-Injection Self-Tests ---
 
 func TestShrinkHarnessAuditorDetectsInjectedFaults(t *testing.T) {
 	mustPass := func(name string, fn func(r shrinkFailReporter)) {
@@ -1344,7 +1344,7 @@ func TestShrinkHarnessAuditorDetectsInjectedFaults(t *testing.T) {
 		auditShrink(r, badHooks, recSeed, Config{Budget: 5}, shrinkAuditOpts{}, func(Tape) EvalResult { return EvalResult{} })
 	})
 	mustDetect("recursive_lifting_equal_reccount", "recursive-lifting regression", func(r shrinkFailReporter) {
-		// Seed: recCount=2, logicalComp=5; next has recCount=2 (equal!) and logicalComp=3 < 5
+		// Seed: recCount=2, logicalComp=5, while next has recCount=2 (equal!) and logicalComp=3 < 5
 		// so compareShrinkTapes(next, prev) < 0 passes, isolating nextM.recCount >= prevM.recCount!
 		recSeed := Tape{
 			Events: []ir.Event{

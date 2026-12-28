@@ -50,7 +50,7 @@ func (s *shrinkState) shrinkRecursiveLifting() {
 	}
 }
 
-// --- Pass 1B & Pass 5A: SpanCollection (lengths in Pass 1B; dedup & swaps in Pass 5A) ---
+// --- Pass 1B & Pass 5A: SpanCollection (lengths in Pass 1B, dedup & swaps in Pass 5A) ---
 
 func (s *shrinkState) shrinkCollectionLengths() {
 	s.shrinkSpanKind(ir.SpanCollection, func(nodes []ir.SpanNode, idx, ord int) bool {
@@ -548,7 +548,7 @@ func (s *shrinkState) shrinkOneSubslice(sp ir.SpanNode, ord int) {
 // --- Pass 2 & Pass 5B: Perm Lehmer-Code Inversion Reduction ---
 
 // DecodeLehmer decodes n-1 Lehmer digits (0 <= d[i] <= n-1-i) into the
-// corresponding permutation of [0..n-1] matching REQ-gen-collections (perm).
+// corresponding permutation of [0..n-1].
 func DecodeLehmer(digits []int) []int {
 	n := len(digits) + 1
 	pool := make([]int, n)
@@ -752,7 +752,7 @@ func (s *shrinkState) shrinkOnePermSwaps(start, end int) {
 	}
 
 	// Monotonic adjacent inversion-eliminating sweep directly in O(1) Lehmer digits
-	// (perm[i] > perm[i+1] iff digits[i] > nextD; swapping sets d'[i] = nextD
+	// (perm[i] > perm[i+1] iff digits[i] > nextD, where swapping sets d'[i] = nextD
 	// and d'[i+1] = digits[i] - 1, leaving all other Lehmer digits unchanged).
 	for s.used < s.budget {
 		swapped := false

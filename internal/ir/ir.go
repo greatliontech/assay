@@ -517,7 +517,7 @@ func ChoiceDigest(kind EventKind, payload []byte) [sha256.Size]byte {
 }
 
 // BoolCard returns the exact cardinality of Bool(p) for p in [0, 1].
-// Endpoints 0 and 1 are deterministic singletons (card 1); interior p has card 2.
+// Endpoints 0 and 1 are deterministic singletons (card 1), whereas interior p has card 2.
 func BoolCard(p float64) (uint64, bool) {
 	if math.IsNaN(p) || p < 0 || p > 1 {
 		return 0, true

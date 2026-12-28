@@ -115,7 +115,7 @@ type Tree struct {
 	internalNodes int
 
 	// Lazy intern tables for non-enumerable Bytes/Runes value-set deduplication.
-	// <= 256B values key exactly; > 256B values key by domain-separated SHA-256
+	// Values <= 256B key exactly, and values > 256B key by domain-separated SHA-256
 	// digest so memory stays bounded without false merges across leaf splits.
 	nextValueKey ChoiceKey
 	smallIntern  map[smallValueKey]ChoiceKey

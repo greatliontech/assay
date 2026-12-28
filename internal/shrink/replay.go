@@ -8,7 +8,7 @@ import (
 	"github.com/greatliontech/assay/internal/ir"
 )
 
-// --- Span-Isolated Adaptive Replay (REQ-eng-spans adaptive-replay) ---
+// --- Span-Isolated Adaptive Replay ---
 
 type replayFrame struct {
 	active  bool
@@ -17,9 +17,7 @@ type replayFrame struct {
 }
 
 // ReplayCursor drives span-isolated adaptive replay over a Choice-IR tape
-// during shrinking and Target mutation trials.
-//
-// Per REQ-eng-spans (adaptive-replay):
+// during shrinking and Target mutation trials:
 //   - Switching a SpanBranch arm discards the replaced arm's subtree and
 //     defaults draws inside the new arm to shrink targets.
 //   - Narrowed integer and dense float rank bounds clamp monotonically.
@@ -150,11 +148,11 @@ func parseCanonicalUintTag(tag string) (uint64, bool) {
 // replay frame (typically a Driver's SpanCollection) without advancing the
 // cursor, reading recordedOpIdx from SpanAction's direct EvChoice event when
 // present and falling back to parsing its direct SpanBranch tag when EvChoice
-// was omitted for a single-eligible-op step (REQ-state-selection-and-shrink).
+// was omitted for a single-eligible-op step.
 //
-// Returns (0, false, false) when no SpanAction remains in the current frame;
+// Returns (0, false, false) when no SpanAction remains in the current frame,
 // returns (0, false, true) when a SpanAction exists whose operation index is
-// missing or unparseable; otherwise returns (opIdx, true, true).
+// missing or unparseable, and otherwise returns (opIdx, true, true).
 func (c *ReplayCursor) PeekNextActionOp() (opIdx uint64, validOp bool, hasAction bool) {
 	actionPos, bodyEnd, _, ok, _ := c.findDirectChildSpan(ir.SpanAction, "")
 	if !ok {

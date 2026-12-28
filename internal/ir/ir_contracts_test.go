@@ -116,8 +116,8 @@ func TestCardinalityExactBoundsAndOverflow(t *testing.T) {
 	if _, ok := SeqCard(2, 0, 1<<30); ok {
 		t.Fatalf("SeqCard(2,0,1<<30) should overflow immediately")
 	}
-	// Overflow during accumulation (pow fits, sum overflows): alpha=math.MaxUint64/2+2, len 0..1 -> 1 + alpha fits, len 0..2 overflows pow;
-	// Try alpha = (1<<63), min=1, max=1 fits; alpha=256, min=8 -> PowCard overflows immediately.
+	// Overflow during accumulation (pow fits, sum overflows): alpha=math.MaxUint64/2+2, len 0..1 -> 1 + alpha fits, len 0..2 overflows pow.
+	// Try alpha = (1<<63), min=1, max=1 fits, whereas alpha=256, min=8 -> PowCard overflows immediately.
 	if _, ok := FullByteAlphabet().Card(8, 8); ok {
 		t.Fatalf("Bytes(8,8) full alphabet should overflow uint64")
 	}
@@ -455,7 +455,7 @@ func TestHelpersAndIdentityContracts(t *testing.T) {
 		t.Fatalf("out-of-range ASCII IndexOf should fail")
 	}
 	// AdversarialRunes must be non-empty, deduplicated, valid within AdversarialUTF8Alphabet,
-	// and cover every REQ-gen-bytes-string-rune adversarial Unicode class.
+	// and cover every required adversarial Unicode class.
 	adv := AdversarialUTF8Alphabet()
 	advList := AdversarialRunes()
 	if len(advList) == 0 {

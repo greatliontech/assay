@@ -1,6 +1,6 @@
 // Package shrink implements Assay's adaptive choice-tape replay, deterministic
 // step-budget fixpoint counterexample shrinker, and deterministic Target
-// simulated annealing scheduler with structural span mutations.
+// Metropolis scheduler with structural span mutations.
 //
 // All production code in internal/shrink maintains zero init() functions and
 // zero non-blank package-level variable declarations.

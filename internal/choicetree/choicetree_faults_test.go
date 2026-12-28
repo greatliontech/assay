@@ -96,7 +96,7 @@ func TestMustExhaustRefusalFaultMatrix(t *testing.T) {
 	})
 
 	t.Run("Runes_full_domain_overflow_before_length_sampling", func(t *testing.T) {
-		// UTF8 over [0, 4]: 1112064^4 overflows uint64; [0, 3] fits.
+		// UTF8 over [0, 4]: 1112064^4 overflows uint64, whereas [0, 3] fits.
 		u8 := ir.UTF8Alphabet()
 		autoTree := newCheckedTree(t)
 		wa := autoTree.StartTrial(rng, 0, 2, false)
