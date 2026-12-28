@@ -3,8 +3,8 @@
 
 bindings {
   requirement_id: "REQ-eng-float-rank"
-  content_hash: "88196637185d8cae82005d23582589e6cef3fa88aa744fb3ad63944954266eb6"
-  source_hash: "2ef9a43b5aa257cfe391797fbe8576225b267fbe77a90f16e8f21ad148d5d8dc"
+  content_hash: "d6f3aed8ea9b4c06ad5ddf738ea52a5d1efdbd5b2e8491f98e27418858f7ab15"
+  source_hash: "0464a4a0e5f452b3eb046da95be6f9aff2cc6c6f0f6f06a9d1523d4c62ecd27f"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.Float64ToRank"
   role: BINDING_ROLE_IMPLEMENTS
@@ -13,8 +13,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-float-rank"
-  content_hash: "88196637185d8cae82005d23582589e6cef3fa88aa744fb3ad63944954266eb6"
-  source_hash: "2ef9a43b5aa257cfe391797fbe8576225b267fbe77a90f16e8f21ad148d5d8dc"
+  content_hash: "d6f3aed8ea9b4c06ad5ddf738ea52a5d1efdbd5b2e8491f98e27418858f7ab15"
+  source_hash: "0464a4a0e5f452b3eb046da95be6f9aff2cc6c6f0f6f06a9d1523d4c62ecd27f"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.RankToFloat64"
   role: BINDING_ROLE_IMPLEMENTS
@@ -23,8 +23,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-float-rank"
-  content_hash: "88196637185d8cae82005d23582589e6cef3fa88aa744fb3ad63944954266eb6"
-  source_hash: "2ef9a43b5aa257cfe391797fbe8576225b267fbe77a90f16e8f21ad148d5d8dc"
+  content_hash: "d6f3aed8ea9b4c06ad5ddf738ea52a5d1efdbd5b2e8491f98e27418858f7ab15"
+  source_hash: "0464a4a0e5f452b3eb046da95be6f9aff2cc6c6f0f6f06a9d1523d4c62ecd27f"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.Float32ToRank"
   role: BINDING_ROLE_IMPLEMENTS
@@ -33,8 +33,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-float-rank"
-  content_hash: "88196637185d8cae82005d23582589e6cef3fa88aa744fb3ad63944954266eb6"
-  source_hash: "2ef9a43b5aa257cfe391797fbe8576225b267fbe77a90f16e8f21ad148d5d8dc"
+  content_hash: "d6f3aed8ea9b4c06ad5ddf738ea52a5d1efdbd5b2e8491f98e27418858f7ab15"
+  source_hash: "0464a4a0e5f452b3eb046da95be6f9aff2cc6c6f0f6f06a9d1523d4c62ecd27f"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.RankToFloat32"
   role: BINDING_ROLE_IMPLEMENTS
@@ -43,8 +43,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-float-rank"
-  content_hash: "88196637185d8cae82005d23582589e6cef3fa88aa744fb3ad63944954266eb6"
-  source_hash: "2ef9a43b5aa257cfe391797fbe8576225b267fbe77a90f16e8f21ad148d5d8dc"
+  content_hash: "d6f3aed8ea9b4c06ad5ddf738ea52a5d1efdbd5b2e8491f98e27418858f7ab15"
+  source_hash: "0464a4a0e5f452b3eb046da95be6f9aff2cc6c6f0f6f06a9d1523d4c62ecd27f"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.Float64RangeBounds"
   role: BINDING_ROLE_IMPLEMENTS
@@ -53,8 +53,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-float-rank"
-  content_hash: "88196637185d8cae82005d23582589e6cef3fa88aa744fb3ad63944954266eb6"
-  source_hash: "2ef9a43b5aa257cfe391797fbe8576225b267fbe77a90f16e8f21ad148d5d8dc"
+  content_hash: "d6f3aed8ea9b4c06ad5ddf738ea52a5d1efdbd5b2e8491f98e27418858f7ab15"
+  source_hash: "0464a4a0e5f452b3eb046da95be6f9aff2cc6c6f0f6f06a9d1523d4c62ecd27f"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.Float32RangeBounds"
   role: BINDING_ROLE_IMPLEMENTS
@@ -63,8 +63,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-float-rank"
-  content_hash: "88196637185d8cae82005d23582589e6cef3fa88aa744fb3ad63944954266eb6"
-  source_hash: "2ef9a43b5aa257cfe391797fbe8576225b267fbe77a90f16e8f21ad148d5d8dc"
+  content_hash: "d6f3aed8ea9b4c06ad5ddf738ea52a5d1efdbd5b2e8491f98e27418858f7ab15"
+  source_hash: "0464a4a0e5f452b3eb046da95be6f9aff2cc6c6f0f6f06a9d1523d4c62ecd27f"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.FloatShrinkTargetRank"
   role: BINDING_ROLE_IMPLEMENTS
@@ -73,8 +73,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-float-rank"
-  content_hash: "88196637185d8cae82005d23582589e6cef3fa88aa744fb3ad63944954266eb6"
-  source_hash: "2ef9a43b5aa257cfe391797fbe8576225b267fbe77a90f16e8f21ad148d5d8dc"
+  content_hash: "d6f3aed8ea9b4c06ad5ddf738ea52a5d1efdbd5b2e8491f98e27418858f7ab15"
+  source_hash: "0464a4a0e5f452b3eb046da95be6f9aff2cc6c6f0f6f06a9d1523d4c62ecd27f"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.FloatBoundaryRanks"
   role: BINDING_ROLE_IMPLEMENTS
@@ -83,8 +83,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-primitives"
-  content_hash: "84d8cedbbee683c5c228552422021d114672cacb399a03778417e9b10a333d5e"
-  source_hash: "9fab4498c7c7fce6b43327a2cf73481c756254f9ab02d8d914fd0d6365a9a7fc"
+  content_hash: "d9352b46911e86756ae7f07fefe82d22ff2eccb472c84e3b472c56f98b45f6c5"
+  source_hash: "e8ccae3b415aa485b5429ff3a802e55412254048d3fdd7fff213f8f6baaa346a"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.BoolCard"
   role: BINDING_ROLE_IMPLEMENTS
@@ -93,8 +93,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-primitives"
-  content_hash: "84d8cedbbee683c5c228552422021d114672cacb399a03778417e9b10a333d5e"
-  source_hash: "9fab4498c7c7fce6b43327a2cf73481c756254f9ab02d8d914fd0d6365a9a7fc"
+  content_hash: "d9352b46911e86756ae7f07fefe82d22ff2eccb472c84e3b472c56f98b45f6c5"
+  source_hash: "e8ccae3b415aa485b5429ff3a802e55412254048d3fdd7fff213f8f6baaa346a"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.IntCard"
   role: BINDING_ROLE_IMPLEMENTS
@@ -103,8 +103,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-primitives"
-  content_hash: "84d8cedbbee683c5c228552422021d114672cacb399a03778417e9b10a333d5e"
-  source_hash: "9fab4498c7c7fce6b43327a2cf73481c756254f9ab02d8d914fd0d6365a9a7fc"
+  content_hash: "d9352b46911e86756ae7f07fefe82d22ff2eccb472c84e3b472c56f98b45f6c5"
+  source_hash: "e8ccae3b415aa485b5429ff3a802e55412254048d3fdd7fff213f8f6baaa346a"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.UintCard"
   role: BINDING_ROLE_IMPLEMENTS
@@ -113,8 +113,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-primitives"
-  content_hash: "84d8cedbbee683c5c228552422021d114672cacb399a03778417e9b10a333d5e"
-  source_hash: "9fab4498c7c7fce6b43327a2cf73481c756254f9ab02d8d914fd0d6365a9a7fc"
+  content_hash: "d9352b46911e86756ae7f07fefe82d22ff2eccb472c84e3b472c56f98b45f6c5"
+  source_hash: "e8ccae3b415aa485b5429ff3a802e55412254048d3fdd7fff213f8f6baaa346a"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.ChoiceCard"
   role: BINDING_ROLE_IMPLEMENTS
@@ -123,8 +123,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-primitives"
-  content_hash: "84d8cedbbee683c5c228552422021d114672cacb399a03778417e9b10a333d5e"
-  source_hash: "9fab4498c7c7fce6b43327a2cf73481c756254f9ab02d8d914fd0d6365a9a7fc"
+  content_hash: "d9352b46911e86756ae7f07fefe82d22ff2eccb472c84e3b472c56f98b45f6c5"
+  source_hash: "e8ccae3b415aa485b5429ff3a802e55412254048d3fdd7fff213f8f6baaa346a"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.SeqCard"
   role: BINDING_ROLE_IMPLEMENTS
@@ -133,8 +133,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-primitives"
-  content_hash: "84d8cedbbee683c5c228552422021d114672cacb399a03778417e9b10a333d5e"
-  source_hash: "9fab4498c7c7fce6b43327a2cf73481c756254f9ab02d8d914fd0d6365a9a7fc"
+  content_hash: "d9352b46911e86756ae7f07fefe82d22ff2eccb472c84e3b472c56f98b45f6c5"
+  source_hash: "e8ccae3b415aa485b5429ff3a802e55412254048d3fdd7fff213f8f6baaa346a"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.PowCard"
   role: BINDING_ROLE_IMPLEMENTS
@@ -143,8 +143,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-spans"
-  content_hash: "ebba4676295636fe607079ce5795af094ff70d71a3fa959741bc95dc597c1055"
-  source_hash: "bd26986bfda1ed27627a8da7228df140c39371137bc6cac26564433a5123bba0"
+  content_hash: "66d0d47c0dc2bfcbbed0e4217c5b6be82acb9918130532b2744fd9a9b27d0411"
+  source_hash: "fb9747079a1acac1b77e855e1805a2924c9397c1bb0b4de8d8f5dd915ba09616"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.BuildSpanTree"
   role: BINDING_ROLE_IMPLEMENTS
@@ -153,8 +153,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-spans"
-  content_hash: "ebba4676295636fe607079ce5795af094ff70d71a3fa959741bc95dc597c1055"
-  source_hash: "bd26986bfda1ed27627a8da7228df140c39371137bc6cac26564433a5123bba0"
+  content_hash: "66d0d47c0dc2bfcbbed0e4217c5b6be82acb9918130532b2744fd9a9b27d0411"
+  source_hash: "fb9747079a1acac1b77e855e1805a2924c9397c1bb0b4de8d8f5dd915ba09616"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.CanonicalTypeTag"
   role: BINDING_ROLE_IMPLEMENTS
@@ -163,8 +163,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-float-rank"
-  content_hash: "88196637185d8cae82005d23582589e6cef3fa88aa744fb3ad63944954266eb6"
-  source_hash: "2ef9a43b5aa257cfe391797fbe8576225b267fbe77a90f16e8f21ad148d5d8dc"
+  content_hash: "d6f3aed8ea9b4c06ad5ddf738ea52a5d1efdbd5b2e8491f98e27418858f7ab15"
+  source_hash: "0464a4a0e5f452b3eb046da95be6f9aff2cc6c6f0f6f06a9d1523d4c62ecd27f"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.TestFloatRankBijectionLaws"
   role: BINDING_ROLE_TESTS
@@ -174,8 +174,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-float-rank"
-  content_hash: "88196637185d8cae82005d23582589e6cef3fa88aa744fb3ad63944954266eb6"
-  source_hash: "2ef9a43b5aa257cfe391797fbe8576225b267fbe77a90f16e8f21ad148d5d8dc"
+  content_hash: "d6f3aed8ea9b4c06ad5ddf738ea52a5d1efdbd5b2e8491f98e27418858f7ab15"
+  source_hash: "0464a4a0e5f452b3eb046da95be6f9aff2cc6c6f0f6f06a9d1523d4c62ecd27f"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.TestFloatRankExactCountsAndOrigins"
   role: BINDING_ROLE_TESTS
@@ -185,8 +185,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-float-rank"
-  content_hash: "88196637185d8cae82005d23582589e6cef3fa88aa744fb3ad63944954266eb6"
-  source_hash: "2ef9a43b5aa257cfe391797fbe8576225b267fbe77a90f16e8f21ad148d5d8dc"
+  content_hash: "d6f3aed8ea9b4c06ad5ddf738ea52a5d1efdbd5b2e8491f98e27418858f7ab15"
+  source_hash: "0464a4a0e5f452b3eb046da95be6f9aff2cc6c6f0f6f06a9d1523d4c62ecd27f"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.TestFloatRangeInwardClampingAndTargets"
   role: BINDING_ROLE_TESTS
@@ -196,8 +196,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-float-rank"
-  content_hash: "88196637185d8cae82005d23582589e6cef3fa88aa744fb3ad63944954266eb6"
-  source_hash: "2ef9a43b5aa257cfe391797fbe8576225b267fbe77a90f16e8f21ad148d5d8dc"
+  content_hash: "d6f3aed8ea9b4c06ad5ddf738ea52a5d1efdbd5b2e8491f98e27418858f7ab15"
+  source_hash: "0464a4a0e5f452b3eb046da95be6f9aff2cc6c6f0f6f06a9d1523d4c62ecd27f"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.TestFloatRangeInwardClampingAndTargets"
   role: BINDING_ROLE_TESTS
@@ -207,8 +207,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-primitives"
-  content_hash: "84d8cedbbee683c5c228552422021d114672cacb399a03778417e9b10a333d5e"
-  source_hash: "9fab4498c7c7fce6b43327a2cf73481c756254f9ab02d8d914fd0d6365a9a7fc"
+  content_hash: "d9352b46911e86756ae7f07fefe82d22ff2eccb472c84e3b472c56f98b45f6c5"
+  source_hash: "e8ccae3b415aa485b5429ff3a802e55412254048d3fdd7fff213f8f6baaa346a"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.TestCardinalityExactBoundsAndOverflow"
   role: BINDING_ROLE_TESTS
@@ -218,8 +218,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-primitives"
-  content_hash: "84d8cedbbee683c5c228552422021d114672cacb399a03778417e9b10a333d5e"
-  source_hash: "9fab4498c7c7fce6b43327a2cf73481c756254f9ab02d8d914fd0d6365a9a7fc"
+  content_hash: "d9352b46911e86756ae7f07fefe82d22ff2eccb472c84e3b472c56f98b45f6c5"
+  source_hash: "e8ccae3b415aa485b5429ff3a802e55412254048d3fdd7fff213f8f6baaa346a"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.TestCardinalityExactBoundsAndOverflow"
   role: BINDING_ROLE_TESTS
@@ -229,8 +229,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-primitives"
-  content_hash: "84d8cedbbee683c5c228552422021d114672cacb399a03778417e9b10a333d5e"
-  source_hash: "9fab4498c7c7fce6b43327a2cf73481c756254f9ab02d8d914fd0d6365a9a7fc"
+  content_hash: "d9352b46911e86756ae7f07fefe82d22ff2eccb472c84e3b472c56f98b45f6c5"
+  source_hash: "e8ccae3b415aa485b5429ff3a802e55412254048d3fdd7fff213f8f6baaa346a"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.TestCardinalityExactBoundsAndOverflow"
   role: BINDING_ROLE_TESTS
@@ -240,8 +240,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-primitives"
-  content_hash: "84d8cedbbee683c5c228552422021d114672cacb399a03778417e9b10a333d5e"
-  source_hash: "9fab4498c7c7fce6b43327a2cf73481c756254f9ab02d8d914fd0d6365a9a7fc"
+  content_hash: "d9352b46911e86756ae7f07fefe82d22ff2eccb472c84e3b472c56f98b45f6c5"
+  source_hash: "e8ccae3b415aa485b5429ff3a802e55412254048d3fdd7fff213f8f6baaa346a"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.TestFloatRankBijectionLaws"
   role: BINDING_ROLE_TESTS
@@ -251,8 +251,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-primitives"
-  content_hash: "84d8cedbbee683c5c228552422021d114672cacb399a03778417e9b10a333d5e"
-  source_hash: "9fab4498c7c7fce6b43327a2cf73481c756254f9ab02d8d914fd0d6365a9a7fc"
+  content_hash: "d9352b46911e86756ae7f07fefe82d22ff2eccb472c84e3b472c56f98b45f6c5"
+  source_hash: "e8ccae3b415aa485b5429ff3a802e55412254048d3fdd7fff213f8f6baaa346a"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.TestAlphabetMixedRadixBijectionLaws"
   role: BINDING_ROLE_TESTS
@@ -262,8 +262,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-primitives"
-  content_hash: "84d8cedbbee683c5c228552422021d114672cacb399a03778417e9b10a333d5e"
-  source_hash: "9fab4498c7c7fce6b43327a2cf73481c756254f9ab02d8d914fd0d6365a9a7fc"
+  content_hash: "d9352b46911e86756ae7f07fefe82d22ff2eccb472c84e3b472c56f98b45f6c5"
+  source_hash: "e8ccae3b415aa485b5429ff3a802e55412254048d3fdd7fff213f8f6baaa346a"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.TestCardinalityExactBoundsAndOverflow"
   role: BINDING_ROLE_TESTS
@@ -273,8 +273,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-primitives"
-  content_hash: "84d8cedbbee683c5c228552422021d114672cacb399a03778417e9b10a333d5e"
-  source_hash: "9fab4498c7c7fce6b43327a2cf73481c756254f9ab02d8d914fd0d6365a9a7fc"
+  content_hash: "d9352b46911e86756ae7f07fefe82d22ff2eccb472c84e3b472c56f98b45f6c5"
+  source_hash: "e8ccae3b415aa485b5429ff3a802e55412254048d3fdd7fff213f8f6baaa346a"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.TestCardinalityExactBoundsAndOverflow"
   role: BINDING_ROLE_TESTS
@@ -284,8 +284,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-spans"
-  content_hash: "ebba4676295636fe607079ce5795af094ff70d71a3fa959741bc95dc597c1055"
-  source_hash: "bd26986bfda1ed27627a8da7228df140c39371137bc6cac26564433a5123bba0"
+  content_hash: "66d0d47c0dc2bfcbbed0e4217c5b6be82acb9918130532b2744fd9a9b27d0411"
+  source_hash: "fb9747079a1acac1b77e855e1805a2924c9397c1bb0b4de8d8f5dd915ba09616"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.TestCanonicalTypeTagMatrix"
   role: BINDING_ROLE_TESTS
@@ -295,8 +295,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-spans"
-  content_hash: "ebba4676295636fe607079ce5795af094ff70d71a3fa959741bc95dc597c1055"
-  source_hash: "bd26986bfda1ed27627a8da7228df140c39371137bc6cac26564433a5123bba0"
+  content_hash: "66d0d47c0dc2bfcbbed0e4217c5b6be82acb9918130532b2744fd9a9b27d0411"
+  source_hash: "fb9747079a1acac1b77e855e1805a2924c9397c1bb0b4de8d8f5dd915ba09616"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.TestSpanTreeLinearScaling"
   role: BINDING_ROLE_TESTS
@@ -306,8 +306,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-choicetree-patricia"
-  content_hash: "dcb2372b4700d5cbf16580724541570ef4da21ccfc67972d205e9948ed1a3aaa"
-  source_hash: "3799e58b7efe772af09cf3f6b6d842bdfa745227a35f9c28eb0f713537b4f520"
+  content_hash: "a3751591dec1bac071acca278c6950f41c5a48fb73448ed8a70f598cff9fd95a"
+  source_hash: "cf0c10d9e68b40e361ec1d0261464c64db27faaa044c659c44a4a874303604e3"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/choicetree.NewTree"
   role: BINDING_ROLE_IMPLEMENTS
@@ -316,8 +316,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-choicetree-patricia"
-  content_hash: "dcb2372b4700d5cbf16580724541570ef4da21ccfc67972d205e9948ed1a3aaa"
-  source_hash: "3799e58b7efe772af09cf3f6b6d842bdfa745227a35f9c28eb0f713537b4f520"
+  content_hash: "a3751591dec1bac071acca278c6950f41c5a48fb73448ed8a70f598cff9fd95a"
+  source_hash: "cf0c10d9e68b40e361ec1d0261464c64db27faaa044c659c44a4a874303604e3"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/choicetree.Tree.InternalNodes"
   role: BINDING_ROLE_IMPLEMENTS
@@ -326,8 +326,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-choicetree-patricia"
-  content_hash: "dcb2372b4700d5cbf16580724541570ef4da21ccfc67972d205e9948ed1a3aaa"
-  source_hash: "3799e58b7efe772af09cf3f6b6d842bdfa745227a35f9c28eb0f713537b4f520"
+  content_hash: "a3751591dec1bac071acca278c6950f41c5a48fb73448ed8a70f598cff9fd95a"
+  source_hash: "cf0c10d9e68b40e361ec1d0261464c64db27faaa044c659c44a4a874303604e3"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/choicetree.Tree.DigestKeys"
   role: BINDING_ROLE_IMPLEMENTS
@@ -336,8 +336,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-choicetree-patricia"
-  content_hash: "dcb2372b4700d5cbf16580724541570ef4da21ccfc67972d205e9948ed1a3aaa"
-  source_hash: "3799e58b7efe772af09cf3f6b6d842bdfa745227a35f9c28eb0f713537b4f520"
+  content_hash: "a3751591dec1bac071acca278c6950f41c5a48fb73448ed8a70f598cff9fd95a"
+  source_hash: "cf0c10d9e68b40e361ec1d0261464c64db27faaa044c659c44a4a874303604e3"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/choicetree.Tree.Exhausted"
   role: BINDING_ROLE_IMPLEMENTS
@@ -416,8 +416,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-must-exhaust"
-  content_hash: "b4e4cd147ac9a4399c02dd91c65adf24dc8d294ad35fe7b074a6964e5a162870"
-  source_hash: "636ace6a455488a2b80c66bfcf5dbbd58d918e6afa6d1451e452d641f25e6ffb"
+  content_hash: "62e9c9018c7ad160c295b5425f4acfa54e5b68b018664336fdb571c29cb2cd67"
+  source_hash: "a506c7382391630dc9a3e2751bd0da0491c9f59425cc2c2fe7425126c98a7101"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/choicetree.WalkCursor.ChooseFloatRank"
   role: BINDING_ROLE_IMPLEMENTS
@@ -426,8 +426,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-must-exhaust"
-  content_hash: "b4e4cd147ac9a4399c02dd91c65adf24dc8d294ad35fe7b074a6964e5a162870"
-  source_hash: "636ace6a455488a2b80c66bfcf5dbbd58d918e6afa6d1451e452d641f25e6ffb"
+  content_hash: "62e9c9018c7ad160c295b5425f4acfa54e5b68b018664336fdb571c29cb2cd67"
+  source_hash: "a506c7382391630dc9a3e2751bd0da0491c9f59425cc2c2fe7425126c98a7101"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/choicetree.WalkCursor.ChooseBytes"
   role: BINDING_ROLE_IMPLEMENTS
@@ -436,8 +436,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-must-exhaust"
-  content_hash: "b4e4cd147ac9a4399c02dd91c65adf24dc8d294ad35fe7b074a6964e5a162870"
-  source_hash: "636ace6a455488a2b80c66bfcf5dbbd58d918e6afa6d1451e452d641f25e6ffb"
+  content_hash: "62e9c9018c7ad160c295b5425f4acfa54e5b68b018664336fdb571c29cb2cd67"
+  source_hash: "a506c7382391630dc9a3e2751bd0da0491c9f59425cc2c2fe7425126c98a7101"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/choicetree.WalkCursor.ChooseRunes"
   role: BINDING_ROLE_IMPLEMENTS
@@ -446,8 +446,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-must-exhaust"
-  content_hash: "b4e4cd147ac9a4399c02dd91c65adf24dc8d294ad35fe7b074a6964e5a162870"
-  source_hash: "636ace6a455488a2b80c66bfcf5dbbd58d918e6afa6d1451e452d641f25e6ffb"
+  content_hash: "62e9c9018c7ad160c295b5425f4acfa54e5b68b018664336fdb571c29cb2cd67"
+  source_hash: "a506c7382391630dc9a3e2751bd0da0491c9f59425cc2c2fe7425126c98a7101"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/choicetree.TestMustExhaustRefusalFaultMatrix"
   role: BINDING_ROLE_TESTS
@@ -456,8 +456,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-filter-modes"
-  content_hash: "de046dfc2be6356dfd7deda28c8235e96fb17debac5b1af53491f55efa54e4d5"
-  source_hash: "49fab6a82cbe70c703e4724905d09ee8c44d192ee79a38e388a9c530b042d3b7"
+  content_hash: "f9cc3e34433be8f954bf37198e13f9b6bf1d0091f143797d611da7e6e3733603"
+  source_hash: "13629948ac669d55ae2e4850719ac65a40ac871cbf84beb6fa037c7f591bf386"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/choicetree.WalkCursor.Mark"
   role: BINDING_ROLE_IMPLEMENTS
@@ -466,8 +466,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-filter-modes"
-  content_hash: "de046dfc2be6356dfd7deda28c8235e96fb17debac5b1af53491f55efa54e4d5"
-  source_hash: "49fab6a82cbe70c703e4724905d09ee8c44d192ee79a38e388a9c530b042d3b7"
+  content_hash: "f9cc3e34433be8f954bf37198e13f9b6bf1d0091f143797d611da7e6e3733603"
+  source_hash: "13629948ac669d55ae2e4850719ac65a40ac871cbf84beb6fa037c7f591bf386"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/choicetree.WalkCursor.RewindReject"
   role: BINDING_ROLE_IMPLEMENTS
@@ -476,8 +476,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-filter-modes"
-  content_hash: "de046dfc2be6356dfd7deda28c8235e96fb17debac5b1af53491f55efa54e4d5"
-  source_hash: "49fab6a82cbe70c703e4724905d09ee8c44d192ee79a38e388a9c530b042d3b7"
+  content_hash: "f9cc3e34433be8f954bf37198e13f9b6bf1d0091f143797d611da7e6e3733603"
+  source_hash: "13629948ac669d55ae2e4850719ac65a40ac871cbf84beb6fa037c7f591bf386"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/choicetree.WalkCursor.Abort"
   role: BINDING_ROLE_IMPLEMENTS
@@ -496,8 +496,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-choicetree-patricia"
-  content_hash: "dcb2372b4700d5cbf16580724541570ef4da21ccfc67972d205e9948ed1a3aaa"
-  source_hash: "3799e58b7efe772af09cf3f6b6d842bdfa745227a35f9c28eb0f713537b4f520"
+  content_hash: "a3751591dec1bac071acca278c6950f41c5a48fb73448ed8a70f598cff9fd95a"
+  source_hash: "cf0c10d9e68b40e361ec1d0261464c64db27faaa044c659c44a4a874303604e3"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/choicetree.TestPatriciaNodeBoundAndZeroDuplicatesLaw"
   role: BINDING_ROLE_TESTS
@@ -507,8 +507,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-choicetree-patricia"
-  content_hash: "dcb2372b4700d5cbf16580724541570ef4da21ccfc67972d205e9948ed1a3aaa"
-  source_hash: "3799e58b7efe772af09cf3f6b6d842bdfa745227a35f9c28eb0f713537b4f520"
+  content_hash: "a3751591dec1bac071acca278c6950f41c5a48fb73448ed8a70f598cff9fd95a"
+  source_hash: "cf0c10d9e68b40e361ec1d0261464c64db27faaa044c659c44a4a874303604e3"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/choicetree.TestLargeChoiceSHA256DigestKeyingAndValueSetDedup"
   role: BINDING_ROLE_TESTS
@@ -518,8 +518,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-choicetree-patricia"
-  content_hash: "dcb2372b4700d5cbf16580724541570ef4da21ccfc67972d205e9948ed1a3aaa"
-  source_hash: "3799e58b7efe772af09cf3f6b6d842bdfa745227a35f9c28eb0f713537b4f520"
+  content_hash: "a3751591dec1bac071acca278c6950f41c5a48fb73448ed8a70f598cff9fd95a"
+  source_hash: "cf0c10d9e68b40e361ec1d0261464c64db27faaa044c659c44a4a874303604e3"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/choicetree.TestBruteForceExhaustionOracleDependentTree"
   role: BINDING_ROLE_TESTS
@@ -573,8 +573,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-filter-modes"
-  content_hash: "de046dfc2be6356dfd7deda28c8235e96fb17debac5b1af53491f55efa54e4d5"
-  source_hash: "49fab6a82cbe70c703e4724905d09ee8c44d192ee79a38e388a9c530b042d3b7"
+  content_hash: "f9cc3e34433be8f954bf37198e13f9b6bf1d0091f143797d611da7e6e3733603"
+  source_hash: "13629948ac669d55ae2e4850719ac65a40ac871cbf84beb6fa037c7f591bf386"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/choicetree.TestFilterMarkRewindRejectAndAbortSoundness"
   role: BINDING_ROLE_TESTS
@@ -606,8 +606,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-spans"
-  content_hash: "ebba4676295636fe607079ce5795af094ff70d71a3fa959741bc95dc597c1055"
-  source_hash: "bd26986bfda1ed27627a8da7228df140c39371137bc6cac26564433a5123bba0"
+  content_hash: "66d0d47c0dc2bfcbbed0e4217c5b6be82acb9918130532b2744fd9a9b27d0411"
+  source_hash: "fb9747079a1acac1b77e855e1805a2924c9397c1bb0b4de8d8f5dd915ba09616"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/choicetree.WalkCursor.ChooseChoice"
   role: BINDING_ROLE_IMPLEMENTS
@@ -616,8 +616,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-spans"
-  content_hash: "ebba4676295636fe607079ce5795af094ff70d71a3fa959741bc95dc597c1055"
-  source_hash: "bd26986bfda1ed27627a8da7228df140c39371137bc6cac26564433a5123bba0"
+  content_hash: "66d0d47c0dc2bfcbbed0e4217c5b6be82acb9918130532b2744fd9a9b27d0411"
+  source_hash: "fb9747079a1acac1b77e855e1805a2924c9397c1bb0b4de8d8f5dd915ba09616"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/choicetree.TestRecursiveDepthLinearBiasAndSwarmFirstPos"
   role: BINDING_ROLE_TESTS
@@ -627,8 +627,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-target"
-  content_hash: "10c66886011f45e974c6822765037f6a017b0bc066613662d8772657ea869d75"
-  source_hash: "7816fde1f8c585c0355e44844cefeb5358828d2cc213b9aa3e6d076b1dc91181"
+  content_hash: "a0862a716f21a6effed9b2ee614828bbf93b77ac8f25f6d86987c9cc228ce66d"
+  source_hash: "a40a8ca352d41268ada9916047ff0f7726f5db6561f8d5f6ffd31cfcf2cc86ad"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/choicetree.WalkCursor.SetHint"
   role: BINDING_ROLE_IMPLEMENTS
@@ -637,8 +637,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-target"
-  content_hash: "10c66886011f45e974c6822765037f6a017b0bc066613662d8772657ea869d75"
-  source_hash: "7816fde1f8c585c0355e44844cefeb5358828d2cc213b9aa3e6d076b1dc91181"
+  content_hash: "a0862a716f21a6effed9b2ee614828bbf93b77ac8f25f6d86987c9cc228ce66d"
+  source_hash: "a40a8ca352d41268ada9916047ff0f7726f5db6561f8d5f6ffd31cfcf2cc86ad"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/choicetree.WalkCursor.SetHintEnabled"
   role: BINDING_ROLE_IMPLEMENTS
@@ -647,8 +647,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-target"
-  content_hash: "10c66886011f45e974c6822765037f6a017b0bc066613662d8772657ea869d75"
-  source_hash: "7816fde1f8c585c0355e44844cefeb5358828d2cc213b9aa3e6d076b1dc91181"
+  content_hash: "a0862a716f21a6effed9b2ee614828bbf93b77ac8f25f6d86987c9cc228ce66d"
+  source_hash: "a40a8ca352d41268ada9916047ff0f7726f5db6561f8d5f6ffd31cfcf2cc86ad"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/choicetree.TestHintSourceSteeringAndDeduplication"
   role: BINDING_ROLE_TESTS
@@ -657,8 +657,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-spans"
-  content_hash: "ebba4676295636fe607079ce5795af094ff70d71a3fa959741bc95dc597c1055"
-  source_hash: "bd26986bfda1ed27627a8da7228df140c39371137bc6cac26564433a5123bba0"
+  content_hash: "66d0d47c0dc2bfcbbed0e4217c5b6be82acb9918130532b2744fd9a9b27d0411"
+  source_hash: "fb9747079a1acac1b77e855e1805a2924c9397c1bb0b4de8d8f5dd915ba09616"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.NewReplayCursor"
   role: BINDING_ROLE_IMPLEMENTS
@@ -667,8 +667,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-spans"
-  content_hash: "ebba4676295636fe607079ce5795af094ff70d71a3fa959741bc95dc597c1055"
-  source_hash: "bd26986bfda1ed27627a8da7228df140c39371137bc6cac26564433a5123bba0"
+  content_hash: "66d0d47c0dc2bfcbbed0e4217c5b6be82acb9918130532b2744fd9a9b27d0411"
+  source_hash: "fb9747079a1acac1b77e855e1805a2924c9397c1bb0b4de8d8f5dd915ba09616"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.ReplayCursor.EnterSpan"
   role: BINDING_ROLE_IMPLEMENTS
@@ -677,8 +677,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-spans"
-  content_hash: "ebba4676295636fe607079ce5795af094ff70d71a3fa959741bc95dc597c1055"
-  source_hash: "bd26986bfda1ed27627a8da7228df140c39371137bc6cac26564433a5123bba0"
+  content_hash: "66d0d47c0dc2bfcbbed0e4217c5b6be82acb9918130532b2744fd9a9b27d0411"
+  source_hash: "fb9747079a1acac1b77e855e1805a2924c9397c1bb0b4de8d8f5dd915ba09616"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.ReplayCursor.Choice"
   role: BINDING_ROLE_IMPLEMENTS
@@ -687,8 +687,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-spans"
-  content_hash: "ebba4676295636fe607079ce5795af094ff70d71a3fa959741bc95dc597c1055"
-  source_hash: "bd26986bfda1ed27627a8da7228df140c39371137bc6cac26564433a5123bba0"
+  content_hash: "66d0d47c0dc2bfcbbed0e4217c5b6be82acb9918130532b2744fd9a9b27d0411"
+  source_hash: "fb9747079a1acac1b77e855e1805a2924c9397c1bb0b4de8d8f5dd915ba09616"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.ReplayCursor.FloatRank"
   role: BINDING_ROLE_IMPLEMENTS
@@ -697,8 +697,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-spans"
-  content_hash: "ebba4676295636fe607079ce5795af094ff70d71a3fa959741bc95dc597c1055"
-  source_hash: "bd26986bfda1ed27627a8da7228df140c39371137bc6cac26564433a5123bba0"
+  content_hash: "66d0d47c0dc2bfcbbed0e4217c5b6be82acb9918130532b2744fd9a9b27d0411"
+  source_hash: "fb9747079a1acac1b77e855e1805a2924c9397c1bb0b4de8d8f5dd915ba09616"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.TestAdaptiveReplaySpanBranchIsolationAndSiblings"
   role: BINDING_ROLE_TESTS
@@ -708,8 +708,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-spans"
-  content_hash: "ebba4676295636fe607079ce5795af094ff70d71a3fa959741bc95dc597c1055"
-  source_hash: "bd26986bfda1ed27627a8da7228df140c39371137bc6cac26564433a5123bba0"
+  content_hash: "66d0d47c0dc2bfcbbed0e4217c5b6be82acb9918130532b2744fd9a9b27d0411"
+  source_hash: "fb9747079a1acac1b77e855e1805a2924c9397c1bb0b4de8d8f5dd915ba09616"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.TestAdaptiveReplayClampingAndInvalidInputs"
   role: BINDING_ROLE_TESTS
@@ -719,8 +719,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-spans"
-  content_hash: "ebba4676295636fe607079ce5795af094ff70d71a3fa959741bc95dc597c1055"
-  source_hash: "bd26986bfda1ed27627a8da7228df140c39371137bc6cac26564433a5123bba0"
+  content_hash: "66d0d47c0dc2bfcbbed0e4217c5b6be82acb9918130532b2744fd9a9b27d0411"
+  source_hash: "fb9747079a1acac1b77e855e1805a2924c9397c1bb0b4de8d8f5dd915ba09616"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.TestAdaptiveReplayActionPeekSkipAndUnbalancedGuard"
   role: BINDING_ROLE_TESTS
@@ -730,8 +730,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-shrink-fixpoint"
-  content_hash: "6c67ac2bb6b7ebf4a5bbddbf4870c933e0e36eb87fe9ec2be3176d5156be26d8"
-  source_hash: "271be317ac7e424fe710adf0af21c433558db40dac158d527b340aa4787bbce3"
+  content_hash: "59fb4807b346aee00cc33f16bcc1a4dda84706ad91dc9ba876629fe23f14dc01"
+  source_hash: "d196203691c99b4e55b379b14e7bb250d7cb4b853111074c587c601b05464668"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.Shrink"
   role: BINDING_ROLE_IMPLEMENTS
@@ -740,8 +740,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-shrink-fixpoint"
-  content_hash: "6c67ac2bb6b7ebf4a5bbddbf4870c933e0e36eb87fe9ec2be3176d5156be26d8"
-  source_hash: "271be317ac7e424fe710adf0af21c433558db40dac158d527b340aa4787bbce3"
+  content_hash: "59fb4807b346aee00cc33f16bcc1a4dda84706ad91dc9ba876629fe23f14dc01"
+  source_hash: "d196203691c99b4e55b379b14e7bb250d7cb4b853111074c587c601b05464668"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.Splice"
   role: BINDING_ROLE_IMPLEMENTS
@@ -750,8 +750,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-shrink-fixpoint"
-  content_hash: "6c67ac2bb6b7ebf4a5bbddbf4870c933e0e36eb87fe9ec2be3176d5156be26d8"
-  source_hash: "271be317ac7e424fe710adf0af21c433558db40dac158d527b340aa4787bbce3"
+  content_hash: "59fb4807b346aee00cc33f16bcc1a4dda84706ad91dc9ba876629fe23f14dc01"
+  source_hash: "d196203691c99b4e55b379b14e7bb250d7cb4b853111074c587c601b05464668"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.SwapRanges"
   role: BINDING_ROLE_IMPLEMENTS
@@ -760,8 +760,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-shrink-fixpoint"
-  content_hash: "6c67ac2bb6b7ebf4a5bbddbf4870c933e0e36eb87fe9ec2be3176d5156be26d8"
-  source_hash: "271be317ac7e424fe710adf0af21c433558db40dac158d527b340aa4787bbce3"
+  content_hash: "59fb4807b346aee00cc33f16bcc1a4dda84706ad91dc9ba876629fe23f14dc01"
+  source_hash: "d196203691c99b4e55b379b14e7bb250d7cb4b853111074c587c601b05464668"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.ReplaceSpan"
   role: BINDING_ROLE_IMPLEMENTS
@@ -770,8 +770,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-shrink-fixpoint"
-  content_hash: "6c67ac2bb6b7ebf4a5bbddbf4870c933e0e36eb87fe9ec2be3176d5156be26d8"
-  source_hash: "271be317ac7e424fe710adf0af21c433558db40dac158d527b340aa4787bbce3"
+  content_hash: "59fb4807b346aee00cc33f16bcc1a4dda84706ad91dc9ba876629fe23f14dc01"
+  source_hash: "d196203691c99b4e55b379b14e7bb250d7cb4b853111074c587c601b05464668"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.EncodeSubsliceSpan"
   role: BINDING_ROLE_IMPLEMENTS
@@ -780,8 +780,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-shrink-fixpoint"
-  content_hash: "6c67ac2bb6b7ebf4a5bbddbf4870c933e0e36eb87fe9ec2be3176d5156be26d8"
-  source_hash: "271be317ac7e424fe710adf0af21c433558db40dac158d527b340aa4787bbce3"
+  content_hash: "59fb4807b346aee00cc33f16bcc1a4dda84706ad91dc9ba876629fe23f14dc01"
+  source_hash: "d196203691c99b4e55b379b14e7bb250d7cb4b853111074c587c601b05464668"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.DecodeSubsliceIndices"
   role: BINDING_ROLE_IMPLEMENTS
@@ -790,8 +790,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-shrink-fixpoint"
-  content_hash: "6c67ac2bb6b7ebf4a5bbddbf4870c933e0e36eb87fe9ec2be3176d5156be26d8"
-  source_hash: "271be317ac7e424fe710adf0af21c433558db40dac158d527b340aa4787bbce3"
+  content_hash: "59fb4807b346aee00cc33f16bcc1a4dda84706ad91dc9ba876629fe23f14dc01"
+  source_hash: "d196203691c99b4e55b379b14e7bb250d7cb4b853111074c587c601b05464668"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.EncodeLehmer"
   role: BINDING_ROLE_IMPLEMENTS
@@ -800,8 +800,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-shrink-fixpoint"
-  content_hash: "6c67ac2bb6b7ebf4a5bbddbf4870c933e0e36eb87fe9ec2be3176d5156be26d8"
-  source_hash: "271be317ac7e424fe710adf0af21c433558db40dac158d527b340aa4787bbce3"
+  content_hash: "59fb4807b346aee00cc33f16bcc1a4dda84706ad91dc9ba876629fe23f14dc01"
+  source_hash: "d196203691c99b4e55b379b14e7bb250d7cb4b853111074c587c601b05464668"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.DecodeLehmer"
   role: BINDING_ROLE_IMPLEMENTS
@@ -810,8 +810,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-shrink-fixpoint"
-  content_hash: "6c67ac2bb6b7ebf4a5bbddbf4870c933e0e36eb87fe9ec2be3176d5156be26d8"
-  source_hash: "271be317ac7e424fe710adf0af21c433558db40dac158d527b340aa4787bbce3"
+  content_hash: "59fb4807b346aee00cc33f16bcc1a4dda84706ad91dc9ba876629fe23f14dc01"
+  source_hash: "d196203691c99b4e55b379b14e7bb250d7cb4b853111074c587c601b05464668"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.TestShrinkSpanCollectionPasses"
   role: BINDING_ROLE_TESTS
@@ -821,8 +821,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-shrink-fixpoint"
-  content_hash: "6c67ac2bb6b7ebf4a5bbddbf4870c933e0e36eb87fe9ec2be3176d5156be26d8"
-  source_hash: "271be317ac7e424fe710adf0af21c433558db40dac158d527b340aa4787bbce3"
+  content_hash: "59fb4807b346aee00cc33f16bcc1a4dda84706ad91dc9ba876629fe23f14dc01"
+  source_hash: "d196203691c99b4e55b379b14e7bb250d7cb4b853111074c587c601b05464668"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.TestShrinkWorstCaseLinearScaling"
   role: BINDING_ROLE_TESTS
@@ -832,8 +832,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-shrink-fixpoint"
-  content_hash: "6c67ac2bb6b7ebf4a5bbddbf4870c933e0e36eb87fe9ec2be3176d5156be26d8"
-  source_hash: "271be317ac7e424fe710adf0af21c433558db40dac158d527b340aa4787bbce3"
+  content_hash: "59fb4807b346aee00cc33f16bcc1a4dda84706ad91dc9ba876629fe23f14dc01"
+  source_hash: "d196203691c99b4e55b379b14e7bb250d7cb4b853111074c587c601b05464668"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.TestShrinkSpanSubslicePasses"
   role: BINDING_ROLE_TESTS
@@ -843,8 +843,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-shrink-fixpoint"
-  content_hash: "6c67ac2bb6b7ebf4a5bbddbf4870c933e0e36eb87fe9ec2be3176d5156be26d8"
-  source_hash: "271be317ac7e424fe710adf0af21c433558db40dac158d527b340aa4787bbce3"
+  content_hash: "59fb4807b346aee00cc33f16bcc1a4dda84706ad91dc9ba876629fe23f14dc01"
+  source_hash: "d196203691c99b4e55b379b14e7bb250d7cb4b853111074c587c601b05464668"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.TestSubsliceAndLehmerBijectionLaws"
   role: BINDING_ROLE_TESTS
@@ -854,8 +854,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-shrink-fixpoint"
-  content_hash: "6c67ac2bb6b7ebf4a5bbddbf4870c933e0e36eb87fe9ec2be3176d5156be26d8"
-  source_hash: "271be317ac7e424fe710adf0af21c433558db40dac158d527b340aa4787bbce3"
+  content_hash: "59fb4807b346aee00cc33f16bcc1a4dda84706ad91dc9ba876629fe23f14dc01"
+  source_hash: "d196203691c99b4e55b379b14e7bb250d7cb4b853111074c587c601b05464668"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.TestShrinkSpanRecursiveTwoTierLifting"
   role: BINDING_ROLE_TESTS
@@ -865,8 +865,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-shrink-fixpoint"
-  content_hash: "6c67ac2bb6b7ebf4a5bbddbf4870c933e0e36eb87fe9ec2be3176d5156be26d8"
-  source_hash: "271be317ac7e424fe710adf0af21c433558db40dac158d527b340aa4787bbce3"
+  content_hash: "59fb4807b346aee00cc33f16bcc1a4dda84706ad91dc9ba876629fe23f14dc01"
+  source_hash: "d196203691c99b4e55b379b14e7bb250d7cb4b853111074c587c601b05464668"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.TestShrinkPrimitivesAndFloatPrecisionHalving"
   role: BINDING_ROLE_TESTS
@@ -876,8 +876,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-shrink-fixpoint"
-  content_hash: "6c67ac2bb6b7ebf4a5bbddbf4870c933e0e36eb87fe9ec2be3176d5156be26d8"
-  source_hash: "271be317ac7e424fe710adf0af21c433558db40dac158d527b340aa4787bbce3"
+  content_hash: "59fb4807b346aee00cc33f16bcc1a4dda84706ad91dc9ba876629fe23f14dc01"
+  source_hash: "d196203691c99b4e55b379b14e7bb250d7cb4b853111074c587c601b05464668"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.TestShrinkPermLehmerPasses"
   role: BINDING_ROLE_TESTS
@@ -887,8 +887,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-shrink-fixpoint"
-  content_hash: "6c67ac2bb6b7ebf4a5bbddbf4870c933e0e36eb87fe9ec2be3176d5156be26d8"
-  source_hash: "271be317ac7e424fe710adf0af21c433558db40dac158d527b340aa4787bbce3"
+  content_hash: "59fb4807b346aee00cc33f16bcc1a4dda84706ad91dc9ba876629fe23f14dc01"
+  source_hash: "d196203691c99b4e55b379b14e7bb250d7cb4b853111074c587c601b05464668"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.TestShrinkCoupledDrawsPasses"
   role: BINDING_ROLE_TESTS
@@ -898,8 +898,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-shrink-fixpoint"
-  content_hash: "6c67ac2bb6b7ebf4a5bbddbf4870c933e0e36eb87fe9ec2be3176d5156be26d8"
-  source_hash: "271be317ac7e424fe710adf0af21c433558db40dac158d527b340aa4787bbce3"
+  content_hash: "59fb4807b346aee00cc33f16bcc1a4dda84706ad91dc9ba876629fe23f14dc01"
+  source_hash: "d196203691c99b4e55b379b14e7bb250d7cb4b853111074c587c601b05464668"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.TestShrinkVisitedCacheDeterminismAndIdempotencyLaw"
   role: BINDING_ROLE_TESTS
@@ -909,8 +909,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-target"
-  content_hash: "10c66886011f45e974c6822765037f6a017b0bc066613662d8772657ea869d75"
-  source_hash: "7816fde1f8c585c0355e44844cefeb5358828d2cc213b9aa3e6d076b1dc91181"
+  content_hash: "a0862a716f21a6effed9b2ee614828bbf93b77ac8f25f6d86987c9cc228ce66d"
+  source_hash: "a40a8ca352d41268ada9916047ff0f7726f5db6561f8d5f6ffd31cfcf2cc86ad"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.NewTargetScheduler"
   role: BINDING_ROLE_IMPLEMENTS
@@ -919,8 +919,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-target"
-  content_hash: "10c66886011f45e974c6822765037f6a017b0bc066613662d8772657ea869d75"
-  source_hash: "7816fde1f8c585c0355e44844cefeb5358828d2cc213b9aa3e6d076b1dc91181"
+  content_hash: "a0862a716f21a6effed9b2ee614828bbf93b77ac8f25f6d86987c9cc228ce66d"
+  source_hash: "a40a8ca352d41268ada9916047ff0f7726f5db6561f8d5f6ffd31cfcf2cc86ad"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.TargetScheduler.RecordTrial"
   role: BINDING_ROLE_IMPLEMENTS
@@ -929,8 +929,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-target"
-  content_hash: "10c66886011f45e974c6822765037f6a017b0bc066613662d8772657ea869d75"
-  source_hash: "7816fde1f8c585c0355e44844cefeb5358828d2cc213b9aa3e6d076b1dc91181"
+  content_hash: "a0862a716f21a6effed9b2ee614828bbf93b77ac8f25f6d86987c9cc228ce66d"
+  source_hash: "a40a8ca352d41268ada9916047ff0f7726f5db6561f8d5f6ffd31cfcf2cc86ad"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.TargetScheduler.Propose"
   role: BINDING_ROLE_IMPLEMENTS
@@ -939,8 +939,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-target"
-  content_hash: "10c66886011f45e974c6822765037f6a017b0bc066613662d8772657ea869d75"
-  source_hash: "7816fde1f8c585c0355e44844cefeb5358828d2cc213b9aa3e6d076b1dc91181"
+  content_hash: "a0862a716f21a6effed9b2ee614828bbf93b77ac8f25f6d86987c9cc228ce66d"
+  source_hash: "a40a8ca352d41268ada9916047ff0f7726f5db6561f8d5f6ffd31cfcf2cc86ad"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.TargetScheduler.NextCandidate"
   role: BINDING_ROLE_IMPLEMENTS
@@ -949,8 +949,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-target"
-  content_hash: "10c66886011f45e974c6822765037f6a017b0bc066613662d8772657ea869d75"
-  source_hash: "7816fde1f8c585c0355e44844cefeb5358828d2cc213b9aa3e6d076b1dc91181"
+  content_hash: "a0862a716f21a6effed9b2ee614828bbf93b77ac8f25f6d86987c9cc228ce66d"
+  source_hash: "a40a8ca352d41268ada9916047ff0f7726f5db6561f8d5f6ffd31cfcf2cc86ad"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.MutateTape"
   role: BINDING_ROLE_IMPLEMENTS
@@ -959,8 +959,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-target"
-  content_hash: "10c66886011f45e974c6822765037f6a017b0bc066613662d8772657ea869d75"
-  source_hash: "7816fde1f8c585c0355e44844cefeb5358828d2cc213b9aa3e6d076b1dc91181"
+  content_hash: "a0862a716f21a6effed9b2ee614828bbf93b77ac8f25f6d86987c9cc228ce66d"
+  source_hash: "a40a8ca352d41268ada9916047ff0f7726f5db6561f8d5f6ffd31cfcf2cc86ad"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.ScoreDelta"
   role: BINDING_ROLE_IMPLEMENTS
@@ -969,8 +969,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-target"
-  content_hash: "10c66886011f45e974c6822765037f6a017b0bc066613662d8772657ea869d75"
-  source_hash: "7816fde1f8c585c0355e44844cefeb5358828d2cc213b9aa3e6d076b1dc91181"
+  content_hash: "a0862a716f21a6effed9b2ee614828bbf93b77ac8f25f6d86987c9cc228ce66d"
+  source_hash: "a40a8ca352d41268ada9916047ff0f7726f5db6561f8d5f6ffd31cfcf2cc86ad"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.AcceptAnneal"
   role: BINDING_ROLE_IMPLEMENTS
@@ -979,8 +979,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-target"
-  content_hash: "10c66886011f45e974c6822765037f6a017b0bc066613662d8772657ea869d75"
-  source_hash: "7816fde1f8c585c0355e44844cefeb5358828d2cc213b9aa3e6d076b1dc91181"
+  content_hash: "a0862a716f21a6effed9b2ee614828bbf93b77ac8f25f6d86987c9cc228ce66d"
+  source_hash: "a40a8ca352d41268ada9916047ff0f7726f5db6561f8d5f6ffd31cfcf2cc86ad"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.TestTargetScoreDeltaTemperatureAndAnnealLaws"
   role: BINDING_ROLE_TESTS
@@ -989,8 +989,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-target"
-  content_hash: "10c66886011f45e974c6822765037f6a017b0bc066613662d8772657ea869d75"
-  source_hash: "7816fde1f8c585c0355e44844cefeb5358828d2cc213b9aa3e6d076b1dc91181"
+  content_hash: "a0862a716f21a6effed9b2ee614828bbf93b77ac8f25f6d86987c9cc228ce66d"
+  source_hash: "a40a8ca352d41268ada9916047ff0f7726f5db6561f8d5f6ffd31cfcf2cc86ad"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.TestTargetSchedulerAnnealingRoundRobinAndStructuralMutations"
   role: BINDING_ROLE_TESTS
@@ -999,8 +999,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-target"
-  content_hash: "10c66886011f45e974c6822765037f6a017b0bc066613662d8772657ea869d75"
-  source_hash: "7816fde1f8c585c0355e44844cefeb5358828d2cc213b9aa3e6d076b1dc91181"
+  content_hash: "a0862a716f21a6effed9b2ee614828bbf93b77ac8f25f6d86987c9cc228ce66d"
+  source_hash: "a40a8ca352d41268ada9916047ff0f7726f5db6561f8d5f6ffd31cfcf2cc86ad"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.TestTargetMutateTapeAllPrimitivesAndSpans"
   role: BINDING_ROLE_TESTS
@@ -1009,8 +1009,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-verdict-identity"
-  content_hash: "0ae26f15b82f6d4e8d5c132e70c6ed643c6638ed68f6720d4c6866cbacc5c098"
-  source_hash: "98df402b995d5b7561c0ea860978db6343b657fda3ff179eb43a74b34b4034ff"
+  content_hash: "ca3504f9162b7d5290a57eb2ee6579a184d9ce65f193dcc2691f80ec98bf4d85"
+  source_hash: "f678630a09baeec2357bfdf283d763cf708e7670c3333e727969d8b8df7c8bdb"
   backend: "go"
   symbol: "github.com/greatliontech/assay.T.Verdict"
   role: BINDING_ROLE_IMPLEMENTS
@@ -1019,8 +1019,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-verdict-identity"
-  content_hash: "0ae26f15b82f6d4e8d5c132e70c6ed643c6638ed68f6720d4c6866cbacc5c098"
-  source_hash: "98df402b995d5b7561c0ea860978db6343b657fda3ff179eb43a74b34b4034ff"
+  content_hash: "ca3504f9162b7d5290a57eb2ee6579a184d9ce65f193dcc2691f80ec98bf4d85"
+  source_hash: "f678630a09baeec2357bfdf283d763cf708e7670c3333e727969d8b8df7c8bdb"
   backend: "go"
   symbol: "github.com/greatliontech/assay.T.Helper"
   role: BINDING_ROLE_IMPLEMENTS
@@ -1029,8 +1029,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-verdict-identity"
-  content_hash: "0ae26f15b82f6d4e8d5c132e70c6ed643c6638ed68f6720d4c6866cbacc5c098"
-  source_hash: "98df402b995d5b7561c0ea860978db6343b657fda3ff179eb43a74b34b4034ff"
+  content_hash: "ca3504f9162b7d5290a57eb2ee6579a184d9ce65f193dcc2691f80ec98bf4d85"
+  source_hash: "f678630a09baeec2357bfdf283d763cf708e7670c3333e727969d8b8df7c8bdb"
   backend: "go"
   symbol: "github.com/greatliontech/assay.TestVerdictIdentityInliningAndShrinkingModels"
   role: BINDING_ROLE_TESTS
@@ -1040,8 +1040,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-verdict-identity"
-  content_hash: "0ae26f15b82f6d4e8d5c132e70c6ed643c6638ed68f6720d4c6866cbacc5c098"
-  source_hash: "98df402b995d5b7561c0ea860978db6343b657fda3ff179eb43a74b34b4034ff"
+  content_hash: "ca3504f9162b7d5290a57eb2ee6579a184d9ce65f193dcc2691f80ec98bf4d85"
+  source_hash: "f678630a09baeec2357bfdf283d763cf708e7670c3333e727969d8b8df7c8bdb"
   backend: "go"
   symbol: "github.com/greatliontech/assay.TestVerdictIdentityInliningAndShrinkingModels"
   role: BINDING_ROLE_TESTS
@@ -1051,8 +1051,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-verdict-identity"
-  content_hash: "0ae26f15b82f6d4e8d5c132e70c6ed643c6638ed68f6720d4c6866cbacc5c098"
-  source_hash: "98df402b995d5b7561c0ea860978db6343b657fda3ff179eb43a74b34b4034ff"
+  content_hash: "ca3504f9162b7d5290a57eb2ee6579a184d9ce65f193dcc2691f80ec98bf4d85"
+  source_hash: "f678630a09baeec2357bfdf283d763cf708e7670c3333e727969d8b8df7c8bdb"
   backend: "go"
   symbol: "github.com/greatliontech/assay.TestTrialOutcomeLatticeAndLifecycleLaws"
   role: BINDING_ROLE_TESTS
@@ -1062,8 +1062,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-spans"
-  content_hash: "ebba4676295636fe607079ce5795af094ff70d71a3fa959741bc95dc597c1055"
-  source_hash: "bd26986bfda1ed27627a8da7228df140c39371137bc6cac26564433a5123bba0"
+  content_hash: "66d0d47c0dc2bfcbbed0e4217c5b6be82acb9918130532b2744fd9a9b27d0411"
+  source_hash: "fb9747079a1acac1b77e855e1805a2924c9397c1bb0b4de8d8f5dd915ba09616"
   backend: "go"
   symbol: "github.com/greatliontech/assay.Gen.Draw"
   role: BINDING_ROLE_IMPLEMENTS
@@ -1072,8 +1072,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-spans"
-  content_hash: "ebba4676295636fe607079ce5795af094ff70d71a3fa959741bc95dc597c1055"
-  source_hash: "bd26986bfda1ed27627a8da7228df140c39371137bc6cac26564433a5123bba0"
+  content_hash: "66d0d47c0dc2bfcbbed0e4217c5b6be82acb9918130532b2744fd9a9b27d0411"
+  source_hash: "fb9747079a1acac1b77e855e1805a2924c9397c1bb0b4de8d8f5dd915ba09616"
   backend: "go"
   symbol: "github.com/greatliontech/assay.TestRunnerDeterminismAndReplayEquivalenceLaw"
   role: BINDING_ROLE_TESTS
@@ -1083,8 +1083,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-spans"
-  content_hash: "ebba4676295636fe607079ce5795af094ff70d71a3fa959741bc95dc597c1055"
-  source_hash: "bd26986bfda1ed27627a8da7228df140c39371137bc6cac26564433a5123bba0"
+  content_hash: "66d0d47c0dc2bfcbbed0e4217c5b6be82acb9918130532b2744fd9a9b27d0411"
+  source_hash: "fb9747079a1acac1b77e855e1805a2924c9397c1bb0b4de8d8f5dd915ba09616"
   backend: "go"
   symbol: "github.com/greatliontech/assay.TestCheckAutoMustExhaustSwarmAndTargetModels"
   role: BINDING_ROLE_TESTS
@@ -1094,8 +1094,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-filter-modes"
-  content_hash: "de046dfc2be6356dfd7deda28c8235e96fb17debac5b1af53491f55efa54e4d5"
-  source_hash: "49fab6a82cbe70c703e4724905d09ee8c44d192ee79a38e388a9c530b042d3b7"
+  content_hash: "f9cc3e34433be8f954bf37198e13f9b6bf1d0091f143797d611da7e6e3733603"
+  source_hash: "13629948ac669d55ae2e4850719ac65a40ac871cbf84beb6fa037c7f591bf386"
   backend: "go"
   symbol: "github.com/greatliontech/assay.Gen.Filter"
   role: BINDING_ROLE_IMPLEMENTS
@@ -1104,8 +1104,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-filter-modes"
-  content_hash: "de046dfc2be6356dfd7deda28c8235e96fb17debac5b1af53491f55efa54e4d5"
-  source_hash: "49fab6a82cbe70c703e4724905d09ee8c44d192ee79a38e388a9c530b042d3b7"
+  content_hash: "f9cc3e34433be8f954bf37198e13f9b6bf1d0091f143797d611da7e6e3733603"
+  source_hash: "13629948ac669d55ae2e4850719ac65a40ac871cbf84beb6fa037c7f591bf386"
   backend: "go"
   symbol: "github.com/greatliontech/assay.TestCheckAutoMustExhaustSwarmAndTargetModels"
   role: BINDING_ROLE_TESTS
@@ -1115,8 +1115,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-filter-modes"
-  content_hash: "de046dfc2be6356dfd7deda28c8235e96fb17debac5b1af53491f55efa54e4d5"
-  source_hash: "49fab6a82cbe70c703e4724905d09ee8c44d192ee79a38e388a9c530b042d3b7"
+  content_hash: "f9cc3e34433be8f954bf37198e13f9b6bf1d0091f143797d611da7e6e3733603"
+  source_hash: "13629948ac669d55ae2e4850719ac65a40ac871cbf84beb6fa037c7f591bf386"
   backend: "go"
   symbol: "github.com/greatliontech/assay.TestCheckAutoMustExhaustSwarmAndTargetModels"
   role: BINDING_ROLE_TESTS
@@ -1126,8 +1126,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-filter-modes"
-  content_hash: "de046dfc2be6356dfd7deda28c8235e96fb17debac5b1af53491f55efa54e4d5"
-  source_hash: "49fab6a82cbe70c703e4724905d09ee8c44d192ee79a38e388a9c530b042d3b7"
+  content_hash: "f9cc3e34433be8f954bf37198e13f9b6bf1d0091f143797d611da7e6e3733603"
+  source_hash: "13629948ac669d55ae2e4850719ac65a40ac871cbf84beb6fa037c7f591bf386"
   backend: "go"
   symbol: "github.com/greatliontech/assay.TestConfigPrecedenceSeedingEagerAndAssertShrinksModels"
   role: BINDING_ROLE_TESTS
@@ -1137,8 +1137,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-must-exhaust"
-  content_hash: "b4e4cd147ac9a4399c02dd91c65adf24dc8d294ad35fe7b074a6964e5a162870"
-  source_hash: "636ace6a455488a2b80c66bfcf5dbbd58d918e6afa6d1451e452d641f25e6ffb"
+  content_hash: "62e9c9018c7ad160c295b5425f4acfa54e5b68b018664336fdb571c29cb2cd67"
+  source_hash: "a506c7382391630dc9a3e2751bd0da0491c9f59425cc2c2fe7425126c98a7101"
   backend: "go"
   symbol: "github.com/greatliontech/assay.MustExhaust"
   role: BINDING_ROLE_IMPLEMENTS
@@ -1147,8 +1147,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-must-exhaust"
-  content_hash: "b4e4cd147ac9a4399c02dd91c65adf24dc8d294ad35fe7b074a6964e5a162870"
-  source_hash: "636ace6a455488a2b80c66bfcf5dbbd58d918e6afa6d1451e452d641f25e6ffb"
+  content_hash: "62e9c9018c7ad160c295b5425f4acfa54e5b68b018664336fdb571c29cb2cd67"
+  source_hash: "a506c7382391630dc9a3e2751bd0da0491c9f59425cc2c2fe7425126c98a7101"
   backend: "go"
   symbol: "github.com/greatliontech/assay.TestCheckAutoMustExhaustSwarmAndTargetModels"
   role: BINDING_ROLE_TESTS
@@ -1157,8 +1157,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-must-exhaust"
-  content_hash: "b4e4cd147ac9a4399c02dd91c65adf24dc8d294ad35fe7b074a6964e5a162870"
-  source_hash: "636ace6a455488a2b80c66bfcf5dbbd58d918e6afa6d1451e452d641f25e6ffb"
+  content_hash: "62e9c9018c7ad160c295b5425f4acfa54e5b68b018664336fdb571c29cb2cd67"
+  source_hash: "a506c7382391630dc9a3e2751bd0da0491c9f59425cc2c2fe7425126c98a7101"
   backend: "go"
   symbol: "github.com/greatliontech/assay.TestEnvAndMustExhaustContractRefusalMatrix"
   role: BINDING_ROLE_TESTS
@@ -1188,8 +1188,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-target"
-  content_hash: "10c66886011f45e974c6822765037f6a017b0bc066613662d8772657ea869d75"
-  source_hash: "7816fde1f8c585c0355e44844cefeb5358828d2cc213b9aa3e6d076b1dc91181"
+  content_hash: "a0862a716f21a6effed9b2ee614828bbf93b77ac8f25f6d86987c9cc228ce66d"
+  source_hash: "a40a8ca352d41268ada9916047ff0f7726f5db6561f8d5f6ffd31cfcf2cc86ad"
   backend: "go"
   symbol: "github.com/greatliontech/assay.T.Target"
   role: BINDING_ROLE_IMPLEMENTS
@@ -1198,8 +1198,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-target"
-  content_hash: "10c66886011f45e974c6822765037f6a017b0bc066613662d8772657ea869d75"
-  source_hash: "7816fde1f8c585c0355e44844cefeb5358828d2cc213b9aa3e6d076b1dc91181"
+  content_hash: "a0862a716f21a6effed9b2ee614828bbf93b77ac8f25f6d86987c9cc228ce66d"
+  source_hash: "a40a8ca352d41268ada9916047ff0f7726f5db6561f8d5f6ffd31cfcf2cc86ad"
   backend: "go"
   symbol: "github.com/greatliontech/assay.TestCheckAutoMustExhaustSwarmAndTargetModels"
   role: BINDING_ROLE_TESTS
@@ -1208,8 +1208,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-choicetree-patricia"
-  content_hash: "dcb2372b4700d5cbf16580724541570ef4da21ccfc67972d205e9948ed1a3aaa"
-  source_hash: "3799e58b7efe772af09cf3f6b6d842bdfa745227a35f9c28eb0f713537b4f520"
+  content_hash: "a3751591dec1bac071acca278c6950f41c5a48fb73448ed8a70f598cff9fd95a"
+  source_hash: "cf0c10d9e68b40e361ec1d0261464c64db27faaa044c659c44a4a874303604e3"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/choicetree.TestGenerativeDependentGrammarExhaustionOracle"
   role: BINDING_ROLE_TESTS
@@ -1219,8 +1219,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-choicetree-patricia"
-  content_hash: "dcb2372b4700d5cbf16580724541570ef4da21ccfc67972d205e9948ed1a3aaa"
-  source_hash: "3799e58b7efe772af09cf3f6b6d842bdfa745227a35f9c28eb0f713537b4f520"
+  content_hash: "a3751591dec1bac071acca278c6950f41c5a48fb73448ed8a70f598cff9fd95a"
+  source_hash: "cf0c10d9e68b40e361ec1d0261464c64db27faaa044c659c44a4a874303604e3"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/choicetree.TestGenerativeDependentGrammarExhaustionOracle"
   role: BINDING_ROLE_TESTS
@@ -1230,8 +1230,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-choicetree-patricia"
-  content_hash: "dcb2372b4700d5cbf16580724541570ef4da21ccfc67972d205e9948ed1a3aaa"
-  source_hash: "3799e58b7efe772af09cf3f6b6d842bdfa745227a35f9c28eb0f713537b4f520"
+  content_hash: "a3751591dec1bac071acca278c6950f41c5a48fb73448ed8a70f598cff9fd95a"
+  source_hash: "cf0c10d9e68b40e361ec1d0261464c64db27faaa044c659c44a4a874303604e3"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/choicetree.TestGenerativeDependentGrammarExhaustionOracle"
   role: BINDING_ROLE_TESTS
@@ -1252,8 +1252,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-filter-modes"
-  content_hash: "de046dfc2be6356dfd7deda28c8235e96fb17debac5b1af53491f55efa54e4d5"
-  source_hash: "49fab6a82cbe70c703e4724905d09ee8c44d192ee79a38e388a9c530b042d3b7"
+  content_hash: "f9cc3e34433be8f954bf37198e13f9b6bf1d0091f143797d611da7e6e3733603"
+  source_hash: "13629948ac669d55ae2e4850719ac65a40ac871cbf84beb6fa037c7f591bf386"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/choicetree.TestGenerativeDependentGrammarExhaustionOracle"
   role: BINDING_ROLE_TESTS
@@ -1274,8 +1274,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-target"
-  content_hash: "10c66886011f45e974c6822765037f6a017b0bc066613662d8772657ea869d75"
-  source_hash: "7816fde1f8c585c0355e44844cefeb5358828d2cc213b9aa3e6d076b1dc91181"
+  content_hash: "a0862a716f21a6effed9b2ee614828bbf93b77ac8f25f6d86987c9cc228ce66d"
+  source_hash: "a40a8ca352d41268ada9916047ff0f7726f5db6561f8d5f6ffd31cfcf2cc86ad"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/choicetree.TestGenerativeDependentGrammarExhaustionOracle"
   role: BINDING_ROLE_TESTS
@@ -1284,8 +1284,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-shrink-fixpoint"
-  content_hash: "6c67ac2bb6b7ebf4a5bbddbf4870c933e0e36eb87fe9ec2be3176d5156be26d8"
-  source_hash: "271be317ac7e424fe710adf0af21c433558db40dac158d527b340aa4787bbce3"
+  content_hash: "59fb4807b346aee00cc33f16bcc1a4dda84706ad91dc9ba876629fe23f14dc01"
+  source_hash: "d196203691c99b4e55b379b14e7bb250d7cb4b853111074c587c601b05464668"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.TestGenerativeClosedLoopShrinkReplayOracle"
   role: BINDING_ROLE_TESTS
@@ -1295,8 +1295,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-shrink-fixpoint"
-  content_hash: "6c67ac2bb6b7ebf4a5bbddbf4870c933e0e36eb87fe9ec2be3176d5156be26d8"
-  source_hash: "271be317ac7e424fe710adf0af21c433558db40dac158d527b340aa4787bbce3"
+  content_hash: "59fb4807b346aee00cc33f16bcc1a4dda84706ad91dc9ba876629fe23f14dc01"
+  source_hash: "d196203691c99b4e55b379b14e7bb250d7cb4b853111074c587c601b05464668"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.TestGenerativeClosedLoopShrinkReplayOracle"
   role: BINDING_ROLE_TESTS
@@ -1306,8 +1306,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-shrink-fixpoint"
-  content_hash: "6c67ac2bb6b7ebf4a5bbddbf4870c933e0e36eb87fe9ec2be3176d5156be26d8"
-  source_hash: "271be317ac7e424fe710adf0af21c433558db40dac158d527b340aa4787bbce3"
+  content_hash: "59fb4807b346aee00cc33f16bcc1a4dda84706ad91dc9ba876629fe23f14dc01"
+  source_hash: "d196203691c99b4e55b379b14e7bb250d7cb4b853111074c587c601b05464668"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.TestGenerativeClosedLoopShrinkReplayOracle"
   role: BINDING_ROLE_TESTS
@@ -1317,8 +1317,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-shrink-fixpoint"
-  content_hash: "6c67ac2bb6b7ebf4a5bbddbf4870c933e0e36eb87fe9ec2be3176d5156be26d8"
-  source_hash: "271be317ac7e424fe710adf0af21c433558db40dac158d527b340aa4787bbce3"
+  content_hash: "59fb4807b346aee00cc33f16bcc1a4dda84706ad91dc9ba876629fe23f14dc01"
+  source_hash: "d196203691c99b4e55b379b14e7bb250d7cb4b853111074c587c601b05464668"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.TestGenerativeClosedLoopShrinkReplayOracle"
   role: BINDING_ROLE_TESTS
@@ -1328,8 +1328,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-shrink-fixpoint"
-  content_hash: "6c67ac2bb6b7ebf4a5bbddbf4870c933e0e36eb87fe9ec2be3176d5156be26d8"
-  source_hash: "271be317ac7e424fe710adf0af21c433558db40dac158d527b340aa4787bbce3"
+  content_hash: "59fb4807b346aee00cc33f16bcc1a4dda84706ad91dc9ba876629fe23f14dc01"
+  source_hash: "d196203691c99b4e55b379b14e7bb250d7cb4b853111074c587c601b05464668"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.TestGenerativeClosedLoopShrinkReplayOracle"
   role: BINDING_ROLE_TESTS
@@ -1339,8 +1339,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-spans"
-  content_hash: "ebba4676295636fe607079ce5795af094ff70d71a3fa959741bc95dc597c1055"
-  source_hash: "bd26986bfda1ed27627a8da7228df140c39371137bc6cac26564433a5123bba0"
+  content_hash: "66d0d47c0dc2bfcbbed0e4217c5b6be82acb9918130532b2744fd9a9b27d0411"
+  source_hash: "fb9747079a1acac1b77e855e1805a2924c9397c1bb0b4de8d8f5dd915ba09616"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.TestGenerativeClosedLoopShrinkReplayOracle"
   role: BINDING_ROLE_TESTS
@@ -1350,8 +1350,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-spans"
-  content_hash: "ebba4676295636fe607079ce5795af094ff70d71a3fa959741bc95dc597c1055"
-  source_hash: "bd26986bfda1ed27627a8da7228df140c39371137bc6cac26564433a5123bba0"
+  content_hash: "66d0d47c0dc2bfcbbed0e4217c5b6be82acb9918130532b2744fd9a9b27d0411"
+  source_hash: "fb9747079a1acac1b77e855e1805a2924c9397c1bb0b4de8d8f5dd915ba09616"
   backend: "go"
   symbol: "github.com/greatliontech/assay.TestGeneratorSixModeUniversalContractLaws"
   role: BINDING_ROLE_TESTS
@@ -1361,8 +1361,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-spans"
-  content_hash: "ebba4676295636fe607079ce5795af094ff70d71a3fa959741bc95dc597c1055"
-  source_hash: "bd26986bfda1ed27627a8da7228df140c39371137bc6cac26564433a5123bba0"
+  content_hash: "66d0d47c0dc2bfcbbed0e4217c5b6be82acb9918130532b2744fd9a9b27d0411"
+  source_hash: "fb9747079a1acac1b77e855e1805a2924c9397c1bb0b4de8d8f5dd915ba09616"
   backend: "go"
   symbol: "github.com/greatliontech/assay.TestGeneratorDistributionsSwarmAndMetaShrinkingModels"
   role: BINDING_ROLE_TESTS
@@ -1372,8 +1372,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-filter-modes"
-  content_hash: "de046dfc2be6356dfd7deda28c8235e96fb17debac5b1af53491f55efa54e4d5"
-  source_hash: "49fab6a82cbe70c703e4724905d09ee8c44d192ee79a38e388a9c530b042d3b7"
+  content_hash: "f9cc3e34433be8f954bf37198e13f9b6bf1d0091f143797d611da7e6e3733603"
+  source_hash: "13629948ac669d55ae2e4850719ac65a40ac871cbf84beb6fa037c7f591bf386"
   backend: "go"
   symbol: "github.com/greatliontech/assay.MapOf"
   role: BINDING_ROLE_IMPLEMENTS
@@ -1382,8 +1382,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-filter-modes"
-  content_hash: "de046dfc2be6356dfd7deda28c8235e96fb17debac5b1af53491f55efa54e4d5"
-  source_hash: "49fab6a82cbe70c703e4724905d09ee8c44d192ee79a38e388a9c530b042d3b7"
+  content_hash: "f9cc3e34433be8f954bf37198e13f9b6bf1d0091f143797d611da7e6e3733603"
+  source_hash: "13629948ac669d55ae2e4850719ac65a40ac871cbf84beb6fa037c7f591bf386"
   backend: "go"
   symbol: "github.com/greatliontech/assay.TestGeneratorSixModeUniversalContractLaws"
   role: BINDING_ROLE_TESTS
@@ -1434,8 +1434,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-spans"
-  content_hash: "ebba4676295636fe607079ce5795af094ff70d71a3fa959741bc95dc597c1055"
-  source_hash: "bd26986bfda1ed27627a8da7228df140c39371137bc6cac26564433a5123bba0"
+  content_hash: "66d0d47c0dc2bfcbbed0e4217c5b6be82acb9918130532b2744fd9a9b27d0411"
+  source_hash: "fb9747079a1acac1b77e855e1805a2924c9397c1bb0b4de8d8f5dd915ba09616"
   backend: "go"
   symbol: "github.com/greatliontech/assay.Driver.executeSequence"
   role: BINDING_ROLE_IMPLEMENTS
@@ -1445,8 +1445,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-spans"
-  content_hash: "ebba4676295636fe607079ce5795af094ff70d71a3fa959741bc95dc597c1055"
-  source_hash: "bd26986bfda1ed27627a8da7228df140c39371137bc6cac26564433a5123bba0"
+  content_hash: "66d0d47c0dc2bfcbbed0e4217c5b6be82acb9918130532b2744fd9a9b27d0411"
+  source_hash: "fb9747079a1acac1b77e855e1805a2924c9397c1bb0b4de8d8f5dd915ba09616"
   backend: "go"
   symbol: "github.com/greatliontech/assay.TestDriverFourModeParityAndSpanFramingLaws"
   role: BINDING_ROLE_TESTS
@@ -1456,8 +1456,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-must-exhaust"
-  content_hash: "b4e4cd147ac9a4399c02dd91c65adf24dc8d294ad35fe7b074a6964e5a162870"
-  source_hash: "636ace6a455488a2b80c66bfcf5dbbd58d918e6afa6d1451e452d641f25e6ffb"
+  content_hash: "62e9c9018c7ad160c295b5425f4acfa54e5b68b018664336fdb571c29cb2cd67"
+  source_hash: "a506c7382391630dc9a3e2751bd0da0491c9f59425cc2c2fe7425126c98a7101"
   backend: "go"
   symbol: "github.com/greatliontech/assay.Driver.executeSequence"
   role: BINDING_ROLE_IMPLEMENTS
@@ -1466,8 +1466,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-must-exhaust"
-  content_hash: "b4e4cd147ac9a4399c02dd91c65adf24dc8d294ad35fe7b074a6964e5a162870"
-  source_hash: "636ace6a455488a2b80c66bfcf5dbbd58d918e6afa6d1451e452d641f25e6ffb"
+  content_hash: "62e9c9018c7ad160c295b5425f4acfa54e5b68b018664336fdb571c29cb2cd67"
+  source_hash: "a506c7382391630dc9a3e2751bd0da0491c9f59425cc2c2fe7425126c98a7101"
   backend: "go"
   symbol: "github.com/greatliontech/assay.TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix"
   role: BINDING_ROLE_TESTS
@@ -1498,8 +1498,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-filter-modes"
-  content_hash: "de046dfc2be6356dfd7deda28c8235e96fb17debac5b1af53491f55efa54e4d5"
-  source_hash: "49fab6a82cbe70c703e4724905d09ee8c44d192ee79a38e388a9c530b042d3b7"
+  content_hash: "f9cc3e34433be8f954bf37198e13f9b6bf1d0091f143797d611da7e6e3733603"
+  source_hash: "13629948ac669d55ae2e4850719ac65a40ac871cbf84beb6fa037c7f591bf386"
   backend: "go"
   symbol: "github.com/greatliontech/assay.TestFilterRollbackPreservationDiscardTaintAndDriverSeamModels"
   role: BINDING_ROLE_TESTS
@@ -1509,8 +1509,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-filter-modes"
-  content_hash: "de046dfc2be6356dfd7deda28c8235e96fb17debac5b1af53491f55efa54e4d5"
-  source_hash: "49fab6a82cbe70c703e4724905d09ee8c44d192ee79a38e388a9c530b042d3b7"
+  content_hash: "f9cc3e34433be8f954bf37198e13f9b6bf1d0091f143797d611da7e6e3733603"
+  source_hash: "13629948ac669d55ae2e4850719ac65a40ac871cbf84beb6fa037c7f591bf386"
   backend: "go"
   symbol: "github.com/greatliontech/assay.TestFilterRollbackPreservationDiscardTaintAndDriverSeamModels"
   role: BINDING_ROLE_TESTS
@@ -1520,8 +1520,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-eng-shrink-fixpoint"
-  content_hash: "6c67ac2bb6b7ebf4a5bbddbf4870c933e0e36eb87fe9ec2be3176d5156be26d8"
-  source_hash: "271be317ac7e424fe710adf0af21c433558db40dac158d527b340aa4787bbce3"
+  content_hash: "59fb4807b346aee00cc33f16bcc1a4dda84706ad91dc9ba876629fe23f14dc01"
+  source_hash: "d196203691c99b4e55b379b14e7bb250d7cb4b853111074c587c601b05464668"
   backend: "go"
   symbol: "github.com/greatliontech/assay.TestFilterRollbackPreservationDiscardTaintAndDriverSeamModels"
   role: BINDING_ROLE_TESTS

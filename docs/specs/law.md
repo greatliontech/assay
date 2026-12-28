@@ -1,4 +1,4 @@
-# Assay — Algebraic, Differential, and Codec Law Kits
+# Assay: Algebraic, Differential, and Codec Law Kits
 
 Package `assay/law` is a pure public consumer of root `assay` providing zero-dependency comparison seams and reusable property constructors (`func(*assay.T)`) for codecs, differential oracles, and algebraic laws.
 

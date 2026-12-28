@@ -1,4 +1,4 @@
-# Assay — Module Architecture, Purity, and Execution Model
+# Assay: Module Architecture, Purity, and Execution Model
 
 `github.com/greatliontech/assay` is a single-module, standard-library-only Go property-based testing library owning counterexample generation, stateful actuation, judgment, deterministic minimization, finite exhaustion, coverage and health diagnostics, and explicit reproduction.
 
