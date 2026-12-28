@@ -21,7 +21,7 @@ import (
 
 // SpanKind identifies a hierarchical span boundary in a choice tape.
 // SpanRoot is an implicit in-memory root only and is never emitted on the wire.
-// Wire span kinds occupy strictly 1..7.
+// Wire span kinds occupy strictly 1..8.
 type SpanKind uint8
 
 const (
@@ -33,11 +33,12 @@ const (
 	SpanAction     SpanKind = 5
 	SpanSubslice   SpanKind = 6
 	SpanRecursive  SpanKind = 7
+	SpanPermSlice  SpanKind = 8
 )
 
-// IsWire reports whether k is a valid wire-emitted span kind (1..7).
+// IsWire reports whether k is a valid wire-emitted span kind (1..8).
 func (k SpanKind) IsWire() bool {
-	return k >= SpanDraw && k <= SpanRecursive
+	return k >= SpanDraw && k <= SpanPermSlice
 }
 
 // String returns the canonical human-readable name of k.
@@ -59,6 +60,8 @@ func (k SpanKind) String() string {
 		return "SpanSubslice"
 	case SpanRecursive:
 		return "SpanRecursive"
+	case SpanPermSlice:
+		return "SpanPermSlice"
 	default:
 		return "SpanKind(" + strconv.Itoa(int(k)) + ")"
 	}
@@ -111,7 +114,7 @@ func (k EventKind) String() string {
 // Event is one flat Choice-IR event recorded on a choice tape.
 //
 // Payload conventions by Kind:
-//   - EvPushSpan: SpanKind (1..7) and optional valid UTF-8 Tag
+//   - EvPushSpan: SpanKind (1..8) and optional valid UTF-8 Tag
 //   - EvPopSpan:  no payload
 //   - EvBool:     BoolVal
 //   - EvInt:      IntVal

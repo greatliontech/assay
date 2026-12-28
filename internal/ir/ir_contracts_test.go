@@ -153,6 +153,7 @@ func TestPanicPreconditionsAndDefensiveCloning(t *testing.T) {
 	}
 
 	mustPanic("PushSpanEvent_root", func() { _ = PushSpanEvent(SpanRoot, "") })
+	mustPanic("PushSpanEvent_span9", func() { _ = PushSpanEvent(SpanKind(9), "") })
 	mustPanic("PushSpanEvent_invalid_utf8", func() { _ = PushSpanEvent(SpanDraw, "\xff") })
 	mustPanic("RunesEvent_invalid_utf8", func() { _ = RunesEvent("\xff") })
 	mustPanic("ByteRange_inverted", func() { _ = ByteRangeAlphabet(10, 5) })
@@ -175,6 +176,9 @@ func TestPanicPreconditionsAndDefensiveCloning(t *testing.T) {
 	})
 	mustPanic("EncodeToken_non_wire_span", func() {
 		_ = EncodeToken(Token{Events: []Event{{Kind: EvPushSpan, SpanKind: SpanRoot}}})
+	})
+	mustPanic("EncodeToken_non_wire_span9", func() {
+		_ = EncodeToken(Token{Events: []Event{{Kind: EvPushSpan, SpanKind: SpanKind(9)}}})
 	})
 	mustPanic("EncodeToken_invalid_tag_utf8", func() {
 		_ = EncodeToken(Token{Events: []Event{{Kind: EvPushSpan, SpanKind: SpanDraw, Tag: "\xff"}}})
@@ -225,7 +229,7 @@ func TestPanicPreconditionsAndDefensiveCloning(t *testing.T) {
 }
 
 func TestHelpersAndIdentityContracts(t *testing.T) {
-	// Exact SpanKind and EventKind String projections (including unknown fallbacks).
+	// Exact SpanKind numeric values, IsWire boundaries, and String projections (including unknown fallbacks).
 	wantSpanStrings := map[SpanKind]string{
 		SpanRoot:       "SpanRoot",
 		SpanDraw:       "SpanDraw",
@@ -235,11 +239,29 @@ func TestHelpersAndIdentityContracts(t *testing.T) {
 		SpanAction:     "SpanAction",
 		SpanSubslice:   "SpanSubslice",
 		SpanRecursive:  "SpanRecursive",
-		SpanKind(8):    "SpanKind(8)",
+		SpanPermSlice:  "SpanPermSlice",
+		SpanKind(9):    "SpanKind(9)",
 	}
 	for k, want := range wantSpanStrings {
 		if got := k.String(); got != want {
 			t.Fatalf("SpanKind(%d).String() = %q, want %q", k, got, want)
+		}
+	}
+	if SpanRoot != 0 || SpanDraw != 1 || SpanBranch != 2 || SpanCollection != 3 ||
+		SpanElement != 4 || SpanAction != 5 || SpanSubslice != 6 || SpanRecursive != 7 || SpanPermSlice != 8 {
+		t.Fatalf("unexpected SpanKind wire IDs")
+	}
+	if SpanRoot.IsWire() {
+		t.Fatalf("SpanRoot.IsWire() = true, want false")
+	}
+	for k := SpanDraw; k <= SpanPermSlice; k++ {
+		if !k.IsWire() {
+			t.Fatalf("SpanKind(%d).IsWire() = false, want true", k)
+		}
+	}
+	for _, outOfBounds := range []SpanKind{SpanKind(9), SpanKind(15), SpanKind(255)} {
+		if outOfBounds.IsWire() {
+			t.Fatalf("SpanKind(%d).IsWire() = true, want false", outOfBounds)
 		}
 	}
 	wantEventStrings := map[EventKind]string{

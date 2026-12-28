@@ -64,6 +64,19 @@ func TestDecodeTokenFaultMatrix(t *testing.T) {
 		t.Fatalf("128-byte TestName multi-byte uvarint control failed: dec=%+v", dec)
 	}
 
+	// 3. Upper wire SpanKind boundary (SpanPermSlice = 8): both untagged 0x08 and tagged 0x18 MUST succeed.
+	permBoundaryEvents := []Event{
+		PushSpanEvent(SpanPermSlice, ""),
+		PopSpanEvent(),
+		PushSpanEvent(SpanPermSlice, "P"),
+		PopSpanEvent(),
+	}
+	permRawTok := rawWireToken(0, target, []byte{0x08, opPopSpan, 0x18, 0x01, 'P', opPopSpan})
+	if decPerm, err := DecodeToken(permRawTok); err != nil || !EqualEvents(decPerm.Events, permBoundaryEvents) {
+		t.Fatalf("SpanPermSlice (0x08/0x18) positive boundary control failed: err=%v dec=%+v", err, decPerm)
+	}
+	_ = checkedTokenCodec(t, Token{Target: target, Events: permBoundaryEvents})
+
 	// Build a valid deflated stream for trailing-byte and bomb controls.
 	smallDeflated := deflateBytes([]byte{opBoolTrue, opBoolFalse})
 	validDeflatedTok := rawWireToken(flagDeflated, target, smallDeflated)
@@ -273,12 +286,12 @@ func TestDecodeTokenFaultMatrix(t *testing.T) {
 			wantOpcode: 0x2a,
 		},
 		{
-			name:       "invalid_untagged_span_kind_8",
-			token:      rawWireToken(0, target, []byte{0x08}),
+			name:       "invalid_untagged_span_kind_9",
+			token:      rawWireToken(0, target, []byte{0x09}),
 			wantKind:   ErrInvalidSpanKind,
 			wantOffset: 0,
-			wantOpcode: 0x08,
-			wantSpan:   SpanKind(8),
+			wantOpcode: 0x09,
+			wantSpan:   SpanKind(9),
 		},
 		{
 			name:       "invalid_untagged_span_kind_15",
@@ -295,14 +308,6 @@ func TestDecodeTokenFaultMatrix(t *testing.T) {
 			wantOffset: 0,
 			wantOpcode: 0x10,
 			wantSpan:   SpanRoot,
-		},
-		{
-			name:       "invalid_tagged_span_kind_8",
-			token:      rawWireToken(0, target, []byte{0x18, 0x01, 'a'}),
-			wantKind:   ErrInvalidSpanKind,
-			wantOffset: 0,
-			wantOpcode: 0x18,
-			wantSpan:   SpanKind(8),
 		},
 		{
 			name:       "invalid_tagged_span_kind_9",
@@ -327,6 +332,14 @@ func TestDecodeTokenFaultMatrix(t *testing.T) {
 			wantOffset: 0,
 			wantOpcode: 0x11,
 			wantSpan:   SpanDraw,
+		},
+		{
+			name:       "empty_tagged_span_perm_slice",
+			token:      rawWireToken(0, target, []byte{0x18, 0x00}),
+			wantKind:   ErrEmptySpanTag,
+			wantOffset: 0,
+			wantOpcode: 0x18,
+			wantSpan:   SpanPermSlice,
 		},
 		{
 			name:       "overlong_uvarint_uint",

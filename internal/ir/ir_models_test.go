@@ -748,42 +748,68 @@ func TestWireFormatGoldenBytesAndSeedingOracle(t *testing.T) {
 		t.Fatalf("DefaultSeed insensitive to closure suffix in callerFunc")
 	}
 
-	// Build exact literal spec wire payload covering EVERY opcode and wire SpanKind (1..7)
-	// without using any internal op* constants, verifying both EncodeToken and DecodeToken.
+	// Build exact literal spec wire payload covering EVERY opcode and wire SpanKind (1..8,
+	// both untagged 0x01..0x08 and tagged 0x11..0x18) without using any internal op*
+	// constants, verifying EncodeToken, DecodeToken, and TapeDigest.
 	negZero32 := float32(math.Copysign(0, -1))
 	negZero64 := math.Copysign(0, -1)
 	events := []Event{
-		PushSpanEvent(SpanDraw, "x"),      // 0x11, 0x01, 'x'
-		PushSpanEvent(SpanBranch, ""),     // 0x02
-		PushSpanEvent(SpanCollection, ""), // 0x03
-		PushSpanEvent(SpanElement, ""),    // 0x04
-		PushSpanEvent(SpanAction, ""),     // 0x05
-		PushSpanEvent(SpanSubslice, ""),   // 0x06
-		PushSpanEvent(SpanRecursive, "T"), // 0x17, 0x01, 'T'
-		BoolEvent(false),                  // 0x21
-		BoolEvent(true),                   // 0x22
-		IntEvent(0),                       // 0x23, 0x00
-		IntEvent(-1),                      // 0x23, 0x01
-		IntEvent(1),                       // 0x23, 0x02
-		IntEvent(math.MinInt64),           // 0x23, 10-byte zigzag MaxUint64
-		IntEvent(math.MaxInt64),           // 0x23, 10-byte zigzag MaxUint64-1
-		UintEvent(0),                      // 0x24, 0x00
-		UintEvent(math.MaxUint64),         // 0x24, 10-byte LEB128 MaxUint64
-		Float32Event(negZero32),           // 0x25, 00 00 00 80
-		Float32Event(float32(math.NaN())), // 0x25, 00 00 c0 7f
-		ChoiceEvent(5),                    // 0x26, 0x05
-		BytesEvent([]byte{0xab, 0xcd}),    // 0x27, 0x02, 0xab, 0xcd
-		RunesEvent("λ"),                   // 0x28, 0x02, 0xce, 0xbb
-		Float64Event(negZero64),           // 0x29, 00 00 00 00 00 00 00 80
-		Float64Event(math.NaN()),          // 0x29, 00 00 00 00 00 00 f8 7f
-		PopSpanEvent(), PopSpanEvent(), PopSpanEvent(), PopSpanEvent(), PopSpanEvent(), PopSpanEvent(), PopSpanEvent(),
+		PushSpanEvent(SpanDraw, "x"),       // 0x11, 0x01, 'x'
+		PushSpanEvent(SpanDraw, ""),        // 0x01
+		PushSpanEvent(SpanBranch, ""),      // 0x02
+		PushSpanEvent(SpanBranch, "0"),     // 0x12, 0x01, '0'
+		PushSpanEvent(SpanCollection, ""),  // 0x03
+		PushSpanEvent(SpanCollection, "C"), // 0x13, 0x01, 'C'
+		PushSpanEvent(SpanElement, ""),     // 0x04
+		PushSpanEvent(SpanElement, "E"),    // 0x14, 0x01, 'E'
+		PushSpanEvent(SpanAction, ""),      // 0x05
+		PushSpanEvent(SpanAction, "A"),     // 0x15, 0x01, 'A'
+		PushSpanEvent(SpanSubslice, ""),    // 0x06
+		PushSpanEvent(SpanSubslice, "S"),   // 0x16, 0x01, 'S'
+		PushSpanEvent(SpanRecursive, ""),   // 0x07
+		PushSpanEvent(SpanRecursive, "T"),  // 0x17, 0x01, 'T'
+		PushSpanEvent(SpanPermSlice, ""),   // 0x08
+		PushSpanEvent(SpanPermSlice, "P"),  // 0x18, 0x01, 'P'
+		BoolEvent(false),                   // 0x21
+		BoolEvent(true),                    // 0x22
+		IntEvent(0),                        // 0x23, 0x00
+		IntEvent(-1),                       // 0x23, 0x01
+		IntEvent(1),                        // 0x23, 0x02
+		IntEvent(math.MinInt64),            // 0x23, 10-byte zigzag MaxUint64
+		IntEvent(math.MaxInt64),            // 0x23, 10-byte zigzag MaxUint64-1
+		UintEvent(0),                       // 0x24, 0x00
+		UintEvent(math.MaxUint64),          // 0x24, 10-byte LEB128 MaxUint64
+		Float32Event(negZero32),            // 0x25, 00 00 00 80
+		Float32Event(float32(math.NaN())),  // 0x25, 00 00 c0 7f
+		ChoiceEvent(5),                     // 0x26, 0x05
+		BytesEvent([]byte{0xab, 0xcd}),     // 0x27, 0x02, 0xab, 0xcd
+		RunesEvent("λ"),                    // 0x28, 0x02, 0xce, 0xbb
+		Float64Event(negZero64),            // 0x29, 00 00 00 00 00 00 00 80
+		Float64Event(math.NaN()),           // 0x29, 00 00 00 00 00 00 f8 7f
+		PopSpanEvent(), PopSpanEvent(), PopSpanEvent(), PopSpanEvent(),
+		PopSpanEvent(), PopSpanEvent(), PopSpanEvent(), PopSpanEvent(),
+		PopSpanEvent(), PopSpanEvent(), PopSpanEvent(), PopSpanEvent(),
+		PopSpanEvent(), PopSpanEvent(), PopSpanEvent(), PopSpanEvent(),
 	}
 
 	var wantPayload []byte
 	wantPayload = append(wantPayload,
 		0x11, 0x01, 'x',
-		0x02, 0x03, 0x04, 0x05, 0x06,
+		0x01,
+		0x02,
+		0x12, 0x01, '0',
+		0x03,
+		0x13, 0x01, 'C',
+		0x04,
+		0x14, 0x01, 'E',
+		0x05,
+		0x15, 0x01, 'A',
+		0x06,
+		0x16, 0x01, 'S',
+		0x07,
 		0x17, 0x01, 'T',
+		0x08,
+		0x18, 0x01, 'P',
 		0x21,
 		0x22,
 		0x23, 0x00,
@@ -800,7 +826,8 @@ func TestWireFormatGoldenBytesAndSeedingOracle(t *testing.T) {
 		0x28, 0x02, 0xce, 0xbb,
 		0x29, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80,
 		0x29, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf8, 0x7f,
-		0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20,
+		0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20,
+		0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20,
 	)
 
 	// Verify TapeDigest against independent sha256(wantPayload) golden oracle + perturbation sensitivity.

@@ -894,9 +894,9 @@ func auditCanonicalWireOpcodes(r irFailReporter, raw []byte, isPrefix bool) {
 		op := raw[pos]
 		pos++
 		switch {
-		case op >= 0x01 && op <= 0x07:
+		case op >= 0x01 && op <= 0x08:
 			depth++
-		case op >= 0x11 && op <= 0x17:
+		case op >= 0x11 && op <= 0x18:
 			var l uint64
 			l, pos = readMinUvarint(pos)
 			if l == 0 || l > uint64(len(raw)-pos) || !utf8.Valid(raw[pos:pos+int(l)]) {
@@ -1121,7 +1121,7 @@ func genValidEventStream(rng *rand.Rand, allowOpen bool, maxOps int) []Event {
 		choice := rng.IntN(10)
 		switch choice {
 		case 0:
-			sk := SpanKind(1 + rng.IntN(7))
+			sk := SpanKind(1 + rng.IntN(8))
 			tag := ""
 			if rng.IntN(2) == 0 {
 				tag = "tag_" + string(rune('a'+rng.IntN(26)))
@@ -1184,6 +1184,10 @@ func TestIRHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 		Target: MakeTargetID("TestSelfAudit/sub", "pkg.TestSelfAudit.func1"),
 		Events: []Event{
 			PushSpanEvent(SpanDraw, "x"),
+			PushSpanEvent(SpanPermSlice, ""),
+			PushSpanEvent(SpanPermSlice, "P"),
+			PopSpanEvent(),
+			PopSpanEvent(),
 			UintEvent(7),
 			RunesEvent("ok"),
 			PopSpanEvent(),
@@ -1415,4 +1419,31 @@ func TestIRHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 		}
 		auditMalformedTokenRejected(r, hooks, malformedTok, ErrBadPrefix, -1, 0, 0, 0)
 	})
+
+	// 13. Wire codec: out-of-range untagged (0x09) and tagged (0x19) span opcodes rejected by canonical wire auditor.
+	for _, badCase := range []struct {
+		name string
+		ops  []byte
+	}{
+		{"wire_out_of_range_untagged_span_0x09", []byte{0x09, opPopSpan}},
+		{"wire_out_of_range_tagged_span_0x19", []byte{0x19, 0x01, 'a', opPopSpan}},
+	} {
+		mustDetect(badCase.name, func(r irFailReporter) {
+			stubTok := Token{
+				Target: sampleTok.Target,
+				Events: []Event{PushSpanEvent(SpanPermSlice, ""), PopSpanEvent()},
+			}
+			hooks := prodWireCodecHooks()
+			hooks.encodeToken = func(tok Token) string {
+				return rawWireToken(0, tok.Target, badCase.ops)
+			}
+			hooks.decodeToken = func(string) (Token, error) {
+				return stubTok, nil
+			}
+			hooks.tapeDigest = func([]Event) [sha256.Size]byte {
+				return sha256.Sum256(badCase.ops)
+			}
+			_ = auditTokenCodec(r, hooks, stubTok)
+		})
+	}
 }
