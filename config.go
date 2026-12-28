@@ -2,6 +2,7 @@ package assay
 
 import (
 	crand "crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
 	"io"
 	"math"
@@ -114,6 +115,11 @@ func firstExternalCallerFrame() (runtime.Frame, bool) {
 	return resolveFirstExternalFrame(pcs[:n])
 }
 
+type discardOrigin struct {
+	reason  string
+	taintID string
+}
+
 func formatCallerFileLine(fr runtime.Frame, ok bool) string {
 	if !ok || fr.File == "" {
 		return "unknown:0"
@@ -121,9 +127,296 @@ func formatCallerFileLine(fr runtime.Frame, ok bool) string {
 	return filepath.Base(fr.File) + ":" + strconv.Itoa(fr.Line)
 }
 
-func callerFileLine() string {
+func formatFullFrameIdentity(fr runtime.Frame, ok bool) string {
+	if !ok {
+		return "unknown:0"
+	}
+	var b strings.Builder
+	appendStackFrameIdentity(&b, fr)
+	return b.String()
+}
+
+func buildDiscardOrigin(kind string, fr runtime.Frame, ok bool) discardOrigin {
+	return discardOrigin{
+		reason:  kind + "@" + formatCallerFileLine(fr, ok),
+		taintID: kind + "@" + formatFullFrameIdentity(fr, ok),
+	}
+}
+
+func captureDiscardOrigin(kind string) discardOrigin {
 	fr, ok := firstExternalCallerFrame()
-	return formatCallerFileLine(fr, ok)
+	return buildDiscardOrigin(kind, fr, ok)
+}
+
+const (
+	trialAnchorBoundaryFunc    = "github.com/greatliontech/assay.runTrialAnchorBoundary"
+	deferredAnchorBoundaryFunc = "github.com/greatliontech/assay.runDeferredAnchorBoundary"
+	deferredStackSepFunc       = "github.com/greatliontech/assay.runDeferredStackSep"
+	runWithTrialAnchorFunc     = "github.com/greatliontech/assay.runWithTrialAnchor"
+	runWithDeferredAnchorFunc  = "github.com/greatliontech/assay.runWithDeferredAnchor"
+	trialAnchorQ0Func          = "github.com/greatliontech/assay.runTrialAnchorQ0"
+	trialAnchorQ1Func          = "github.com/greatliontech/assay.runTrialAnchorQ1"
+	trialAnchorQ2Func          = "github.com/greatliontech/assay.runTrialAnchorQ2"
+	trialAnchorQ3Func          = "github.com/greatliontech/assay.runTrialAnchorQ3"
+)
+
+type layerOrigin struct {
+	ctorTrialAnchor uint64
+	ctorTrialStack  string
+}
+
+func deriveTrialAnchor(runNonce, seq uint64) uint64 {
+	var buf [16]byte
+	binary.LittleEndian.PutUint64(buf[:8], runNonce)
+	binary.LittleEndian.PutUint64(buf[8:], seq)
+	sum := sha256.Sum256(buf[:])
+	return binary.LittleEndian.Uint64(sum[:8]) | 1
+}
+
+func hashLayerStack(stack string) uint64 {
+	sum := sha256.Sum256([]byte(stack))
+	return binary.LittleEndian.Uint64(sum[:8]) | 1
+}
+
+func appendStackFrameIdentity(b *strings.Builder, fr runtime.Frame) {
+	if b.Len() > 0 {
+		b.WriteByte('|')
+	}
+	b.WriteString(fr.Function)
+	b.WriteByte('@')
+	b.WriteString(fr.File)
+	b.WriteByte(':')
+	b.WriteString(strconv.Itoa(fr.Line))
+	b.WriteString("#0x")
+	b.WriteString(strconv.FormatUint(uint64(fr.PC), 16))
+}
+
+//go:noinline
+func runTrialAnchorBoundary(fn func()) {
+	fn()
+}
+
+//go:noinline
+func runDeferredAnchorBoundary(fn func()) {
+	fn()
+}
+
+//go:noinline
+func runDeferredStackSep(fn func()) {
+	fn()
+}
+
+//go:noinline
+func runTrialAnchorQ0(val uint64, proRem int, pro uint64, fn func()) {
+	pushTrialAnchorQuads(val, proRem, pro, fn)
+}
+
+//go:noinline
+func runTrialAnchorQ1(val uint64, proRem int, pro uint64, fn func()) {
+	pushTrialAnchorQuads(val, proRem, pro, fn)
+}
+
+//go:noinline
+func runTrialAnchorQ2(val uint64, proRem int, pro uint64, fn func()) {
+	pushTrialAnchorQuads(val, proRem, pro, fn)
+}
+
+//go:noinline
+func runTrialAnchorQ3(val uint64, proRem int, pro uint64, fn func()) {
+	pushTrialAnchorQuads(val, proRem, pro, fn)
+}
+
+func pushTrialAnchorQuads(val uint64, proRem int, pro uint64, fn func()) {
+	var digit uint64
+	if val != 0 {
+		digit = val & 3
+		val >>= 2
+	} else if proRem > 0 {
+		digit = pro & 3
+		pro >>= 2
+		proRem--
+	} else {
+		fn()
+		return
+	}
+	switch digit {
+	case 0:
+		runTrialAnchorQ0(val, proRem, pro, fn)
+	case 1:
+		runTrialAnchorQ1(val, proRem, pro, fn)
+	case 2:
+		runTrialAnchorQ2(val, proRem, pro, fn)
+	default:
+		runTrialAnchorQ3(val, proRem, pro, fn)
+	}
+}
+
+func runWithTrialAnchor(anchor uint64, fn func()) {
+	pushTrialAnchorQuads(anchor, 4, 0xe4, func() {
+		runTrialAnchorBoundary(fn)
+	})
+}
+
+func runWithDeferredAnchor(anchor, stackHash uint64, fn func()) {
+	if anchor == 0 {
+		runDeferredAnchorBoundary(fn)
+		return
+	}
+	pushTrialAnchorQuads(anchor, 0, 0, func() {
+		runDeferredStackSep(func() {
+			pushTrialAnchorQuads(stackHash, 0, 0, func() {
+				runDeferredAnchorBoundary(fn)
+			})
+		})
+	})
+}
+
+func collectCallerPCs(skip int, stackBuf *[64]uintptr) []uintptr {
+	n := runtime.Callers(skip, stackBuf[:])
+	if n < len(stackBuf) {
+		return stackBuf[:n]
+	}
+	size := len(stackBuf) * 2
+	for {
+		buf := make([]uintptr, size)
+		n = runtime.Callers(skip, buf)
+		if n < len(buf) {
+			return buf[:n]
+		}
+		size *= 2
+	}
+}
+
+func walkStackFrames(visit func(runtime.Frame) bool) {
+	var stackBuf [64]uintptr
+	pcs := collectCallerPCs(3, &stackBuf)
+	frames := runtime.CallersFrames(pcs)
+	for {
+		fr, more := frames.Next()
+		if !visit(fr) {
+			return
+		}
+		if !more {
+			return
+		}
+	}
+}
+
+func collectExpandedFrames(skip int) []runtime.Frame {
+	var stackBuf [64]uintptr
+	pcs := collectCallerPCs(skip+1, &stackBuf)
+	out := make([]runtime.Frame, 0, len(pcs))
+	frames := runtime.CallersFrames(pcs)
+	for {
+		fr, more := frames.Next()
+		out = append(out, fr)
+		if !more {
+			return out
+		}
+	}
+}
+
+func isOnTrialGoroutine() bool {
+	found := false
+	walkStackFrames(func(fr runtime.Frame) bool {
+		if fr.Function == trialGoroutineEntryFunc {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+func captureLayerOrigin(discardKind string) (disc discardOrigin, origin layerOrigin) {
+	var stackBuilder strings.Builder
+	var firstFrame runtime.Frame
+	haveFirst := false
+	boundary := ""
+	readingQuads := false
+	skipPrologue := 0
+	var curVal uint64
+	var deferredStackHash uint64
+	var anchor uint64
+	appendQuad := func(d uint64) {
+		if skipPrologue > 0 {
+			skipPrologue--
+			return
+		}
+		curVal = (curVal << 2) | d
+	}
+	walkStackFrames(func(fr runtime.Frame) bool {
+		if readingQuads {
+			switch fr.Function {
+			case trialAnchorQ0Func:
+				appendQuad(0)
+				return true
+			case trialAnchorQ1Func:
+				appendQuad(1)
+				return true
+			case trialAnchorQ2Func:
+				appendQuad(2)
+				return true
+			case trialAnchorQ3Func:
+				appendQuad(3)
+				return true
+			case deferredStackSepFunc:
+				deferredStackHash = curVal
+				curVal = 0
+				return true
+			case runWithTrialAnchorFunc, runWithDeferredAnchorFunc:
+				anchor = curVal
+				return false
+			default:
+				return true
+			}
+		}
+		switch fr.Function {
+		case trialAnchorBoundaryFunc:
+			boundary = fr.Function
+			readingQuads = true
+			skipPrologue = 4
+			return true
+		case deferredAnchorBoundaryFunc:
+			boundary = fr.Function
+			readingQuads = true
+			return true
+		}
+		if !strings.HasPrefix(fr.Function, "runtime.") && !isAssayProdFrame(fr) {
+			if !haveFirst {
+				firstFrame = fr
+				haveFirst = true
+			}
+			appendStackFrameIdentity(&stackBuilder, fr)
+		}
+		return true
+	})
+	disc = buildDiscardOrigin(discardKind, firstFrame, haveFirst)
+	if boundary == "" || anchor == 0 {
+		return disc, layerOrigin{}
+	}
+	if deferredStackHash != 0 {
+		stackBuilder.WriteString("|def#0x")
+		stackBuilder.WriteString(strconv.FormatUint(deferredStackHash, 16))
+	}
+	return disc, layerOrigin{
+		ctorTrialAnchor: anchor,
+		ctorTrialStack:  stackBuilder.String(),
+	}
+}
+
+func captureTrialInvokeStack() string {
+	var stackBuilder strings.Builder
+	walkStackFrames(func(fr runtime.Frame) bool {
+		if fr.Function == trialAnchorBoundaryFunc {
+			return false
+		}
+		if !strings.HasPrefix(fr.Function, "runtime.") && !isAssayProdFrame(fr) {
+			appendStackFrameIdentity(&stackBuilder, fr)
+		}
+		return true
+	})
+	return stackBuilder.String()
 }
 
 func extractRunIdentity(outerTB TB, propPC uintptr) runIdentity {

@@ -95,3 +95,36 @@ func BenchmarkGeneratorsCompositeAuto(b *testing.B) {
 	}
 	runtime.KeepAlive(sink)
 }
+
+func BenchmarkDriverRun(b *testing.B) {
+	fix := buildKVParityFixture(WithSteps(5, 15))
+	prop := fix.drv.Property(newKVParityModel, func(*T) *kvParitySUT {
+		return newKVParitySUT()
+	})
+	spy := newSpyTB(b, "BenchDriverRun")
+	b.ReportAllocs()
+	var sink int
+	for b.Loop() {
+		st := Check(spy, prop, WithChecks(25), WithSeed(77), WithSwarm(), WithEnv(nil))
+		sink ^= st.Checks ^ len(st.Driver.Executed)
+	}
+	runtime.KeepAlive(sink)
+}
+
+func BenchmarkDriverGenPlan(b *testing.B) {
+	fix := buildKVParityFixture(WithSteps(5, 15))
+	planG := fix.drv.GenPlan(newKVParityModel)
+	spy := newSpyTB(b, "BenchDriverGenPlan")
+	b.ReportAllocs()
+	var sink int
+	for b.Loop() {
+		st := Check(spy, func(at *T) {
+			p := planG.Draw(at, "plan")
+			s := newKVParitySUT()
+			p.Run(at, s)
+			sink ^= len(s.trace)
+		}, WithChecks(25), WithSeed(77), WithEnv(nil))
+		sink ^= st.Checks
+	}
+	runtime.KeepAlive(sink)
+}

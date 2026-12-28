@@ -1,0 +1,787 @@
+# proto-file: proto/stipulator/v1/records.proto
+# proto-message: stipulator.v1.BindingSet
+
+bindings {
+  requirement_id: "REQ-state-ops"
+  content_hash: "86de905becd7f681076b50f8da3d79068b4067bbc177d4b24086aee4a0d5491f"
+  source_hash: "31f946797a2382511dedfe7c0b69ace11a0720f579df24a605791179bae74dd2"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Operation"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "4b4059bf9bfc232475ef0e75629a3b0dfa118dff20d682b34537414b2b2f9c36"
+}
+
+bindings {
+  requirement_id: "REQ-state-ops"
+  content_hash: "86de905becd7f681076b50f8da3d79068b4067bbc177d4b24086aee4a0d5491f"
+  source_hash: "31f946797a2382511dedfe7c0b69ace11a0720f579df24a605791179bae74dd2"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Op"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "c9689d7fcb68afa8131fca4feab47b1933e40d2861fa5c648fdcd42c0ae0393f"
+  clause_label: "constructors"
+}
+
+bindings {
+  requirement_id: "REQ-state-ops"
+  content_hash: "86de905becd7f681076b50f8da3d79068b4067bbc177d4b24086aee4a0d5491f"
+  source_hash: "31f946797a2382511dedfe7c0b69ace11a0720f579df24a605791179bae74dd2"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.OpOut"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "7c4f8fa2ad37c75f3409ac9bdc210d70de73300744cff488667f71027aff51c3"
+  clause_label: "constructors"
+}
+
+bindings {
+  requirement_id: "REQ-state-ops"
+  content_hash: "86de905becd7f681076b50f8da3d79068b4067bbc177d4b24086aee4a0d5491f"
+  source_hash: "31f946797a2382511dedfe7c0b69ace11a0720f579df24a605791179bae74dd2"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.OpIn"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "3a057b7e5beca824df8d1d07d3e989e9613ff875910f8107b2232055a49eb60b"
+  clause_label: "constructors"
+}
+
+bindings {
+  requirement_id: "REQ-state-ops"
+  content_hash: "86de905becd7f681076b50f8da3d79068b4067bbc177d4b24086aee4a0d5491f"
+  source_hash: "31f946797a2382511dedfe7c0b69ace11a0720f579df24a605791179bae74dd2"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.OpInOut"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "2038ad1925b159befd3ade2284c76bff5cef43c89561fabb6e93336f9d744385"
+  clause_label: "constructors"
+}
+
+bindings {
+  requirement_id: "REQ-state-ops"
+  content_hash: "86de905becd7f681076b50f8da3d79068b4067bbc177d4b24086aee4a0d5491f"
+  source_hash: "31f946797a2382511dedfe7c0b69ace11a0720f579df24a605791179bae74dd2"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.UnitOp.Weight"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "84e486e0c88966e312d2bf3b9d37d77cec5e1b4d4ef7a97a8fa7f0f8e2f50138"
+  clause_label: "modifiers-and-calls"
+}
+
+bindings {
+  requirement_id: "REQ-state-ops"
+  content_hash: "86de905becd7f681076b50f8da3d79068b4067bbc177d4b24086aee4a0d5491f"
+  source_hash: "31f946797a2382511dedfe7c0b69ace11a0720f579df24a605791179bae74dd2"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.UnitOp.Pre"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "794bc3f41d373e712954317a689bde7c85ebb4f7c2ea650d281594754e011ab4"
+  clause_label: "modifiers-and-calls"
+}
+
+bindings {
+  requirement_id: "REQ-state-ops"
+  content_hash: "86de905becd7f681076b50f8da3d79068b4067bbc177d4b24086aee4a0d5491f"
+  source_hash: "31f946797a2382511dedfe7c0b69ace11a0720f579df24a605791179bae74dd2"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.UnitOp.Call"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "22a7d6155cd456a65e2d95029e5df8fc236bf9f745dc2dcd0b09803882afb8b3"
+  clause_label: "modifiers-and-calls"
+}
+
+bindings {
+  requirement_id: "REQ-state-ops"
+  content_hash: "86de905becd7f681076b50f8da3d79068b4067bbc177d4b24086aee4a0d5491f"
+  source_hash: "31f946797a2382511dedfe7c0b69ace11a0720f579df24a605791179bae74dd2"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.InputOp.Weight"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "dede383ca6faf7ab342ee21bd671c26af16e78f8781d7c9f388ccb9c86928d9c"
+  clause_label: "modifiers-and-calls"
+}
+
+bindings {
+  requirement_id: "REQ-state-ops"
+  content_hash: "86de905becd7f681076b50f8da3d79068b4067bbc177d4b24086aee4a0d5491f"
+  source_hash: "31f946797a2382511dedfe7c0b69ace11a0720f579df24a605791179bae74dd2"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.InputOp.Pre"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "243b67eaeb2201a2c0374d2d763cd50e9d76920e1b005bf363fe04c512bc004a"
+  clause_label: "modifiers-and-calls"
+}
+
+bindings {
+  requirement_id: "REQ-state-ops"
+  content_hash: "86de905becd7f681076b50f8da3d79068b4067bbc177d4b24086aee4a0d5491f"
+  source_hash: "31f946797a2382511dedfe7c0b69ace11a0720f579df24a605791179bae74dd2"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.InputOp.Format"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "435b4eb06688c50a4aca678b60eceacd574694b7ca79b9d283ecd4efbc67b6cf"
+  clause_label: "modifiers-and-calls"
+}
+
+bindings {
+  requirement_id: "REQ-state-ops"
+  content_hash: "86de905becd7f681076b50f8da3d79068b4067bbc177d4b24086aee4a0d5491f"
+  source_hash: "31f946797a2382511dedfe7c0b69ace11a0720f579df24a605791179bae74dd2"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.InputOp.Call"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "fdf6012574c77076435faaae2fc7919ed459976d62c252e60709479bb6ca8a0e"
+  clause_label: "modifiers-and-calls"
+}
+
+bindings {
+  requirement_id: "REQ-state-ops"
+  content_hash: "86de905becd7f681076b50f8da3d79068b4067bbc177d4b24086aee4a0d5491f"
+  source_hash: "31f946797a2382511dedfe7c0b69ace11a0720f579df24a605791179bae74dd2"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Call"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "65b6fc5eba82a9b61717371a4f41919e645f6cb16c16c39dbe3135e11b6bf5a1"
+  clause_label: "modifiers-and-calls"
+}
+
+bindings {
+  requirement_id: "REQ-state-ops"
+  content_hash: "86de905becd7f681076b50f8da3d79068b4067bbc177d4b24086aee4a0d5491f"
+  source_hash: "31f946797a2382511dedfe7c0b69ace11a0720f579df24a605791179bae74dd2"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Step"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "3f08c5cf06cf13babea1537afef90b6690250b9f08c13021b808440048dca2da"
+  clause_label: "modifiers-and-calls"
+}
+
+bindings {
+  requirement_id: "REQ-state-ops"
+  content_hash: "86de905becd7f681076b50f8da3d79068b4067bbc177d4b24086aee4a0d5491f"
+  source_hash: "31f946797a2382511dedfe7c0b69ace11a0720f579df24a605791179bae74dd2"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.DriverStats"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "c347f624a99577ec0969db53217b07a3ba915cb965e445d4469f0d9da6b4dceb"
+  clause_label: "stats-surface"
+}
+
+bindings {
+  requirement_id: "REQ-state-ops"
+  content_hash: "86de905becd7f681076b50f8da3d79068b4067bbc177d4b24086aee4a0d5491f"
+  source_hash: "31f946797a2382511dedfe7c0b69ace11a0720f579df24a605791179bae74dd2"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverAPISurfaceImmutabilityZeroValuesAndOptionPrecedence"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "1732a6b7df9425d0535cb942f76d7b9c66df090ee037fd30879c62bbac0edebc"
+  clause_label: "constructors"
+}
+
+bindings {
+  requirement_id: "REQ-state-ops"
+  content_hash: "86de905becd7f681076b50f8da3d79068b4067bbc177d4b24086aee4a0d5491f"
+  source_hash: "31f946797a2382511dedfe7c0b69ace11a0720f579df24a605791179bae74dd2"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverAPISurfaceImmutabilityZeroValuesAndOptionPrecedence"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "1732a6b7df9425d0535cb942f76d7b9c66df090ee037fd30879c62bbac0edebc"
+  clause_label: "modifiers-and-calls"
+}
+
+bindings {
+  requirement_id: "REQ-state-ops"
+  content_hash: "86de905becd7f681076b50f8da3d79068b4067bbc177d4b24086aee4a0d5491f"
+  source_hash: "31f946797a2382511dedfe7c0b69ace11a0720f579df24a605791179bae74dd2"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverEarlyStopMultiPhaseSwarmAndTelemetryModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "16eb98f8622c2d28bf0edb4da419c4ef6dc520fd0421726f5a23e619ea74d069"
+  clause_label: "stats-surface"
+}
+
+bindings {
+  requirement_id: "REQ-state-op-behavior"
+  content_hash: "43f30b88b63b37ce94714967da8c41d267d1474f477c6d33df8c3c96b4f57f71"
+  source_hash: "a66c80b9d092aff50ccdf68a86fd8e582029b21a631235e2e7cb1bf97c3e2ec7"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Op"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "c9689d7fcb68afa8131fca4feab47b1933e40d2861fa5c648fdcd42c0ae0393f"
+  clause_label: "construction-and-modifiers"
+}
+
+bindings {
+  requirement_id: "REQ-state-op-behavior"
+  content_hash: "43f30b88b63b37ce94714967da8c41d267d1474f477c6d33df8c3c96b4f57f71"
+  source_hash: "a66c80b9d092aff50ccdf68a86fd8e582029b21a631235e2e7cb1bf97c3e2ec7"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.OpOut"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "7c4f8fa2ad37c75f3409ac9bdc210d70de73300744cff488667f71027aff51c3"
+  clause_label: "construction-and-modifiers"
+}
+
+bindings {
+  requirement_id: "REQ-state-op-behavior"
+  content_hash: "43f30b88b63b37ce94714967da8c41d267d1474f477c6d33df8c3c96b4f57f71"
+  source_hash: "a66c80b9d092aff50ccdf68a86fd8e582029b21a631235e2e7cb1bf97c3e2ec7"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.OpIn"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "3a057b7e5beca824df8d1d07d3e989e9613ff875910f8107b2232055a49eb60b"
+  clause_label: "construction-and-modifiers"
+}
+
+bindings {
+  requirement_id: "REQ-state-op-behavior"
+  content_hash: "43f30b88b63b37ce94714967da8c41d267d1474f477c6d33df8c3c96b4f57f71"
+  source_hash: "a66c80b9d092aff50ccdf68a86fd8e582029b21a631235e2e7cb1bf97c3e2ec7"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.OpInOut"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "2038ad1925b159befd3ade2284c76bff5cef43c89561fabb6e93336f9d744385"
+  clause_label: "construction-and-modifiers"
+}
+
+bindings {
+  requirement_id: "REQ-state-op-behavior"
+  content_hash: "43f30b88b63b37ce94714967da8c41d267d1474f477c6d33df8c3c96b4f57f71"
+  source_hash: "a66c80b9d092aff50ccdf68a86fd8e582029b21a631235e2e7cb1bf97c3e2ec7"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.InputOp.drawOpStep"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "c9777ed228e5906187b07591d8ecc7f7909efc1207a9b57578dc30044b876bdb"
+  clause_label: "construction-and-modifiers"
+}
+
+bindings {
+  requirement_id: "REQ-state-op-behavior"
+  content_hash: "43f30b88b63b37ce94714967da8c41d267d1474f477c6d33df8c3c96b4f57f71"
+  source_hash: "a66c80b9d092aff50ccdf68a86fd8e582029b21a631235e2e7cb1bf97c3e2ec7"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.UnitOp.Call"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "22a7d6155cd456a65e2d95029e5df8fc236bf9f745dc2dcd0b09803882afb8b3"
+  clause_label: "op-identity"
+}
+
+bindings {
+  requirement_id: "REQ-state-op-behavior"
+  content_hash: "43f30b88b63b37ce94714967da8c41d267d1474f477c6d33df8c3c96b4f57f71"
+  source_hash: "a66c80b9d092aff50ccdf68a86fd8e582029b21a631235e2e7cb1bf97c3e2ec7"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.InputOp.Call"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "fdf6012574c77076435faaae2fc7919ed459976d62c252e60709479bb6ca8a0e"
+  clause_label: "op-identity"
+}
+
+bindings {
+  requirement_id: "REQ-state-op-behavior"
+  content_hash: "43f30b88b63b37ce94714967da8c41d267d1474f477c6d33df8c3c96b4f57f71"
+  source_hash: "a66c80b9d092aff50ccdf68a86fd8e582029b21a631235e2e7cb1bf97c3e2ec7"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "585ab78c33f54d2cdcbbf4b497cbceb596b5f01024b2e7b9b5e12fdce219798e"
+  clause_label: "construction-and-modifiers"
+}
+
+bindings {
+  requirement_id: "REQ-state-op-behavior"
+  content_hash: "43f30b88b63b37ce94714967da8c41d267d1474f477c6d33df8c3c96b4f57f71"
+  source_hash: "a66c80b9d092aff50ccdf68a86fd8e582029b21a631235e2e7cb1bf97c3e2ec7"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverAPISurfaceImmutabilityZeroValuesAndOptionPrecedence"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "1732a6b7df9425d0535cb942f76d7b9c66df090ee037fd30879c62bbac0edebc"
+  clause_label: "construction-and-modifiers"
+}
+
+bindings {
+  requirement_id: "REQ-state-op-behavior"
+  content_hash: "43f30b88b63b37ce94714967da8c41d267d1474f477c6d33df8c3c96b4f57f71"
+  source_hash: "a66c80b9d092aff50ccdf68a86fd8e582029b21a631235e2e7cb1bf97c3e2ec7"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "585ab78c33f54d2cdcbbf4b497cbceb596b5f01024b2e7b9b5e12fdce219798e"
+  clause_label: "op-identity"
+}
+
+bindings {
+  requirement_id: "REQ-state-driver-invariants"
+  content_hash: "44508ac76834d9787ac08e81a678d40c4edb494733a276d0420d51309970d799"
+  source_hash: "07b4c73993026905ec5b270882286d45ca374733814e82300122704ce34b705e"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.WithSteps"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "178e1644b2e855778bf68b8d66b44642069a1baa550ea276ab8696bd5f41825c"
+  clause_label: "driver-setup"
+}
+
+bindings {
+  requirement_id: "REQ-state-driver-invariants"
+  content_hash: "44508ac76834d9787ac08e81a678d40c4edb494733a276d0420d51309970d799"
+  source_hash: "07b4c73993026905ec5b270882286d45ca374733814e82300122704ce34b705e"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.NewDriver"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "26cf71b9ba947dcfcd4bfe436755846d810343681685e7997da996b2fc86cf99"
+  clause_label: "driver-setup"
+}
+
+bindings {
+  requirement_id: "REQ-state-driver-invariants"
+  content_hash: "44508ac76834d9787ac08e81a678d40c4edb494733a276d0420d51309970d799"
+  source_hash: "07b4c73993026905ec5b270882286d45ca374733814e82300122704ce34b705e"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.WithInvariant"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "6a6ea15ec0198be25e8060883fbdbe9c3fab1d2a7ae7bc72c5195bb095c91916"
+  clause_label: "invariants"
+}
+
+bindings {
+  requirement_id: "REQ-state-driver-invariants"
+  content_hash: "44508ac76834d9787ac08e81a678d40c4edb494733a276d0420d51309970d799"
+  source_hash: "07b4c73993026905ec5b270882286d45ca374733814e82300122704ce34b705e"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "585ab78c33f54d2cdcbbf4b497cbceb596b5f01024b2e7b9b5e12fdce219798e"
+  clause_label: "driver-setup"
+}
+
+bindings {
+  requirement_id: "REQ-state-driver-invariants"
+  content_hash: "44508ac76834d9787ac08e81a678d40c4edb494733a276d0420d51309970d799"
+  source_hash: "07b4c73993026905ec5b270882286d45ca374733814e82300122704ce34b705e"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverAPISurfaceImmutabilityZeroValuesAndOptionPrecedence"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "1732a6b7df9425d0535cb942f76d7b9c66df090ee037fd30879c62bbac0edebc"
+  clause_label: "driver-setup"
+}
+
+bindings {
+  requirement_id: "REQ-state-driver-invariants"
+  content_hash: "44508ac76834d9787ac08e81a678d40c4edb494733a276d0420d51309970d799"
+  source_hash: "07b4c73993026905ec5b270882286d45ca374733814e82300122704ce34b705e"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "585ab78c33f54d2cdcbbf4b497cbceb596b5f01024b2e7b9b5e12fdce219798e"
+  clause_label: "invariants"
+}
+
+bindings {
+  requirement_id: "REQ-state-driver-invariants"
+  content_hash: "44508ac76834d9787ac08e81a678d40c4edb494733a276d0420d51309970d799"
+  source_hash: "07b4c73993026905ec5b270882286d45ca374733814e82300122704ce34b705e"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverFourModeParityAndSpanFramingLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "b889eed47de002202af1f9211057526bdafdbd3b888054f32f6d82034fe21776"
+  clause_label: "invariants"
+}
+
+bindings {
+  requirement_id: "REQ-state-driver-invariants"
+  content_hash: "44508ac76834d9787ac08e81a678d40c4edb494733a276d0420d51309970d799"
+  source_hash: "07b4c73993026905ec5b270882286d45ca374733814e82300122704ce34b705e"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverAPISurfaceImmutabilityZeroValuesAndOptionPrecedence"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "1732a6b7df9425d0535cb942f76d7b9c66df090ee037fd30879c62bbac0edebc"
+  clause_label: "invariants"
+}
+
+bindings {
+  requirement_id: "REQ-state-selection-and-shrink"
+  content_hash: "4ae75d56f2ca0d5b305c6141d00d41569b3f2d4644dec6aa5956e0c6968ad1b4"
+  source_hash: "117aba10a99efdfbf4d939986ad966f64a03293ab5a5cb7cc73d00959cc39238"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Driver.evalEligibility"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "df5fb792c2f4440bd0eb7eec0a930ee7c887ef7a838c004ecade1a00a4c9d7ff"
+}
+
+bindings {
+  requirement_id: "REQ-state-selection-and-shrink"
+  content_hash: "4ae75d56f2ca0d5b305c6141d00d41569b3f2d4644dec6aa5956e0c6968ad1b4"
+  source_hash: "117aba10a99efdfbf4d939986ad966f64a03293ab5a5cb7cc73d00959cc39238"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Driver.executeSequence"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "5ef5ac8100091cea58be6b160df087f72907540ed831bc90d3ca6b2981f79dc7"
+  clause_label: "generation-masking"
+}
+
+bindings {
+  requirement_id: "REQ-state-selection-and-shrink"
+  content_hash: "4ae75d56f2ca0d5b305c6141d00d41569b3f2d4644dec6aa5956e0c6968ad1b4"
+  source_hash: "117aba10a99efdfbf4d939986ad966f64a03293ab5a5cb7cc73d00959cc39238"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Driver.finishChosenStep"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "765c4118e33c8229a6cd17b88a158fa135adcc3e933df475010ea185459c098f"
+  clause_label: "generation-masking"
+}
+
+bindings {
+  requirement_id: "REQ-state-selection-and-shrink"
+  content_hash: "4ae75d56f2ca0d5b305c6141d00d41569b3f2d4644dec6aa5956e0c6968ad1b4"
+  source_hash: "117aba10a99efdfbf4d939986ad966f64a03293ab5a5cb7cc73d00959cc39238"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Driver.executeAdaptiveSteps"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "e5d3d1980714cb786d8b0bb10a53aebf008cb163cccbebc2c5c7e94f0da842cb"
+  clause_label: "shrink-pre-drop"
+}
+
+bindings {
+  requirement_id: "REQ-state-selection-and-shrink"
+  content_hash: "4ae75d56f2ca0d5b305c6141d00d41569b3f2d4644dec6aa5956e0c6968ad1b4"
+  source_hash: "117aba10a99efdfbf4d939986ad966f64a03293ab5a5cb7cc73d00959cc39238"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverFourModeParityAndSpanFramingLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "b889eed47de002202af1f9211057526bdafdbd3b888054f32f6d82034fe21776"
+  clause_label: "generation-masking"
+}
+
+bindings {
+  requirement_id: "REQ-state-selection-and-shrink"
+  content_hash: "4ae75d56f2ca0d5b305c6141d00d41569b3f2d4644dec6aa5956e0c6968ad1b4"
+  source_hash: "117aba10a99efdfbf4d939986ad966f64a03293ab5a5cb7cc73d00959cc39238"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverEarlyStopMultiPhaseSwarmAndTelemetryModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "16eb98f8622c2d28bf0edb4da419c4ef6dc520fd0421726f5a23e619ea74d069"
+  clause_label: "generation-masking"
+}
+
+bindings {
+  requirement_id: "REQ-state-selection-and-shrink"
+  content_hash: "4ae75d56f2ca0d5b305c6141d00d41569b3f2d4644dec6aa5956e0c6968ad1b4"
+  source_hash: "117aba10a99efdfbf4d939986ad966f64a03293ab5a5cb7cc73d00959cc39238"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverShrinkPreDropPreconditionCoupledAdversaries"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "b7f4d912387e4546c83f6b3e1731624a33bc40c38b556652ae17e94a3046a36b"
+  clause_label: "shrink-pre-drop"
+}
+
+bindings {
+  requirement_id: "REQ-state-modes"
+  content_hash: "d965f50a0e318128f1320c0bfba6550ebf55d9e70736af88f48d501775786edc"
+  source_hash: "a44b3ef59999d8282fc5377b16392a4c427a831e58aaa618567934965ef25607"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Driver.Run"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "b03221df90e738ee0cc5e584d09d5fa9eea9b47e1d77ea8dcbcab30135904c03"
+  clause_label: "run"
+}
+
+bindings {
+  requirement_id: "REQ-state-modes"
+  content_hash: "d965f50a0e318128f1320c0bfba6550ebf55d9e70736af88f48d501775786edc"
+  source_hash: "a44b3ef59999d8282fc5377b16392a4c427a831e58aaa618567934965ef25607"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Driver.Property"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "5e01dbdcca7009d0d2e20ef052c0e608e3f3bd70f4d340330727a6ad84dfbe39"
+  clause_label: "property"
+}
+
+bindings {
+  requirement_id: "REQ-state-modes"
+  content_hash: "d965f50a0e318128f1320c0bfba6550ebf55d9e70736af88f48d501775786edc"
+  source_hash: "a44b3ef59999d8282fc5377b16392a4c427a831e58aaa618567934965ef25607"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Driver.GenPlan"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "31b5befaca6df30d8f5240fefb0ee8eac2da712ace2e16273b69f034714a43f2"
+  clause_label: "gen-plan"
+}
+
+bindings {
+  requirement_id: "REQ-state-modes"
+  content_hash: "d965f50a0e318128f1320c0bfba6550ebf55d9e70736af88f48d501775786edc"
+  source_hash: "a44b3ef59999d8282fc5377b16392a4c427a831e58aaa618567934965ef25607"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Plan.CheckInit"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "ae33bbddc742bba20fb524de777c80e74eec33d2c97840788ec455743cd8327c"
+  clause_label: "gen-plan"
+}
+
+bindings {
+  requirement_id: "REQ-state-modes"
+  content_hash: "d965f50a0e318128f1320c0bfba6550ebf55d9e70736af88f48d501775786edc"
+  source_hash: "a44b3ef59999d8282fc5377b16392a4c427a831e58aaa618567934965ef25607"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Plan.Steps"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "2ebf84758df8f80b3917679d15db9898fc46e9189ba1c76e57566b3f34d5b4b2"
+  clause_label: "gen-plan"
+}
+
+bindings {
+  requirement_id: "REQ-state-modes"
+  content_hash: "d965f50a0e318128f1320c0bfba6550ebf55d9e70736af88f48d501775786edc"
+  source_hash: "a44b3ef59999d8282fc5377b16392a4c427a831e58aaa618567934965ef25607"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Plan.Run"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "a059d04ca187228ec4a9e3b4d2bfbf082014b5e838c96f3cc7161a0c3ac06f19"
+  clause_label: "gen-plan"
+}
+
+bindings {
+  requirement_id: "REQ-state-modes"
+  content_hash: "d965f50a0e318128f1320c0bfba6550ebf55d9e70736af88f48d501775786edc"
+  source_hash: "a44b3ef59999d8282fc5377b16392a4c427a831e58aaa618567934965ef25607"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Plan.String"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "82709ac3d5d115a1b1b030fb5079736ce1edc584d91f0420d7e7f64f847c9859"
+  clause_label: "gen-plan"
+}
+
+bindings {
+  requirement_id: "REQ-state-modes"
+  content_hash: "d965f50a0e318128f1320c0bfba6550ebf55d9e70736af88f48d501775786edc"
+  source_hash: "a44b3ef59999d8282fc5377b16392a4c427a831e58aaa618567934965ef25607"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Plan.GoString"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "fed318056161626d526ebae954789dffa0eba7c6dff5c89dfeb7a3fe0fcc4ae6"
+  clause_label: "gen-plan"
+}
+
+bindings {
+  requirement_id: "REQ-state-modes"
+  content_hash: "d965f50a0e318128f1320c0bfba6550ebf55d9e70736af88f48d501775786edc"
+  source_hash: "a44b3ef59999d8282fc5377b16392a4c427a831e58aaa618567934965ef25607"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Step.Exec"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "70c67c8bdbe60e4e72d4dff3e1d46863bee94dacaf17ac5008ab67c839714d72"
+  clause_label: "gen-plan"
+}
+
+bindings {
+  requirement_id: "REQ-state-modes"
+  content_hash: "d965f50a0e318128f1320c0bfba6550ebf55d9e70736af88f48d501775786edc"
+  source_hash: "a44b3ef59999d8282fc5377b16392a4c427a831e58aaa618567934965ef25607"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Driver.Replay"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "14d776726bb386b3d8f3580f2cada976b6abc7742f3f8063acde3134feb93af9"
+  clause_label: "replay"
+}
+
+bindings {
+  requirement_id: "REQ-state-modes"
+  content_hash: "d965f50a0e318128f1320c0bfba6550ebf55d9e70736af88f48d501775786edc"
+  source_hash: "a44b3ef59999d8282fc5377b16392a4c427a831e58aaa618567934965ef25607"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverFourModeParityAndSpanFramingLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "b889eed47de002202af1f9211057526bdafdbd3b888054f32f6d82034fe21776"
+  clause_label: "run"
+}
+
+bindings {
+  requirement_id: "REQ-state-modes"
+  content_hash: "d965f50a0e318128f1320c0bfba6550ebf55d9e70736af88f48d501775786edc"
+  source_hash: "a44b3ef59999d8282fc5377b16392a4c427a831e58aaa618567934965ef25607"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverEarlyStopMultiPhaseSwarmAndTelemetryModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "16eb98f8622c2d28bf0edb4da419c4ef6dc520fd0421726f5a23e619ea74d069"
+  clause_label: "run"
+}
+
+bindings {
+  requirement_id: "REQ-state-modes"
+  content_hash: "d965f50a0e318128f1320c0bfba6550ebf55d9e70736af88f48d501775786edc"
+  source_hash: "a44b3ef59999d8282fc5377b16392a4c427a831e58aaa618567934965ef25607"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverFourModeParityAndSpanFramingLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "b889eed47de002202af1f9211057526bdafdbd3b888054f32f6d82034fe21776"
+  clause_label: "property"
+}
+
+bindings {
+  requirement_id: "REQ-state-modes"
+  content_hash: "d965f50a0e318128f1320c0bfba6550ebf55d9e70736af88f48d501775786edc"
+  source_hash: "a44b3ef59999d8282fc5377b16392a4c427a831e58aaa618567934965ef25607"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverFourModeParityAndSpanFramingLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "b889eed47de002202af1f9211057526bdafdbd3b888054f32f6d82034fe21776"
+  clause_label: "gen-plan"
+}
+
+bindings {
+  requirement_id: "REQ-state-modes"
+  content_hash: "d965f50a0e318128f1320c0bfba6550ebf55d9e70736af88f48d501775786edc"
+  source_hash: "a44b3ef59999d8282fc5377b16392a4c427a831e58aaa618567934965ef25607"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverAPISurfaceImmutabilityZeroValuesAndOptionPrecedence"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "1732a6b7df9425d0535cb942f76d7b9c66df090ee037fd30879c62bbac0edebc"
+  clause_label: "gen-plan"
+}
+
+bindings {
+  requirement_id: "REQ-state-modes"
+  content_hash: "d965f50a0e318128f1320c0bfba6550ebf55d9e70736af88f48d501775786edc"
+  source_hash: "a44b3ef59999d8282fc5377b16392a4c427a831e58aaa618567934965ef25607"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverFourModeParityAndSpanFramingLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "b889eed47de002202af1f9211057526bdafdbd3b888054f32f6d82034fe21776"
+  clause_label: "replay"
+}
+
+bindings {
+  requirement_id: "REQ-state-modes"
+  content_hash: "d965f50a0e318128f1320c0bfba6550ebf55d9e70736af88f48d501775786edc"
+  source_hash: "a44b3ef59999d8282fc5377b16392a4c427a831e58aaa618567934965ef25607"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "585ab78c33f54d2cdcbbf4b497cbceb596b5f01024b2e7b9b5e12fdce219798e"
+  clause_label: "replay"
+}
+
+bindings {
+  requirement_id: "REQ-state-guard-and-bridge"
+  content_hash: "af07658db50020cc990504799e9805e810b6cf85ff83c375a77b278a7c164d96"
+  source_hash: "7f4374968ed387a7658bd42248f6358b9ec3fd7aaf9e263b72c060b87ba362d8"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.runWithExecutorTB"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "15d2e262f3b43a7e6b7fb7565a2fdb9f750f3ae4ded910a2111cda9c611320eb"
+}
+
+bindings {
+  requirement_id: "REQ-state-guard-and-bridge"
+  content_hash: "af07658db50020cc990504799e9805e810b6cf85ff83c375a77b278a7c164d96"
+  source_hash: "7f4374968ed387a7658bd42248f6358b9ec3fd7aaf9e263b72c060b87ba362d8"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Driver.Run"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "b03221df90e738ee0cc5e584d09d5fa9eea9b47e1d77ea8dcbcab30135904c03"
+  clause_label: "active-assay-t"
+}
+
+bindings {
+  requirement_id: "REQ-state-guard-and-bridge"
+  content_hash: "af07658db50020cc990504799e9805e810b6cf85ff83c375a77b278a7c164d96"
+  source_hash: "7f4374968ed387a7658bd42248f6358b9ec3fd7aaf9e263b72c060b87ba362d8"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Driver.Replay"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "14d776726bb386b3d8f3580f2cada976b6abc7742f3f8063acde3134feb93af9"
+  clause_label: "non-assay-tb-bridge"
+}
+
+bindings {
+  requirement_id: "REQ-state-guard-and-bridge"
+  content_hash: "af07658db50020cc990504799e9805e810b6cf85ff83c375a77b278a7c164d96"
+  source_hash: "7f4374968ed387a7658bd42248f6358b9ec3fd7aaf9e263b72c060b87ba362d8"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Plan.Run"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "a059d04ca187228ec4a9e3b4d2bfbf082014b5e838c96f3cc7161a0c3ac06f19"
+  clause_label: "non-assay-tb-bridge"
+}
+
+bindings {
+  requirement_id: "REQ-state-guard-and-bridge"
+  content_hash: "af07658db50020cc990504799e9805e810b6cf85ff83c375a77b278a7c164d96"
+  source_hash: "7f4374968ed387a7658bd42248f6358b9ec3fd7aaf9e263b72c060b87ba362d8"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Step.Exec"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "70c67c8bdbe60e4e72d4dff3e1d46863bee94dacaf17ac5008ab67c839714d72"
+  clause_label: "non-assay-tb-bridge"
+}
+
+bindings {
+  requirement_id: "REQ-state-guard-and-bridge"
+  content_hash: "af07658db50020cc990504799e9805e810b6cf85ff83c375a77b278a7c164d96"
+  source_hash: "7f4374968ed387a7658bd42248f6358b9ec3fd7aaf9e263b72c060b87ba362d8"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "585ab78c33f54d2cdcbbf4b497cbceb596b5f01024b2e7b9b5e12fdce219798e"
+  clause_label: "active-assay-t"
+}
+
+bindings {
+  requirement_id: "REQ-state-guard-and-bridge"
+  content_hash: "af07658db50020cc990504799e9805e810b6cf85ff83c375a77b278a7c164d96"
+  source_hash: "7f4374968ed387a7658bd42248f6358b9ec3fd7aaf9e263b72c060b87ba362d8"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "585ab78c33f54d2cdcbbf4b497cbceb596b5f01024b2e7b9b5e12fdce219798e"
+  clause_label: "non-assay-tb-bridge"
+}
+
+bindings {
+  requirement_id: "REQ-state-stats"
+  content_hash: "e1fca9dbc67e33d8e4abedd9554b7efa6a7cd0b3bd7162b9ffe5c19bbf40127a"
+  source_hash: "56f3779b8a69862440082d662459a0a4dea9e018ed20b81e934b0344a9c6642d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Driver.evalEligibility"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "df5fb792c2f4440bd0eb7eec0a930ee7c887ef7a838c004ecade1a00a4c9d7ff"
+}
+
+bindings {
+  requirement_id: "REQ-state-stats"
+  content_hash: "e1fca9dbc67e33d8e4abedd9554b7efa6a7cd0b3bd7162b9ffe5c19bbf40127a"
+  source_hash: "56f3779b8a69862440082d662459a0a4dea9e018ed20b81e934b0344a9c6642d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Driver.executeSequence"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "5ef5ac8100091cea58be6b160df087f72907540ed831bc90d3ca6b2981f79dc7"
+}
+
+bindings {
+  requirement_id: "REQ-state-stats"
+  content_hash: "e1fca9dbc67e33d8e4abedd9554b7efa6a7cd0b3bd7162b9ffe5c19bbf40127a"
+  source_hash: "56f3779b8a69862440082d662459a0a4dea9e018ed20b81e934b0344a9c6642d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverEarlyStopMultiPhaseSwarmAndTelemetryModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "16eb98f8622c2d28bf0edb4da419c4ef6dc520fd0421726f5a23e619ea74d069"
+}
+
+bindings {
+  requirement_id: "REQ-state-stats"
+  content_hash: "e1fca9dbc67e33d8e4abedd9554b7efa6a7cd0b3bd7162b9ffe5c19bbf40127a"
+  source_hash: "56f3779b8a69862440082d662459a0a4dea9e018ed20b81e934b0344a9c6642d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverShrinkPreDropPreconditionCoupledAdversaries"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "b7f4d912387e4546c83f6b3e1731624a33bc40c38b556652ae17e94a3046a36b"
+}
+
+bindings {
+  requirement_id: "REQ-state-selection-and-shrink"
+  content_hash: "4ae75d56f2ca0d5b305c6141d00d41569b3f2d4644dec6aa5956e0c6968ad1b4"
+  source_hash: "117aba10a99efdfbf4d939986ad966f64a03293ab5a5cb7cc73d00959cc39238"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestFilterRollbackPreservationDiscardTaintAndDriverSeamModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "668612f8b515413b54030381ca2d17a9bde8db6c2e4cc1dabfb87821c8c42929"
+  clause_label: "shrink-pre-drop"
+}

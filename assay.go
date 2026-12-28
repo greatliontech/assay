@@ -227,6 +227,10 @@ func newGen[V any](draw func(*T) V) *Gen[V] {
 	}
 }
 
+func (g *Gen[V]) valid() bool {
+	return g != nil && g.draw != nil
+}
+
 // Custom constructs a generator from fn without emitting an extra SpanDraw
 // beyond any enclosing Draw or combinator span. Panics if fn == nil.
 func Custom[V any](fn func(*T) V) *Gen[V] {
@@ -240,8 +244,8 @@ func Custom[V any](fn func(*T) V) *Gen[V] {
 // are formatted on the final minimized counterexample. Panics if g == nil,
 // t == nil, or label is not valid UTF-8.
 func (g *Gen[V]) Draw(t *T, label string) V {
-	if g == nil {
-		panic("assay: Draw called on nil *Gen")
+	if !g.valid() {
+		panic("assay: Draw called on nil or uninitialized *Gen")
 	}
 	if t == nil {
 		panic("assay: Draw called with nil *T")
@@ -279,16 +283,16 @@ func (g *Gen[V]) Draw(t *T, label string) V {
 // Filter returns a new generator yielding values from g satisfying pred under
 // mode-sound local retry and exhaustion rules. Panics if g == nil or pred == nil.
 func (g *Gen[V]) Filter(pred func(V) bool) *Gen[V] {
-	if g == nil {
-		panic("assay: Filter called on nil *Gen")
+	if !g.valid() {
+		panic("assay: Filter called on nil or uninitialized *Gen")
 	}
 	if pred == nil {
 		panic("assay: Filter requires non-nil predicate")
 	}
-	site := "filter@" + callerFileLine()
+	origin := captureDiscardOrigin("filter")
 	return newGen(func(t *T) V {
 		var out V
-		t.filterRetry(site, func() bool {
+		t.filterRetry(origin, func() bool {
 			cand := g.draw(t)
 			if pred(cand) {
 				out = cand

@@ -2,6 +2,7 @@ package assay
 
 import (
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -31,7 +32,7 @@ func (sc *strictReplayCursor) inContinuation() bool {
 }
 
 func (t *T) checkDrawAllowed() bool {
-	return t.execGuardDepth == 0
+	return t.execGuardDepth.Load() == 0
 }
 
 func (t *T) noteDrawCall() {
@@ -39,26 +40,38 @@ func (t *T) noteDrawCall() {
 }
 
 func (t *T) rejectShrinkCandidate() {
-	t.shrinkRejected = true
-	t.exitIntentional()
+	t.markShrinkRejected()
+	t.exitIntentional(false)
 }
 
-func (t *T) noteDriverPhase(driverSite string, maxSteps int) int {
-	ord := 0
-	for _, p := range t.driverPhases {
-		if p.key.driverSite == driverSite {
-			ord++
-		}
+func (t *T) trackTelemetry() bool {
+	if t.standalone || t.mode == modeMakeFuzz || t.mode == modeAdaptiveReplay || t.skipTelemetry {
+		return false
+	}
+	return !(t.mode == modeStrictReplay && t.strict != nil && t.strict.isFlakyCheck)
+}
+
+func (t *T) noteDriverPhase(siteHint string, layers []driverLayerID, maxSteps int) int {
+	if !t.trackPhases {
+		return -1
 	}
 	idx := len(t.driverPhases)
-	t.driverPhases = append(t.driverPhases, trialDriverPhase{
-		key:      driverPhaseKey{driverSite: driverSite, ordinal: ord},
-		maxSteps: maxSteps,
+	t.driverPhases = append(t.driverPhases, rawDriverPhase{
+		layers:      layers,
+		siteHint:    siteHint,
+		invokeStack: captureTrialInvokeStack(),
+		maxSteps:    maxSteps,
 	})
 	return idx
 }
 
 func (t *T) noteDriverStepExecuted(phaseIdx int, opName string) {
+	if phaseIdx >= 0 {
+		t.driverPhases[phaseIdx].executed++
+	}
+	if !t.trackTelemetry() {
+		return
+	}
 	t.driverEvents = append(t.driverEvents, driverTelemetryEvent{
 		kind:     driverEvExecuted,
 		phaseIdx: phaseIdx,
@@ -67,6 +80,9 @@ func (t *T) noteDriverStepExecuted(phaseIdx int, opName string) {
 }
 
 func (t *T) noteDriverOpIneligible(opName string) {
+	if !t.trackTelemetry() {
+		return
+	}
 	t.driverEvents = append(t.driverEvents, driverTelemetryEvent{
 		kind:   driverEvIneligible,
 		opName: opName,
@@ -74,6 +90,9 @@ func (t *T) noteDriverOpIneligible(opName string) {
 }
 
 func (t *T) noteDriverEarlyStop() {
+	if !t.trackTelemetry() {
+		return
+	}
 	t.driverEvents = append(t.driverEvents, driverTelemetryEvent{
 		kind: driverEvEarlyStop,
 	})
@@ -90,6 +109,24 @@ func (t *T) recordEvent(ev ir.Event, meta shrink.EventMeta) {
 		t.tape.Record(ev, meta)
 	} else {
 		t.tape.RecordBare(ev)
+	}
+	t.mu.Unlock()
+}
+
+func (t *T) recordChoiceEvent(chosen uint64, weights []uint32) {
+	t.mu.Lock()
+	if t.recordMeta {
+		t.tape.Record(ir.ChoiceEvent(chosen), shrink.ChoiceMeta(weights))
+	} else {
+		t.tape.RecordBare(ir.ChoiceEvent(chosen))
+	}
+	t.mu.Unlock()
+}
+
+func (t *T) setTapeIntAt(idx int, v int64) {
+	t.mu.Lock()
+	if idx >= 0 && idx < len(t.tape.Events) && t.tape.Events[idx].Kind == ir.EvInt {
+		t.tape.Events[idx].IntVal = v
 	}
 	t.mu.Unlock()
 }
@@ -192,35 +229,66 @@ func (t *T) rewindHintSpans(depthMark int) {
 }
 
 type filterCheckpoint struct {
-	hintDepth int
-	spanLen   int
-	recDepth  int
-	drawDepth int
-	drawCalls int
-	captured  int
-	permSeq   uint32
-	drvPhases int
-	drvEvents int
+	hintDepth          int
+	spanLen            int
+	recDepth           int
+	drawDepth          int
+	drawCalls          int
+	captured           int
+	logLen             int
+	explicitVerdict    string
+	hasExplicitVerdict bool
+	labels             map[string]struct{}
+	targets            map[string]float64
+	onFailure          int
+	permSeq            uint32
+	drvPhases          int
+	drvEvents          int
 }
 
 func (t *T) saveFilterCheckpoint() filterCheckpoint {
+	t.mu.Lock()
+	logLen := t.logBuf.Len()
+	expVerdict := t.explicitVerdict
+	hasExpVerdict := t.hasExplicitVerdict
+	labels := maps.Clone(t.trialLabels)
+	targets := maps.Clone(t.trialTargets)
+	onFailLen := len(t.onFailure)
+	t.mu.Unlock()
 	return filterCheckpoint{
-		hintDepth: t.hintSpanDepth,
-		spanLen:   len(t.spanKindStack),
-		recDepth:  t.recSpanDepth,
-		drawDepth: t.drawDepth,
-		drawCalls: t.drawCalls,
-		captured:  len(t.capturedDraws),
-		permSeq:   t.permGroupSeq,
-		drvPhases: len(t.driverPhases),
-		drvEvents: len(t.driverEvents),
+		hintDepth:          t.hintSpanDepth,
+		spanLen:            len(t.spanKindStack),
+		recDepth:           t.recSpanDepth,
+		drawDepth:          t.drawDepth,
+		drawCalls:          t.drawCalls,
+		captured:           len(t.capturedDraws),
+		logLen:             logLen,
+		explicitVerdict:    expVerdict,
+		hasExplicitVerdict: hasExpVerdict,
+		labels:             labels,
+		targets:            targets,
+		onFailure:          onFailLen,
+		permSeq:            t.permGroupSeq,
+		drvPhases:          len(t.driverPhases),
+		drvEvents:          len(t.driverEvents),
 	}
 }
 
 func (t *T) rewindFilterTelemetry(cp filterCheckpoint) {
 	t.drawCalls = cp.drawCalls
+	clear(t.capturedDraws[cp.captured:])
 	t.capturedDraws = t.capturedDraws[:cp.captured]
 	t.rewindDriverTelemetry(cp.drvPhases, cp.drvEvents)
+
+	t.mu.Lock()
+	t.logBuf.Truncate(cp.logLen)
+	t.explicitVerdict = cp.explicitVerdict
+	t.hasExplicitVerdict = cp.hasExplicitVerdict
+	t.trialLabels = maps.Clone(cp.labels)
+	t.trialTargets = maps.Clone(cp.targets)
+	clear(t.onFailure[cp.onFailure:])
+	t.onFailure = t.onFailure[:cp.onFailure]
+	t.mu.Unlock()
 }
 
 func (t *T) rewindFilterRetryState(cp filterCheckpoint, tMark int) {
@@ -235,15 +303,25 @@ func (t *T) rewindFilterRetryState(cp filterCheckpoint, tMark int) {
 
 // filterRetry is the single canonical four-mode local retry and exhaustion
 // kernel shared across Filter, UniqueSlice, UniqueSliceBy, and MapOf
-// (REQ-eng-filter-modes). When exiting via Discard, the final rejected
-// attempt's Choice-IR events remain on t.tape so any prior non-fatal failure
-// (Fail > Discard) replays verbatim under verifyFlakyReplay, Shrink, and
-// ASSAY_REPLAY without premature-EOF divergence.
-func (t *T) filterRetry(site string, tryOnce func() bool) {
+// (REQ-eng-filter-modes). Every unaccepted attempt that records no new failure,
+// panic, or unexpected runtime.Goexit() rolls back speculative logs, Verdict
+// overrides, labels, targets, OnFailure callbacks, draw captures/counts, and
+// Driver phases/telemetry (retaining Cleanup callbacks and retaining strictly
+// the final unaccepted attempt's Choice-IR events upon Discard so pre-attempt
+// non-fatal failures replay verbatim under Fail > Discard), while preserving
+// the failing attempt's diagnostics, OnFailure callbacks, and telemetry
+// whenever a new failure, panic, or unexpected runtime.Goexit() occurs inside
+// the attempt.
+//
+//go:noinline
+func (t *T) filterRetry(origin discardOrigin, tryOnce func() bool) {
+	t.enterUnwindScope(filterRetryFunc)
 	cp := t.saveFilterCheckpoint()
-	accepted := false
+	keepAttempt := false
+	inAttempt := false
+	mark := t.markScope()
 	defer func() {
-		if !accepted {
+		if !keepAttempt && !t.scopeFailed(mark, inAttempt, filterRetryFunc) {
 			t.rewindFilterTelemetry(cp)
 		}
 	}()
@@ -257,25 +335,29 @@ func (t *T) filterRetry(site string, tryOnce func() bool) {
 			}
 			wMark := t.walk.Mark()
 			tMark := t.tapeLen()
-			failMark := t.currentFailureCount()
-			if tryOnce() {
-				accepted = true
+			mark = t.markScope()
+			inAttempt = true
+			ok := tryOnce()
+			inAttempt = false
+			if ok {
+				keepAttempt = true
 				if wasHint && !t.hintEnabled {
 					t.setWalkHintEnabled(true)
 				}
 				return
 			}
-			if t.currentFailureCount() > failMark {
-				t.Discard(site)
+			if t.scopeFailed(mark, false, filterRetryFunc) {
+				keepAttempt = true
+				t.discardWithOrigin(origin)
 			}
 			if t.walk.RewindReject(wMark) {
-				t.Discard(site)
+				t.discardWithOrigin(origin)
 			}
 			if attempt+1 == maxFilterRetries {
 				t.mu.Lock()
 				t.filterCapDiscard = true
 				t.mu.Unlock()
-				t.Discard(site)
+				t.discardWithOrigin(origin)
 			}
 			t.rewindFilterRetryState(cp, tMark)
 		}
@@ -283,28 +365,42 @@ func (t *T) filterRetry(site string, tryOnce func() bool) {
 	case t.mode == modeStrictReplay && t.strict.inContinuation():
 		for attempt := range maxFilterRetries {
 			tMark := t.tapeLen()
-			failMark := t.currentFailureCount()
-			if tryOnce() {
-				accepted = true
+			mark = t.markScope()
+			inAttempt = true
+			ok := tryOnce()
+			inAttempt = false
+			if ok {
+				keepAttempt = true
 				return
 			}
-			if t.currentFailureCount() > failMark || attempt+1 == maxFilterRetries {
-				t.Discard(site)
+			if t.scopeFailed(mark, false, filterRetryFunc) {
+				keepAttempt = true
+				t.discardWithOrigin(origin)
+			}
+			if attempt+1 == maxFilterRetries {
+				t.discardWithOrigin(origin)
 			}
 			t.rewindFilterRetryState(cp, tMark)
 		}
 
 	default:
-		if tryOnce() {
-			accepted = true
+		mark = t.markScope()
+		inAttempt = true
+		ok := tryOnce()
+		inAttempt = false
+		if ok {
+			keepAttempt = true
 			return
 		}
-		t.Discard(site)
+		if t.scopeFailed(mark, false, filterRetryFunc) {
+			keepAttempt = true
+		}
+		t.discardWithOrigin(origin)
 	}
 }
 
-func (t *T) getOrDrawSwarmMask(instID *byte, weights []uint32) []bool {
-	if !t.swarmEnabled || instID == nil {
+func (t *T) getOrDrawSwarmMaskFor(instID *byte, weights []uint32, forceSwarm bool) []bool {
+	if t.mode != modeAuto || t.standalone || (!t.swarmEnabled && !forceSwarm) || instID == nil {
 		return nil
 	}
 	if t.swarmMasks == nil {
@@ -559,6 +655,10 @@ func (t *T) chooseFloat64(flags ir.FloatFlags, minRank, maxRank uint64, dist cho
 }
 
 func (t *T) chooseChoice(weights []uint32, swarmInstID *byte, isRecursiveBranch bool) uint64 {
+	return t.chooseChoiceWithSwarm(weights, weights, swarmInstID, false, isRecursiveBranch)
+}
+
+func (t *T) chooseChoiceWithSwarm(weights, swarmWeights []uint32, swarmInstID *byte, forceSwarm, isRecursiveBranch bool) uint64 {
 	posArms := 0
 	firstPos := -1
 	for i, w := range weights {
@@ -586,7 +686,7 @@ func (t *T) chooseChoice(weights []uint32, swarmInstID *byte, isRecursiveBranch 
 	var chosen uint64
 	switch t.mode {
 	case modeAuto:
-		mask := t.getOrDrawSwarmMask(swarmInstID, weights)
+		mask := t.getOrDrawSwarmMaskFor(swarmInstID, swarmWeights, forceSwarm)
 		var err error
 		chosen, err = t.walk.ChooseChoice(weights, mask, recDepth)
 		t.handleWalkErr(err)
@@ -610,7 +710,7 @@ func (t *T) chooseChoice(weights []uint32, swarmInstID *byte, isRecursiveBranch 
 	case modeMakeFuzz:
 		return t.fuzz.chooseChoice(weights)
 	}
-	t.recordEvent(ir.ChoiceEvent(chosen), shrink.ChoiceMeta(weights))
+	t.recordChoiceEvent(chosen, weights)
 	return chosen
 }
 

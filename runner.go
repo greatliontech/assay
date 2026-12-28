@@ -7,7 +7,9 @@ import (
 	"math/rand/v2"
 	"reflect"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/greatliontech/assay/internal/choicetree"
 	"github.com/greatliontech/assay/internal/ir"
@@ -22,10 +24,12 @@ func computeDiscardCap(checks int) int {
 }
 
 type runnerEnv struct {
-	outerTB   TB
-	parentCtx context.Context
-	cfg       resolvedConfig
-	id        runIdentity
+	outerTB      TB
+	parentCtx    context.Context
+	cfg          resolvedConfig
+	id           runIdentity
+	runNonce     uint64
+	nextTrialSeq atomic.Uint64
 
 	eagerMu     sync.Mutex
 	tempMu      sync.Mutex
@@ -170,8 +174,100 @@ func (env *runnerEnv) executeAssayReplay(prop func(*T)) Stats {
 }
 
 type driverPhaseStat struct {
+	ordinal  int
 	maxSteps int
 	executed int
+}
+
+type recordedTrialPhases struct {
+	trialAnchor uint64
+	isDiscarded bool
+	phases      []rawDriverPhase
+}
+
+func evaluateStatefulVacuity(trials []recordedTrialPhases) (badOrdinal, badMaxSteps int, failed bool) {
+	if len(trials) == 0 {
+		return 0, 0, false
+	}
+
+	instTrialHits := make(map[*byte]int)
+	seenInTrial := make(map[*byte]int)
+	instSeq := make(map[*byte]int)
+	nextInstID := 1
+	for idx, rec := range trials {
+		tTag := idx + 1
+		for _, p := range rec.phases {
+			for _, l := range p.layers {
+				if _, ok := instSeq[l.instID]; !ok {
+					instSeq[l.instID] = nextInstID
+					nextInstID++
+				}
+				if seenInTrial[l.instID] != tTag {
+					seenInTrial[l.instID] = tTag
+					instTrialHits[l.instID]++
+				}
+			}
+		}
+	}
+
+	resolveDriverIdentity := func(recAnchor uint64, p rawDriverPhase) string {
+		if len(p.layers) == 0 {
+			return "raw:" + p.siteHint
+		}
+		var b strings.Builder
+		for i, l := range p.layers {
+			if i > 0 {
+				b.WriteString("->")
+			}
+			if l.origin.ctorTrialAnchor != recAnchor || instTrialHits[l.instID] >= 2 {
+				b.WriteByte('I')
+				b.WriteString(strconv.Itoa(instSeq[l.instID]))
+			} else {
+				b.WriteString("S(")
+				b.WriteString(l.origin.ctorTrialStack)
+				b.WriteByte(')')
+			}
+		}
+		return b.String()
+	}
+
+	driverTracker := make(map[driverPhaseKey]*driverPhaseStat)
+	ordByIdentity := make(map[string]int)
+	var driverKeys []driverPhaseKey
+
+	for _, rec := range trials {
+		for _, p := range rec.phases {
+			drvID := resolveDriverIdentity(rec.trialAnchor, p)
+			k := driverPhaseKey{
+				driverIdentity: drvID,
+				invokeStack:    p.invokeStack,
+			}
+			ps, exists := driverTracker[k]
+			if !exists {
+				ord := ordByIdentity[drvID]
+				ordByIdentity[drvID] = ord + 1
+				ps = &driverPhaseStat{
+					ordinal:  ord,
+					maxSteps: p.maxSteps,
+				}
+				driverTracker[k] = ps
+				driverKeys = append(driverKeys, k)
+			} else if p.maxSteps > ps.maxSteps {
+				ps.maxSteps = p.maxSteps
+			}
+			if !rec.isDiscarded {
+				ps.executed += p.executed
+			}
+		}
+	}
+
+	for _, k := range driverKeys {
+		ps := driverTracker[k]
+		if ps.maxSteps > 0 && ps.executed == 0 {
+			return ps.ordinal, ps.maxSteps, true
+		}
+	}
+	return 0, 0, false
 }
 
 type searchStepStatus uint8
@@ -183,15 +279,17 @@ const (
 )
 
 type searchSession struct {
-	env        *runnerEnv
-	tree       *choicetree.Tree
-	mode       execMode
-	boundCap   int
-	discardCap int
-	trialIdx   int
+	env           *runnerEnv
+	tree          *choicetree.Tree
+	mode          execMode
+	boundCap      int
+	discardCap    int
+	trialIdx      int
+	trackPhases   bool
+	skipTelemetry bool
 }
 
-func (env *runnerEnv) newSearchSession() searchSession {
+func (env *runnerEnv) newSearchSession(trackPhases bool) searchSession {
 	mode := modeAuto
 	boundCap := env.cfg.checks / 4
 	if env.cfg.mustExhaust {
@@ -199,11 +297,13 @@ func (env *runnerEnv) newSearchSession() searchSession {
 		boundCap = 0
 	}
 	return searchSession{
-		env:        env,
-		tree:       choicetree.NewTree(),
-		mode:       mode,
-		boundCap:   boundCap,
-		discardCap: computeDiscardCap(env.cfg.checks),
+		env:           env,
+		tree:          choicetree.NewTree(),
+		mode:          mode,
+		boundCap:      boundCap,
+		discardCap:    computeDiscardCap(env.cfg.checks),
+		trackPhases:   trackPhases,
+		skipTelemetry: !trackPhases,
 	}
 }
 
@@ -233,13 +333,15 @@ func (s *searchSession) runStep(hintCur *shrink.ReplayCursor, prop func(*T)) tri
 		walk.SetHint(hintCur)
 	}
 	tr := s.env.runOneTrial(trialSpec{
-		mode:         s.mode,
-		rng:          trialRNG,
-		walk:         walk,
-		hintCursor:   hintCur,
-		recordMeta:   true,
-		swarmEnabled: s.mode == modeAuto && s.env.cfg.swarm,
-		captureDraws: false,
+		mode:          s.mode,
+		rng:           trialRNG,
+		walk:          walk,
+		hintCursor:    hintCur,
+		recordMeta:    true,
+		swarmEnabled:  s.mode == modeAuto && s.env.cfg.swarm,
+		captureDraws:  false,
+		trackPhases:   s.trackPhases,
+		skipTelemetry: s.skipTelemetry,
 	}, prop)
 	if tr.contractErr != "" {
 		walk.Abort()
@@ -262,14 +364,14 @@ func (s *searchSession) runStep(hintCur *shrink.ReplayCursor, prop func(*T)) tri
 
 func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 	env.outerTB.Helper()
+	env.runNonce = drawRandomSeed()
 	stats = Stats{Seed: env.cfg.seed}
-	sess := env.newSearchSession()
+	sess := env.newSearchSession(true)
 	targetSched := shrink.NewTargetScheduler(shrink.TargetConfig{})
 	targetRNG := rand.New(rand.NewPCG(env.cfg.seed^0x9e3779b97f4a7c15, 0xa55a7))
 
 	discardReasons := make(map[string]int)
-	driverTracker := make(map[driverPhaseKey]*driverPhaseStat)
-	var driverKeys []driverPhaseKey
+	var searchDriverTrials []recordedTrialPhases
 	passingDrawCalls := 0
 	passingDriverPhases := 0
 
@@ -307,19 +409,13 @@ func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 			return stats
 		}
 
-		registerDriverPhases := func(countExecuted bool) {
-			for _, dp := range tr.driverPhases {
-				ps, exists := driverTracker[dp.key]
-				if !exists {
-					ps = &driverPhaseStat{maxSteps: dp.maxSteps}
-					driverTracker[dp.key] = ps
-					driverKeys = append(driverKeys, dp.key)
-				} else if dp.maxSteps > ps.maxSteps {
-					ps.maxSteps = dp.maxSteps
-				}
-				if countExecuted {
-					ps.executed += dp.executed
-				}
+		recordTrialPhases := func(isDiscarded bool) {
+			if len(tr.driverPhases) > 0 {
+				searchDriverTrials = append(searchDriverTrials, recordedTrialPhases{
+					trialAnchor: tr.trialAnchor,
+					isDiscarded: isDiscarded,
+					phases:      tr.driverPhases,
+				})
 			}
 		}
 
@@ -328,7 +424,7 @@ func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 			stats.Checks++
 			passingDrawCalls += tr.drawCalls
 			passingDriverPhases += len(tr.driverPhases)
-			registerDriverPhases(true)
+			recordTrialPhases(false)
 			env.accumulateTrialTelemetry(&stats, tr)
 			if sess.mode == modeAuto && len(tr.targets) > 0 {
 				targetSched.RecordTrial(targetRNG, stats.Checks-1, env.cfg.checks, tr.tape, tr.targets)
@@ -342,7 +438,7 @@ func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 
 		case outcomeDiscard:
 			stats.Discards++
-			registerDriverPhases(false)
+			recordTrialPhases(true)
 			discardReasons[tr.discardReason]++
 			if sess.tree.Exhausted() {
 				stats.Exhausted = true
@@ -374,13 +470,10 @@ func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 			stats.Checks)
 		return stats
 	}
-	for _, k := range driverKeys {
-		ps := driverTracker[k]
-		if ps.maxSteps > 0 && ps.executed == 0 {
-			env.outerTB.Errorf("assay: healthcheck stateful-vacuity failed: Driver phase #%d (MaxSteps=%d) executed zero applicable operations across %d checks",
-				k.ordinal+1, ps.maxSteps, stats.Checks)
-			return stats
-		}
+	if badOrd, badMax, vacFailed := evaluateStatefulVacuity(searchDriverTrials); vacFailed {
+		env.outerTB.Errorf("assay: healthcheck stateful-vacuity failed: Driver phase #%d (MaxSteps=%d) executed zero applicable operations across %d checks",
+			badOrd+1, badMax, stats.Checks)
+		return stats
 	}
 
 	// Declarative coverage gates (REQ-run-coverage-gates).
@@ -483,7 +576,17 @@ func (env *runnerEnv) handleSearchFailure(stats *Stats, orig trialResult, prop f
 		return
 	}
 
-	shrinkRes := shrink.Shrink(orig.tape, shrink.Config{Budget: shrinkBudget}, func(cand shrink.Tape) shrink.EvalResult {
+	shrinkCfg := shrink.Config{
+		Budget:              shrinkBudget,
+		InitialDiscarded:    orig.wasDiscarded,
+		InitialDiscardTaint: orig.discardTaint,
+	}
+	if env.cfg.verbose {
+		shrinkCfg.OnAccept = func(best shrink.Tape) {
+			_, _ = fmt.Fprintf(env.outerTB.Output(), "assay: shrink accepted candidate (%d events, digest=%x)\n", len(best.Events), best.Digest())
+		}
+	}
+	shrinkRes := shrink.Shrink(orig.tape, shrinkCfg, func(cand shrink.Tape) shrink.EvalResult {
 		sr := env.runOneTrial(trialSpec{
 			mode:         modeAdaptiveReplay,
 			adaptive:     shrink.NewReplayCursor(cand.Events),
@@ -500,12 +603,11 @@ func (env *runnerEnv) handleSearchFailure(stats *Stats, orig trialResult, prop f
 		if sr.verdict != orig.verdict {
 			return shrink.EvalResult{}
 		}
-		if env.cfg.verbose {
-			_, _ = fmt.Fprintf(env.outerTB.Output(), "assay: shrink accepted candidate (%d events)\n", len(sr.tape.Events))
-		}
 		return shrink.EvalResult{
-			Accepted: true,
-			Recorded: sr.tape,
+			Accepted:     true,
+			Recorded:     sr.tape,
+			Discarded:    sr.wasDiscarded,
+			DiscardTaint: sr.discardTaint,
 		}
 	})
 	stats.ShrinkTrials = shrinkRes.Trials
@@ -530,7 +632,7 @@ func (env *runnerEnv) handleSearchFailure(stats *Stats, orig trialResult, prop f
 // the minimized counterexample satisfies minimal(v) (REQ-run-entrypoints).
 func AssertShrinks[V any](t TB, gen *Gen[V], fault func(V) bool, minimal func(V) bool, opts ...Option) {
 	validateOuterTB(t, "AssertShrinks")
-	if gen == nil {
+	if !gen.valid() {
 		panic("assay: AssertShrinks requires non-nil *Gen")
 	}
 	if fault == nil {
@@ -551,7 +653,7 @@ func AssertShrinks[V any](t TB, gen *Gen[V], fault func(V) bool, minimal func(V)
 
 	env := newRunnerEnv(t, cfg)
 	env.id = id
-	sess := env.newSearchSession()
+	sess := env.newSearchSession(false)
 
 	const witnessVerdict = "assert-shrinks-fault"
 	wantVerdict := verdictKey{kind: verdictExplicit, explicit: witnessVerdict}
@@ -629,7 +731,13 @@ func AssertShrinks[V any](t TB, gen *Gen[V], fault func(V) bool, minimal func(V)
 		return
 	}
 
-	shrinkRes := shrink.Shrink(witnessTape, shrink.Config{Budget: cfg.shrinkTrials}, func(cand shrink.Tape) shrink.EvalResult {
+	asShrinkCfg := shrink.Config{Budget: cfg.shrinkTrials}
+	if cfg.verbose {
+		asShrinkCfg.OnAccept = func(best shrink.Tape) {
+			_, _ = fmt.Fprintf(t.Output(), "assay: AssertShrinks accepted shrink candidate (%d events)\n", len(best.Events))
+		}
+	}
+	shrinkRes := shrink.Shrink(witnessTape, asShrinkCfg, func(cand shrink.Tape) shrink.EvalResult {
 		sr := env.runOneTrial(trialSpec{
 			mode:       modeAdaptiveReplay,
 			adaptive:   shrink.NewReplayCursor(cand.Events),
@@ -643,9 +751,6 @@ func AssertShrinks[V any](t TB, gen *Gen[V], fault func(V) bool, minimal func(V)
 		})
 		if sr.shrinkRejected || sr.contractErr != "" || (sr.outcome != outcomeFail && sr.outcome != outcomeUnexpectedGoexit) || sr.verdict != wantVerdict {
 			return shrink.EvalResult{}
-		}
-		if cfg.verbose {
-			_, _ = fmt.Fprintf(t.Output(), "assay: AssertShrinks accepted shrink candidate (%d events)\n", len(sr.tape.Events))
 		}
 		return shrink.EvalResult{Accepted: true, Recorded: sr.tape}
 	})
@@ -694,23 +799,24 @@ func invokeOnFailureCallbacks(cbs []func() string) []string {
 		var (
 			text     string
 			panicked bool
+			unexp    bool
 			pVal     any
+			pPCs     []uintptr
 			finished bool
 		)
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			panicked, pVal, _ = runStepCatchingPanic(func() {
+			observeStep(func() {
 				text = fn()
-			})
-			finished = true
+			}, &finished, &panicked, &unexp, &pVal, &pPCs)
 		}()
 		<-done
 		switch {
-		case !finished:
-			out = append(out, "on-failure callback exited via runtime.Goexit()")
 		case panicked:
 			out = append(out, formatPanicMessage(pVal))
+		case !finished:
+			out = append(out, "on-failure callback exited via runtime.Goexit()")
 		case text != "":
 			out = append(out, text)
 		}

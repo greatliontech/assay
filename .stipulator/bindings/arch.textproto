@@ -52,3 +52,23 @@ bindings {
   role: BINDING_ROLE_TESTS
   shape_hash: "5bbba35b13b0c9d463fe672384ea2c52b5d89db1a1d4a1e1c274415c935b4251"
 }
+
+bindings {
+  requirement_id: "REQ-arch-concurrency"
+  content_hash: "7ba5442b04c1986c421936c0fd60093797eae1205b1b26cdf651117def1400a0"
+  source_hash: "72165a3ea07d070234f5fbf85b07f05a3b0539bd679ffb3933b348f1ddb040f7"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.NewDriver"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "26cf71b9ba947dcfcd4bfe436755846d810343681685e7997da996b2fc86cf99"
+}
+
+bindings {
+  requirement_id: "REQ-arch-concurrency"
+  content_hash: "7ba5442b04c1986c421936c0fd60093797eae1205b1b26cdf651117def1400a0"
+  source_hash: "72165a3ea07d070234f5fbf85b07f05a3b0539bd679ffb3933b348f1ddb040f7"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverFourModeParityAndSpanFramingLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "b889eed47de002202af1f9211057526bdafdbd3b888054f32f6d82034fe21776"
+}

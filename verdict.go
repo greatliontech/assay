@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -63,12 +64,11 @@ func captureReportSites(helpers map[string]struct{}) (innermost, nonHelper, disp
 	return resolveReportSitesFromPCs(pcs[:n], helpers)
 }
 
-func resolveExternalSitesFromPCs(pcs []uintptr, helpers map[string]struct{}, emptyFallback string) (innermost, nonHelper, display string) {
+func resolveExternalFramesFromPCs(pcs []uintptr, helpers map[string]struct{}) (innermost, nonHelper runtime.Frame, ok bool) {
 	if len(pcs) == 0 {
-		return emptyFallback, emptyFallback, ""
+		return runtime.Frame{}, runtime.Frame{}, false
 	}
 	frames := runtime.CallersFrames(pcs)
-	var firstExternal runtime.Frame
 	haveFirst := false
 	for {
 		fr, more := frames.Next()
@@ -79,23 +79,35 @@ func resolveExternalSitesFromPCs(pcs []uintptr, helpers map[string]struct{}, emp
 			continue
 		}
 		if !haveFirst {
-			firstExternal = fr
 			haveFirst = true
-			innermost = formatFrameSite(fr)
+			innermost = fr
 		}
 		if _, isHelper := helpers[fr.Function]; !isHelper {
-			nonHelper = formatFrameSite(fr)
-			display = formatDisplaySite(fr)
-			return innermost, nonHelper, display
+			return innermost, fr, true
 		}
 		if !more {
 			break
 		}
 	}
 	if haveFirst {
-		return innermost, innermost, formatDisplaySite(firstExternal)
+		return innermost, innermost, true
 	}
-	return emptyFallback, emptyFallback, ""
+	return runtime.Frame{}, runtime.Frame{}, false
+}
+
+func resolveExternalSitesFromPCs(pcs []uintptr, helpers map[string]struct{}, emptyFallback string) (innermost, nonHelper, display string) {
+	inFr, nhFr, ok := resolveExternalFramesFromPCs(pcs, helpers)
+	if !ok {
+		return emptyFallback, emptyFallback, ""
+	}
+	return formatFrameSite(inFr), formatFrameSite(nhFr), formatDisplaySite(nhFr)
+}
+
+func captureDiscardCallSites(helpers map[string]struct{}) (callTaint, displaySite string) {
+	var pcs [64]uintptr
+	n := runtime.Callers(2, pcs[:])
+	inFr, nhFr, ok := resolveExternalFramesFromPCs(pcs[:n], helpers)
+	return formatFullFrameIdentity(inFr, ok) + "\x00" + formatFullFrameIdentity(nhFr, ok), formatCallerFileLine(nhFr, ok)
 }
 
 func resolveReportSitesFromPCs(pcs []uintptr, helpers map[string]struct{}) (innermost, nonHelper, display string) {
@@ -116,27 +128,79 @@ func formatPanicMessage(val any) string {
 	return fmt.Sprintf("panic: %v", val)
 }
 
-// runStepCatchingPanic executes fn and distinguishes normal return, panic
-// (including panic(nil) under any GODEBUG setting), and runtime.Goexit().
-// On runtime.Goexit(), execution unwinds past this function without returning.
-func runStepCatchingPanic(fn func()) (panicked bool, panicVal any, panicPCs []uintptr) {
-	normal := false
-	var pcs [64]uintptr
-	var nPC int
-	func() {
-		defer func() {
-			if !normal {
-				panicVal = recover()
-				nPC = runtime.Callers(2, pcs[:])
+const (
+	observeStepFunc      = "github.com/greatliontech/assay.observeStep"
+	filterRetryFunc      = "github.com/greatliontech/assay.(*T).filterRetry"
+	adaptiveStepLoopFunc = "github.com/greatliontech/assay.(*T).runAdaptiveStepLoop"
+	exitIntentionalFunc  = "github.com/greatliontech/assay.(*T).exitIntentional"
+)
+
+// inspectScopeUnwind inspects the active call stack down to the caller's own
+// scopeFunc frame (skipping any inner scopeFunc frames already recorded in
+// *unwoundDepths during an unpopped Goexit unwind) and reports:
+//   - topIsPanic: whether the innermost runtime unwinder invoking the caller's
+//     defer is runtime.gopanic (an active unrecovered panic, rather than an
+//     already-recovered panic superseded by a newer runtime.Goexit).
+//   - sawUnexpectedGoexit: whether any runtime.Goexit frame inside the caller's
+//     scope was invoked by a frame other than (*T).exitIntentional.
+func inspectScopeUnwind(unwoundDepths *[]int, scopeFunc string) (topIsPanic, sawUnexpectedGoexit bool) {
+	frames := collectExpandedFrames(3)
+	seenUnwinder := false
+	for i, fr := range frames {
+		if fr.Function == "runtime.gopanic" {
+			if !seenUnwinder {
+				seenUnwinder = true
+				topIsPanic = true
 			}
-		}()
-		fn()
-		normal = true
-	}()
-	if !normal {
-		out := make([]uintptr, nPC)
-		copy(out, pcs[:nPC])
-		return true, panicVal, out
+			continue
+		}
+		if fr.Function == "runtime.Goexit" {
+			seenUnwinder = true
+			if i+1 < len(frames) && frames[i+1].Function != exitIntentionalFunc {
+				sawUnexpectedGoexit = true
+			}
+			continue
+		}
+		if fr.Function == scopeFunc {
+			depth := len(frames) - i
+			if unwoundDepths != nil {
+				if slices.Contains(*unwoundDepths, depth) {
+					continue
+				}
+				*unwoundDepths = append(*unwoundDepths, depth)
+			}
+			break
+		}
 	}
-	return false, nil, nil
+	return topIsPanic, sawUnexpectedGoexit
+}
+
+// observeStep executes fn and records normal completion, any recovered panic
+// (including panic(nil) under any GODEBUG setting and panics raised inside user
+// defers while runtime.Goexit() is unwinding), and any unexpected
+// runtime.Goexit() into out-parameters before Goexit can resume unwinding past
+// the caller.
+//
+//go:noinline
+func observeStep(fn func(), completedNormally, panicked, unexpectedGoexit *bool, panicVal *any, panicPCs *[]uintptr) {
+	normal := false
+	defer func() {
+		if !normal {
+			sawPanic, sawUnexp := inspectScopeUnwind(nil, observeStepFunc)
+			if sawPanic {
+				var pcs [64]uintptr
+				nPC := runtime.Callers(2, pcs[:])
+				out := make([]uintptr, nPC)
+				copy(out, pcs[:nPC])
+				*panicked = true
+				*panicVal = recover()
+				*panicPCs = out
+				return
+			}
+			*unexpectedGoexit = sawUnexp
+		}
+	}()
+	fn()
+	normal = true
+	*completedNormally = true
 }

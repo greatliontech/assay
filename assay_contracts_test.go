@@ -1,6 +1,7 @@
 package assay
 
 import (
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"reflect"
@@ -117,6 +118,9 @@ func TestInternalHelperTotalityAndEdgeContracts(t *testing.T) {
 	}
 	if got := formatCallerFileLine(runtime.Frame{}, false); got != "unknown:0" {
 		t.Fatalf("formatCallerFileLine(empty, false) = %q, want unknown:0", got)
+	}
+	if got := formatFullFrameIdentity(runtime.Frame{}, false); got != "unknown:0" {
+		t.Fatalf("formatFullFrameIdentity(empty, false) = %q, want unknown:0", got)
 	}
 	if got := helperFuncFromPCs(nil); got != "" {
 		t.Fatalf("helperFuncFromPCs(nil) = %q, want \"\"", got)
@@ -245,12 +249,12 @@ func TestInternalHelperTotalityAndEdgeContracts(t *testing.T) {
 	// Swarm mask non-emptiness & gating invariants: nil when !swarmEnabled or instID == nil,
 	// >= 1 positive-weight arm enabled, 0 zero-weight arms enabled, and per-instance caching.
 	atNoSw := &T{swarmEnabled: false, rng: rand.New(rand.NewPCG(1, 2))}
-	if atNoSw.getOrDrawSwarmMask(new(byte), []uint32{1, 1}) != nil {
-		t.Fatalf("getOrDrawSwarmMask returned non-nil when swarmEnabled=false")
+	if atNoSw.getOrDrawSwarmMaskFor(new(byte), []uint32{1, 1}, false) != nil {
+		t.Fatalf("getOrDrawSwarmMaskFor returned non-nil when swarmEnabled=false and forceSwarm=false")
 	}
 	atNilInst := &T{swarmEnabled: true, rng: rand.New(rand.NewPCG(1, 2))}
-	if atNilInst.getOrDrawSwarmMask(nil, []uint32{1, 1}) != nil {
-		t.Fatalf("getOrDrawSwarmMask returned non-nil when instID=nil")
+	if atNilInst.getOrDrawSwarmMaskFor(nil, []uint32{1, 1}, false) != nil {
+		t.Fatalf("getOrDrawSwarmMaskFor returned non-nil when instID=nil")
 	}
 	// Direct recordEvent meta vs bare invariant, and nested SpanDraw inside SpanRecursive popSpan invariant.
 	atMeta := &T{recordMeta: true}
@@ -279,10 +283,10 @@ func TestInternalHelperTotalityAndEdgeContracts(t *testing.T) {
 				rng:          rand.New(rand.NewPCG(seed+1, 99)),
 			}
 			inst := new(byte)
-			m1 := atSw.getOrDrawSwarmMask(inst, weights)
-			m2 := atSw.getOrDrawSwarmMask(inst, weights)
+			m1 := atSw.getOrDrawSwarmMaskFor(inst, weights, false)
+			m2 := atSw.getOrDrawSwarmMaskFor(inst, weights, false)
 			if len(m1) != len(weights) || !slices.Equal(m1, m2) {
-				t.Fatalf("seed=%d getOrDrawSwarmMask cache/len mismatch: m1=%v m2=%v", seed, m1, m2)
+				t.Fatalf("seed=%d getOrDrawSwarmMaskFor cache/len mismatch: m1=%v m2=%v", seed, m1, m2)
 			}
 			posEnabled := 0
 			for i, w := range weights {
@@ -581,5 +585,210 @@ func TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract(t *testing.T) 
 		spyHugeRep := newSpyTB(t, "TestSubsliceHuge54BitReplay")
 		runHugeProp(spyHugeRep, map[string]string{"ASSAY_REPLAY": hugeTok})
 		spyHugeRep.requirePass(t)
+	}
+}
+
+func exportedMethodNames(rt reflect.Type) []string {
+	var names []string
+	for i := 0; i < rt.NumMethod(); i++ {
+		m := rt.Method(i)
+		if m.IsExported() {
+			names = append(names, m.Name)
+		}
+	}
+	return names
+}
+
+func TestDriverAPISurfaceImmutabilityZeroValuesAndOptionPrecedence(t *testing.T) {
+	// 1. Exact exported method sets on Call (no Exec!), Step, Plan, *UnitOp, *InputOp, and *Driver.
+	if got := exportedMethodNames(reflect.TypeFor[Call[int, int]]()); !slices.Equal(got, []string{"GoString", "Name", "String"}) {
+		t.Fatalf("Call exported methods = %v, want [GoString Name String]", got)
+	}
+	if got := exportedMethodNames(reflect.TypeFor[*Call[int, int]]()); !slices.Equal(got, []string{"GoString", "Name", "String"}) {
+		t.Fatalf("*Call exported methods = %v, want [GoString Name String]", got)
+	}
+	if got := exportedMethodNames(reflect.TypeFor[Step[int, int]]()); !slices.Equal(got, []string{"Exec", "GoString", "Name", "String"}) {
+		t.Fatalf("Step exported methods = %v, want [Exec GoString Name String]", got)
+	}
+	if got := exportedMethodNames(reflect.TypeFor[Plan[int, int]]()); !slices.Equal(got, []string{"CheckInit", "GoString", "Run", "Steps", "String"}) {
+		t.Fatalf("Plan exported methods = %v, want [CheckInit GoString Run Steps String]", got)
+	}
+	if got := exportedMethodNames(reflect.TypeFor[*UnitOp[int, int]]()); !slices.Equal(got, []string{"Call", "Pre", "Weight"}) {
+		t.Fatalf("*UnitOp exported methods = %v, want [Call Pre Weight]", got)
+	}
+	if got := exportedMethodNames(reflect.TypeFor[*InputOp[int, int, string]]()); !slices.Equal(got, []string{"Call", "Format", "Pre", "Weight"}) {
+		t.Fatalf("*InputOp exported methods = %v, want [Call Format Pre Weight]", got)
+	}
+	if got := exportedMethodNames(reflect.TypeFor[*Driver[int, int]]()); !slices.Equal(got, []string{"GenPlan", "Property", "Replay", "Run"}) {
+		t.Fatalf("*Driver exported methods = %v, want [GenPlan Property Replay Run]", got)
+	}
+
+	// 2. Zero-value Call, Step, and Plan formatting and execution safety.
+	var zeroCall Call[int, *int]
+	if zeroCall.Name() != "" || zeroCall.String() != "Call{}" || zeroCall.GoString() != "assay.Call{}" {
+		t.Fatalf("zero Call formatting = (%q, %q, %q)", zeroCall.Name(), zeroCall.String(), zeroCall.GoString())
+	}
+	var zeroStep Step[int, *int]
+	if zeroStep.Name() != "" || zeroStep.String() != "Step{}" || zeroStep.GoString() != "assay.Step{}" {
+		t.Fatalf("zero Step formatting = (%q, %q, %q)", zeroStep.Name(), zeroStep.String(), zeroStep.GoString())
+	}
+	var zeroPlan Plan[int, *int]
+	if zeroPlan.String() != "Plan[]" || zeroPlan.GoString() != "Plan[]" || len(zeroPlan.Steps()) != 0 || zeroPlan.Steps() == nil {
+		t.Fatalf("zero Plan formatting/Steps = (%q, %q, %#v)", zeroPlan.String(), zeroPlan.GoString(), zeroPlan.Steps())
+	}
+	spyZeroPlan := newSpyTB(t, "TestZeroValuePlanRun")
+	sutZero := 42
+	zeroPlan.CheckInit(spyZeroPlan, &sutZero)
+	zeroPlan.Run(spyZeroPlan, &sutZero)
+	spyZeroPlan.requirePass(t)
+	if sutZero != 42 {
+		t.Fatalf("zero Plan mutated sut: %d", sutZero)
+	}
+
+	// 3. Copy-on-modify immutability of UnitOp (.Weight, .Pre, .Pre(nil)) and InputOp (.Weight, .Pre, .Pre(nil), .Format, .Format(nil)).
+	uBase := Op("Tick", func(m *int) { *m++ }, func(_ *T, s *int) { *s++ })
+	uBlocked := uBase.Pre(func(*int) bool { return false })
+	uCleared := uBlocked.Pre(nil)
+	uZeroW := uBase.Weight(0)
+	if uBase.opWeight() != 1 || uZeroW.opWeight() != 0 || uBase.opPre() != nil || uBlocked.opPre() == nil || uCleared.opPre() != nil {
+		t.Fatalf("UnitOp copy-on-modify mutated receiver or failed Pre(nil) clear")
+	}
+	if uBase.Call().Name() != "Tick" || uBase.Call().String() != "Tick()" || uBase.Call().GoString() != "Tick.Call()" {
+		t.Fatalf("UnitOp.Call formatting = (%q, %q, %q)", uBase.Call().Name(), uBase.Call().String(), uBase.Call().GoString())
+	}
+
+	iBase := OpIn("Echo", func(*int) *Gen[string] { return Just("hi") }, func(*int, string) {}, func(*T, *int, string) {})
+	iBlocked := iBase.Pre(func(*int) bool { return false })
+	iCleared := iBlocked.Pre(nil)
+	iWeighted := iBase.Weight(9)
+	iCustomFmt := iBase.Format(func(s string) string { return "<" + s + ">" })
+	iRestoredFmt := iCustomFmt.Format(nil)
+
+	if iBase.opWeight() != 1 || iWeighted.opWeight() != 9 || iBase.opPre() != nil || iBlocked.opPre() == nil || iCleared.opPre() != nil {
+		t.Fatalf("InputOp copy-on-modify mutated receiver or failed Pre(nil) clear")
+	}
+	if got := iBase.Call("hi"); got.Name() != "Echo" || got.String() != "Echo(hi)" || got.GoString() != `Echo.Call("hi")` {
+		t.Fatalf("default InputOp.Call formatting = (%q, %q, %q)", got.Name(), got.String(), got.GoString())
+	}
+	if got := iCustomFmt.Call("hi"); got.String() != "Echo(<hi>)" || got.GoString() != "Echo.Call(<hi>)" {
+		t.Fatalf("custom Format InputOp.Call = (%q, %q)", got.String(), got.GoString())
+	}
+	if got := iRestoredFmt.Call("hi"); got.String() != "Echo(hi)" || got.GoString() != `Echo.Call("hi")` {
+		t.Fatalf("Format(nil) failed to restore default formatting: (%q, %q)", got.String(), got.GoString())
+	}
+
+	// Verify exact Plan & Step String() vs GoString() formatting via public GenPlan with default (%v vs %#v) vs custom Format.
+	step0Tick := Op("Tick", func(m *int) { *m++ }, func(*T, *int) {}).Pre(func(m *int) bool { return *m == 0 })
+	step1Echo := OpIn("Echo", func(*int) *Gen[string] { return Just("hi") }, func(m *int, _ string) { *m++ }, func(*T, *int, string) {}).
+		Pre(func(m *int) bool { return *m == 1 })
+	step2EchoFmt := OpIn("EchoFmt", func(*int) *Gen[string] { return Just("hi") }, func(m *int, _ string) { *m++ }, func(*T, *int, string) {}).
+		Pre(func(m *int) bool { return *m == 2 }).
+		Format(func(s string) string { return "<" + s + ">" })
+	planFmtDrv := NewDriver([]Operation[int, *int]{step0Tick, step1Echo, step2EchoFmt}, WithSteps(3, 3))
+	var detPlan Plan[int, *int]
+	spyPlanFmt := newSpyTB(t, "TestPlanStringAndGoStringFormatting")
+	Check(spyPlanFmt, func(at *T) {
+		detPlan = planFmtDrv.GenPlan(func() int { return 0 }).Draw(at, "pf")
+	}, WithChecks(1), WithEnv(nil))
+	spyPlanFmt.requirePass(t)
+	if got := detPlan.String(); got != "Plan[Tick(), Echo(hi), EchoFmt(<hi>)]" {
+		t.Fatalf("Plan.String() = %q, want %q", got, "Plan[Tick(), Echo(hi), EchoFmt(<hi>)]")
+	}
+	if got := detPlan.GoString(); got != `Plan[Tick(), Echo("hi"), EchoFmt(<hi>)]` {
+		t.Fatalf("Plan.GoString() = %q, want %q", got, `Plan[Tick(), Echo("hi"), EchoFmt(<hi>)]`)
+	}
+	planSteps := detPlan.Steps()
+	if planSteps[1].String() != "Echo(hi)" || planSteps[1].GoString() != `Echo("hi")` ||
+		planSteps[2].String() != "EchoFmt(<hi>)" || planSteps[2].GoString() != "EchoFmt(<hi>)" {
+		t.Fatalf("Step String/GoString mismatch: s1=(%q,%q) s2=(%q,%q)",
+			planSteps[1].String(), planSteps[1].GoString(), planSteps[2].String(), planSteps[2].GoString())
+	}
+
+	initFailDrv := WithInvariant(NewDriver([]Operation[int, *int]{uBase}), func(m *int) int { return *m }, func(et *T, _ *int, _ int) {
+		et.Fatalf("init-boom")
+	})
+	spyInitOnFail := newSpyTB(t, "TestDriverRunInitFailureOnFailureSnippet")
+	Check(spyInitOnFail, func(at *T) {
+		m, s := 0, 0
+		initFailDrv.Run(at, &m, &s)
+	}, WithChecks(1), WithShrinkTrials(0), WithEnv(nil))
+	spyInitOnFail.requireFail(t, spyFailProperty, "drv.Replay(t, &m, s)")
+
+	// 4. Defensive ops slice cloning in NewDriver and branching WithInvariant immutability.
+	callerOps := []Operation[int, *int]{uBase, iCleared}
+	d0 := NewDriver(callerOps, WithSteps(1, 3))
+	callerOps[0] = nil // mutating caller slice after NewDriver MUST NOT affect d0!
+
+	var invOrder []string
+	d1 := WithInvariant(d0, func(m *int) int { return *m }, func(_ *T, _ *int, v int) {
+		invOrder = append(invOrder, fmt.Sprintf("d1:%d", v))
+	})
+	d2 := WithInvariant(d0, func(m *int) int { return *m }, func(_ *T, _ *int, v int) {
+		invOrder = append(invOrder, fmt.Sprintf("d2:%d", v))
+	})
+	d1b := WithInvariant(d1, func(m *int) int { return *m }, func(_ *T, _ *int, v int) {
+		invOrder = append(invOrder, fmt.Sprintf("d1b:%d", v))
+	})
+
+	spyBranch := newSpyTB(t, "TestDriverWithInvariantBranchImmutability")
+	m, s := 0, 0
+	d0.Replay(spyBranch, &m, &s, uBase.Call())
+	if len(invOrder) != 0 {
+		t.Fatalf("WithInvariant mutated base d0: %v", invOrder)
+	}
+	m, s = 0, 0
+	d1b.Replay(spyBranch, &m, &s, uBase.Call())
+	if !slices.Equal(invOrder, []string{"d1:0", "d1b:0", "d1:1", "d1b:1"}) {
+		t.Fatalf("d1b invariant registration order = %v, want [d1:0 d1b:0 d1:1 d1b:1]", invOrder)
+	}
+	invOrder = nil
+	m, s = 0, 0
+	d2.Replay(spyBranch, &m, &s, uBase.Call())
+	if !slices.Equal(invOrder, []string{"d2:0", "d2:1"}) {
+		t.Fatalf("branching WithInvariant aliased backing slice: d2 order = %v, want [d2:0 d2:1]", invOrder)
+	}
+	// Exercise > 4 invariants stack-buffer crossover in snapshotInvariantsInto on Replay/Run.
+	d5 := d1b
+	for extra := 3; extra <= 5; extra++ {
+		idx := extra
+		d5 = WithInvariant(d5, func(m *int) int { return *m }, func(_ *T, _ *int, v int) {
+			invOrder = append(invOrder, fmt.Sprintf("extra%d:%d", idx, v))
+		})
+	}
+	invOrder = nil
+	m, s = 0, 0
+	d5.Replay(spyBranch, &m, &s, uBase.Call())
+	if len(invOrder) != 10 {
+		t.Fatalf("5-invariant Replay ran %d checks, want 10", len(invOrder))
+	}
+	spyBranch.requirePass(t)
+
+	// 5. NewDriver option defaults (1..30, SmallLen) and left-to-right last-wins / idempotent precedence.
+	defaultDrv := NewDriver([]Operation[int, *int]{uBase})
+	if defaultDrv.cfg.minSteps != 1 || defaultDrv.cfg.maxSteps != 30 || defaultDrv.cfg.lenDist != choicetree.LenSmall || defaultDrv.cfg.swarm {
+		t.Fatalf("NewDriver defaults = %+v, want {1 30 LenSmall false}", defaultDrv.cfg)
+	}
+	overrideDrv := NewDriver(
+		[]Operation[int, *int]{uBase},
+		WithSteps(2, 50),
+		BoundaryLen(),
+		WithSwarm(),
+		WithSteps(0, 100),
+		UniformLen(),
+		WithSwarm(),
+	)
+	if overrideDrv.cfg.minSteps != 0 || overrideDrv.cfg.maxSteps != 100 || overrideDrv.cfg.lenDist != choicetree.LenUniform || !overrideDrv.cfg.swarm {
+		t.Fatalf("NewDriver option override = %+v, want {0 100 LenUniform true}", overrideDrv.cfg)
+	}
+	totalSteps := 0
+	spyUnifSteps := newSpyTB(t, "TestDriverUniformLenEmpiricalStepCount")
+	Check(spyUnifSteps, func(at *T) {
+		m, s := 0, 0
+		overrideDrv.Run(at, &m, &s)
+		totalSteps += s
+	}, WithChecks(80), WithSeed(515), WithEnv(nil))
+	spyUnifSteps.requirePass(t)
+	if avg := totalSteps / 80; avg < 30 || avg > 70 {
+		t.Fatalf("NewDriver UniformLen() average steps = %d across [0, 100], want ~50", avg)
 	}
 }

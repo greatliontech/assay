@@ -440,3 +440,296 @@ bindings {
   shape_hash: "48fee3eda31793f00404bd9bf2aca114967e45d923209cbcf23ea3f40df02d09"
   clause_label: "fault-detection"
 }
+
+bindings {
+  requirement_id: "REQ-harn-runner-spy"
+  content_hash: "68ec9bd014acd179143971cda3d32a78c499dfa5e30076231f95123f845838e7"
+  source_hash: "0068ddd6933fcfe408bc2266a996c2ea3a2d708d2238aecd13389536b40ce41c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.newSpyTB"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "5c7855fb60b52383dbbacfca5f2c53ea490a3311248f8be8cc1aac008af6fb12"
+}
+
+bindings {
+  requirement_id: "REQ-harn-runner-spy"
+  content_hash: "68ec9bd014acd179143971cda3d32a78c499dfa5e30076231f95123f845838e7"
+  source_hash: "0068ddd6933fcfe408bc2266a996c2ea3a2d708d2238aecd13389536b40ce41c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.classifySpyErrorMessage"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "29c504911a04fdc19aced854c27af9d2e3b0ee70e22b804af524ca7e78bb7228"
+}
+
+bindings {
+  requirement_id: "REQ-harn-runner-spy"
+  content_hash: "68ec9bd014acd179143971cda3d32a78c499dfa5e30076231f95123f845838e7"
+  source_hash: "0068ddd6933fcfe408bc2266a996c2ea3a2d708d2238aecd13389536b40ce41c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.spyTB.auditCallerSitesExternal"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "bb84d942d11faff18e0773280c064b81ef37c533653d1d0263c37198de6e266a"
+}
+
+bindings {
+  requirement_id: "REQ-harn-runner-spy"
+  content_hash: "68ec9bd014acd179143971cda3d32a78c499dfa5e30076231f95123f845838e7"
+  source_hash: "0068ddd6933fcfe408bc2266a996c2ea3a2d708d2238aecd13389536b40ce41c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.spyTB.auditFail"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "e5449c879b42de5257d7ace05701deca9ccd0634e44bd2f9582688fbb72377b4"
+}
+
+bindings {
+  requirement_id: "REQ-harn-runner-spy"
+  content_hash: "68ec9bd014acd179143971cda3d32a78c499dfa5e30076231f95123f845838e7"
+  source_hash: "0068ddd6933fcfe408bc2266a996c2ea3a2d708d2238aecd13389536b40ce41c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.verifyGenContract"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "aadefebe93b9cda9230cf9fbaa473d51c53e35bd279bf78df747023567973c2b"
+}
+
+bindings {
+  requirement_id: "REQ-harn-runner-spy"
+  content_hash: "68ec9bd014acd179143971cda3d32a78c499dfa5e30076231f95123f845838e7"
+  source_hash: "0068ddd6933fcfe408bc2266a996c2ea3a2d708d2238aecd13389536b40ce41c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.auditDriverTapeFraming"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "0954ea91d85e1827b31bcb3c50fe58cb53b168345db28eb7b497ee14b4cc1683"
+}
+
+bindings {
+  requirement_id: "REQ-harn-meta-oracle"
+  content_hash: "5d79500da958b99dbfc4f7e9b4a7d37e1301e35210befaa28161e05b83447a20"
+  source_hash: "15c7f35034f5cc3c8f96833ca0fca6f49405414fff3cab614b9e001e9009f89c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.enumerateLowDepthMetaPrograms"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "85aad9a69f379274269861dcf91049f91623509a083fdc669f3da9f6d6de8089"
+}
+
+bindings {
+  requirement_id: "REQ-harn-meta-oracle"
+  content_hash: "5d79500da958b99dbfc4f7e9b4a7d37e1301e35210befaa28161e05b83447a20"
+  source_hash: "15c7f35034f5cc3c8f96833ca0fca6f49405414fff3cab614b9e001e9009f89c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.generateRandomMetaPrograms"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "1deee3dc6a5f1e9794f01e718ce713bd689ee1355b7ac829c187b5592c5f0515"
+}
+
+bindings {
+  requirement_id: "REQ-harn-meta-oracle"
+  content_hash: "5d79500da958b99dbfc4f7e9b4a7d37e1301e35210befaa28161e05b83447a20"
+  source_hash: "15c7f35034f5cc3c8f96833ca0fca6f49405414fff3cab614b9e001e9009f89c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.executeMetaProgram"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "787c3163798cbf6c594643e943b56b9757e340cea7ab60f1c6496ddb744b7058"
+}
+
+bindings {
+  requirement_id: "REQ-harn-meta-oracle"
+  content_hash: "5d79500da958b99dbfc4f7e9b4a7d37e1301e35210befaa28161e05b83447a20"
+  source_hash: "15c7f35034f5cc3c8f96833ca0fca6f49405414fff3cab614b9e001e9009f89c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.evalMetaReference"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "8945d3d3262acc4518ab7f7d9cdfb2ef0aa1847daa0f53b9bb96d633649c312e"
+}
+
+bindings {
+  requirement_id: "REQ-harn-meta-oracle"
+  content_hash: "5d79500da958b99dbfc4f7e9b4a7d37e1301e35210befaa28161e05b83447a20"
+  source_hash: "15c7f35034f5cc3c8f96833ca0fca6f49405414fff3cab614b9e001e9009f89c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.auditMetaTranscript"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "c444f0d98a3175fd85086debd882f555e3e55e2316cdfd1f53caea3af68ff3c0"
+}
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "6903482f5028f72ca90ed0a5b5627cd0ae7966ae321703866fd14c8798b6d8b8"
+  source_hash: "e11e503dd9178eb05085ad29145f595f58bdfcf0d1a924f91c41d10846fbd2c6"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestRunnerSpyAndMultiModeAuditorsDetectInjectedFaults"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "3444560507d53cc2a6c1771a61edbaddb7269656cd3d1d2ef1feec87112cb5a2"
+  clause_label: "level-0-root"
+}
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "6903482f5028f72ca90ed0a5b5627cd0ae7966ae321703866fd14c8798b6d8b8"
+  source_hash: "e11e503dd9178eb05085ad29145f595f58bdfcf0d1a924f91c41d10846fbd2c6"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestMetaPropertyOracleDetectsMutatedTranscripts"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "69c61614159fd249ec3fbd3e5413edb788e3e1adb0cfac78b1e04a19deeb82f3"
+  clause_label: "level-0-root"
+}
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "6903482f5028f72ca90ed0a5b5627cd0ae7966ae321703866fd14c8798b6d8b8"
+  source_hash: "e11e503dd9178eb05085ad29145f595f58bdfcf0d1a924f91c41d10846fbd2c6"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestCompositionalMetaPropertyOracle"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "f2d50dba5bcdd10875f8605bbb8a1362b0fc7e7efd1d5838078c557d8fd3686d"
+  clause_label: "level-2-runner"
+}
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "6903482f5028f72ca90ed0a5b5627cd0ae7966ae321703866fd14c8798b6d8b8"
+  source_hash: "e11e503dd9178eb05085ad29145f595f58bdfcf0d1a924f91c41d10846fbd2c6"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverFourModeParityAndSpanFramingLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "b889eed47de002202af1f9211057526bdafdbd3b888054f32f6d82034fe21776"
+  clause_label: "level-2-runner"
+}
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "6903482f5028f72ca90ed0a5b5627cd0ae7966ae321703866fd14c8798b6d8b8"
+  source_hash: "e11e503dd9178eb05085ad29145f595f58bdfcf0d1a924f91c41d10846fbd2c6"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorSixModeUniversalContractLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "5bbba35b13b0c9d463fe672384ea2c52b5d89db1a1d4a1e1c274415c935b4251"
+  clause_label: "level-2-runner"
+}
+
+bindings {
+  requirement_id: "REQ-harn-runner-spy"
+  content_hash: "68ec9bd014acd179143971cda3d32a78c499dfa5e30076231f95123f845838e7"
+  source_hash: "0068ddd6933fcfe408bc2266a996c2ea3a2d708d2238aecd13389536b40ce41c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestRunnerDeterminismAndReplayEquivalenceLaw"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "0f64db421e52eab9532e3ca9fbf738b6db0fc6bdbc966974a15df2ce5cca0f87"
+  clause_label: "spy-and-frame-auditor"
+}
+
+bindings {
+  requirement_id: "REQ-harn-runner-spy"
+  content_hash: "68ec9bd014acd179143971cda3d32a78c499dfa5e30076231f95123f845838e7"
+  source_hash: "0068ddd6933fcfe408bc2266a996c2ea3a2d708d2238aecd13389536b40ce41c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestHealthCheckCoverageGateAndStrictReplayFaultMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "d853c9dcaf11b3e269334644401ccbd47eabdc280c3c23e7909b49ef2e4890bd"
+  clause_label: "spy-and-frame-auditor"
+}
+
+bindings {
+  requirement_id: "REQ-harn-runner-spy"
+  content_hash: "68ec9bd014acd179143971cda3d32a78c499dfa5e30076231f95123f845838e7"
+  source_hash: "0068ddd6933fcfe408bc2266a996c2ea3a2d708d2238aecd13389536b40ce41c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorSixModeUniversalContractLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "5bbba35b13b0c9d463fe672384ea2c52b5d89db1a1d4a1e1c274415c935b4251"
+  clause_label: "multi-mode-contract-auditors"
+}
+
+bindings {
+  requirement_id: "REQ-harn-runner-spy"
+  content_hash: "68ec9bd014acd179143971cda3d32a78c499dfa5e30076231f95123f845838e7"
+  source_hash: "0068ddd6933fcfe408bc2266a996c2ea3a2d708d2238aecd13389536b40ce41c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverFourModeParityAndSpanFramingLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "b889eed47de002202af1f9211057526bdafdbd3b888054f32f6d82034fe21776"
+  clause_label: "multi-mode-contract-auditors"
+}
+
+bindings {
+  requirement_id: "REQ-harn-runner-spy"
+  content_hash: "68ec9bd014acd179143971cda3d32a78c499dfa5e30076231f95123f845838e7"
+  source_hash: "0068ddd6933fcfe408bc2266a996c2ea3a2d708d2238aecd13389536b40ce41c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestRunnerSpyAndMultiModeAuditorsDetectInjectedFaults"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "3444560507d53cc2a6c1771a61edbaddb7269656cd3d1d2ef1feec87112cb5a2"
+  clause_label: "fault-detection"
+}
+
+bindings {
+  requirement_id: "REQ-harn-meta-oracle"
+  content_hash: "5d79500da958b99dbfc4f7e9b4a7d37e1301e35210befaa28161e05b83447a20"
+  source_hash: "15c7f35034f5cc3c8f96833ca0fca6f49405414fff3cab614b9e001e9009f89c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestCompositionalMetaPropertyOracle"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "f2d50dba5bcdd10875f8605bbb8a1362b0fc7e7efd1d5838078c557d8fd3686d"
+  clause_label: "ast-composition-space"
+}
+
+bindings {
+  requirement_id: "REQ-harn-meta-oracle"
+  content_hash: "5d79500da958b99dbfc4f7e9b4a7d37e1301e35210befaa28161e05b83447a20"
+  source_hash: "15c7f35034f5cc3c8f96833ca0fca6f49405414fff3cab614b9e001e9009f89c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestCompositionalMetaPropertyOracle"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "f2d50dba5bcdd10875f8605bbb8a1362b0fc7e7efd1d5838078c557d8fd3686d"
+  clause_label: "reference-verdict-and-minimality"
+}
+
+bindings {
+  requirement_id: "REQ-harn-meta-oracle"
+  content_hash: "5d79500da958b99dbfc4f7e9b4a7d37e1301e35210befaa28161e05b83447a20"
+  source_hash: "15c7f35034f5cc3c8f96833ca0fca6f49405414fff3cab614b9e001e9009f89c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestMetaPropertyOracleDetectsMutatedTranscripts"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "69c61614159fd249ec3fbd3e5413edb788e3e1adb0cfac78b1e04a19deeb82f3"
+  clause_label: "fault-detection"
+}
+
+bindings {
+  requirement_id: "REQ-harn-runner-spy"
+  content_hash: "68ec9bd014acd179143971cda3d32a78c499dfa5e30076231f95123f845838e7"
+  source_hash: "0068ddd6933fcfe408bc2266a996c2ea3a2d708d2238aecd13389536b40ce41c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.auditGenDrawFraming"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "687836dfb6b0d90ac0d7c2f80203b16b6fbe03896b5649068b34b52fa0e6d320"
+}
+
+bindings {
+  requirement_id: "REQ-harn-runner-spy"
+  content_hash: "68ec9bd014acd179143971cda3d32a78c499dfa5e30076231f95123f845838e7"
+  source_hash: "0068ddd6933fcfe408bc2266a996c2ea3a2d708d2238aecd13389536b40ce41c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.auditGenReplayParity"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "44533205957de87455e97bf52716c981407bb3666c34478f255c503ff5ba066e"
+}
+
+bindings {
+  requirement_id: "REQ-harn-runner-spy"
+  content_hash: "68ec9bd014acd179143971cda3d32a78c499dfa5e30076231f95123f845838e7"
+  source_hash: "0068ddd6933fcfe408bc2266a996c2ea3a2d708d2238aecd13389536b40ce41c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.auditDriverFourModeObs"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "426982f950fef65c91dcfe865baad73d21a02d10e8d66c3a5bb502f5c45e096e"
+}
+
+bindings {
+  requirement_id: "REQ-harn-runner-spy"
+  content_hash: "68ec9bd014acd179143971cda3d32a78c499dfa5e30076231f95123f845838e7"
+  source_hash: "0068ddd6933fcfe408bc2266a996c2ea3a2d708d2238aecd13389536b40ce41c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.verifyDriverFourModeParity"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "6ae9fe26a2f72bdf4e165ea6ffaff8491b6e799b181930227cb325de123e3222"
+}

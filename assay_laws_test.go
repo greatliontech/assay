@@ -3,6 +3,7 @@ package assay
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"math"
 	"os"
 	"reflect"
@@ -1574,4 +1575,160 @@ func TestFractionIndexMonotonicityAndUniformityLaw(t *testing.T) {
 			t.Fatalf("Frac().Index(4) quartile %d skewed: counts=%v", q, quartiles)
 		}
 	}
+}
+
+func TestDriverFourModeParityAndSpanFramingLaws(t *testing.T) {
+	// 1. Variable-step Driver (WithSteps(1, 6)): Run, Property, GenPlan, and Replay parity + Span framing.
+	fixVar := buildKVParityFixture(WithSteps(1, 6))
+	verifyDriverFourModeParity(t, fixVar, 1, 6, 25, 9001)
+
+	// 2. Fixed-step Driver (WithSteps(2, 2)) through the 6-mode universal generator contract harness!
+	// Step 0 has 1 eligible op (Open: card 1); step 1 has 2 eligible ops: Commit (card 1) and Put (3*2 = 6),
+	// so exact finite exhaustion cardinality is 1 * (1 + 6) = 7!
+	finiteOpen := Op("Open", func(m *bool) { *m = true }, func(_ *T, s *int) { *s += 1 }).
+		Pre(func(m *bool) bool { return !*m })
+	finiteCommit := Op("Commit", func(*bool) {}, func(_ *T, s *int) { *s += 10 }).
+		Pre(func(m *bool) bool { return *m })
+	finitePut := OpIn("Put",
+		func(*bool) *Gen[int] { return Range(1, 6) },
+		func(*bool, int) {},
+		func(_ *T, s *int, v int) { *s += 100 * v },
+	).Pre(func(m *bool) bool { return *m })
+	fixFixedDrv := NewDriver([]Operation[bool, *int]{finiteOpen, finiteCommit, finitePut}, WithSteps(2, 2))
+	verifyGenContract(t, genContractSpec[Plan[bool, *int]]{
+		name:     "Driver_GenPlan_fixed_2_steps",
+		gen:      fixFixedDrv.GenPlan(func() bool { return false }),
+		inDomain: func(p Plan[bool, *int]) bool { return len(p.Steps()) == 2 && p.Steps()[0].Name() == "Open" },
+		equal: func(a, b Plan[bool, *int]) bool {
+			return a.String() == b.String() && a.GoString() == b.GoString()
+		},
+		forbidInnerDraw: true,
+		exactCard:       7,
+		mustExhaustMax:  10,
+		checkTape: func(t *testing.T, evs []ir.Event, _ Plan[bool, *int]) {
+			verifyDriverTapeFraming(t, evs, 2, 2, true, true)
+		},
+		fault: func(p Plan[bool, *int]) bool {
+			v := 0
+			spy := newSpyTB(nil, "eval")
+			p.Run(spy, &v)
+			return v >= 400
+		},
+		minimal: func(p Plan[bool, *int]) bool {
+			return p.String() == "Plan[Open(), Put(4)]"
+		},
+	})
+
+	// 3. Zero-step Driver (WithSteps(0, 0)): omits SpanCollection while checking initial invariants.
+	zeroFix := buildKVParityFixture(WithSteps(0, 0))
+	verifyGenContract(t, genContractSpec[Plan[kvParityModel, *kvParitySUT]]{
+		name:     "Driver_GenPlan_zero_steps",
+		gen:      zeroFix.drv.GenPlan(newKVParityModel),
+		inDomain: func(p Plan[kvParityModel, *kvParitySUT]) bool { return len(p.Steps()) == 0 && p.String() == "Plan[]" },
+		equal: func(a, b Plan[kvParityModel, *kvParitySUT]) bool {
+			return a.String() == b.String() && a.GoString() == b.GoString()
+		},
+		isSingleton:     true,
+		forbidInnerDraw: true,
+		exactCard:       1,
+		checkTape: func(t *testing.T, evs []ir.Event, _ Plan[kvParityModel, *kvParitySUT]) {
+			verifyDriverTapeFraming(t, evs, 0, 0, true, true)
+		},
+	})
+	spyZeroRun := newSpyTB(t, "TestDriverZeroStepsRunChecksInitInvariants")
+	initChecked := 0
+	Check(spyZeroRun, func(at *T) {
+		m := newKVParityModel()
+		s := newKVParitySUT()
+		zeroFix.drv.Run(at, &m, s)
+		verifyDriverTapeFraming(t, at.tape.Events, 0, 0, false, true)
+		initChecked += len(s.invTrace)
+	}, MustExhaust(5), WithEnv(nil))
+	spyZeroRun.requirePass(t)
+	if initChecked != 2 {
+		t.Fatalf("WithSteps(0, 0) MustExhaust ran %d initial invariant checks, want 2", initChecked)
+	}
+
+	// 4. Concurrent -race sharing of immutable *Driver, *UnitOp, *InputOp, and copy-on-modify modifiers.
+	sharedFix := buildKVParityFixture(WithSteps(1, 8))
+	sharedPlanG := sharedFix.drv.GenPlan(newKVParityModel)
+	var wg sync.WaitGroup
+	for w := range 8 {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			// Concurrent copy-on-modify derivations on shared ops & driver must be 100% race-free.
+			_ = sharedFix.openOp.Weight(uint32(worker + 1)).Pre(nil)
+			_ = sharedFix.putOp.Weight(uint32(worker + 1)).Pre(nil).Format(nil)
+			derivedDrv := WithInvariant(sharedFix.drv,
+				func(m *kvParityModel) bool { return m.open },
+				func(t *T, s *kvParitySUT, open bool) {
+					if s.open != open {
+						t.Fatalf("worker %d open mismatch", worker)
+					}
+				},
+			)
+			s1 := newSpyTB(nil, fmt.Sprintf("RaceDrvRun_%d", worker))
+			Check(s1, derivedDrv.Property(newKVParityModel, func(*T) *kvParitySUT {
+				return newKVParitySUT()
+			}), WithChecks(10), WithSeed(uint64(1000+worker)), WithSwarm(), WithEnv(nil))
+			if s1.Failed() {
+				t.Errorf("worker %d Run failed: %s", worker, s1.joinedErrors())
+			}
+
+			s2 := newSpyTB(nil, fmt.Sprintf("RaceDrvPlan_%d", worker))
+			Check(s2, func(at *T) {
+				p := sharedPlanG.Draw(at, "p")
+				sut := newKVParitySUT()
+				p.Run(at, sut)
+			}, WithChecks(10), WithSeed(uint64(2000+worker)), WithEnv(nil))
+			if s2.Failed() {
+				t.Errorf("worker %d GenPlan failed: %s", worker, s2.joinedErrors())
+			}
+
+			s3 := newSpyTB(nil, fmt.Sprintf("RaceDrvReplay_%d", worker))
+			rm := newKVParityModel()
+			rs := newKVParitySUT()
+			sharedFix.drv.Replay(s3, &rm, rs, sharedFix.openOp.Call(), sharedFix.commitOp.Call())
+			if s3.Failed() {
+				t.Errorf("worker %d Replay failed: %s", worker, s3.joinedErrors())
+			}
+		}(w)
+	}
+	wg.Wait()
+
+	// 5. Concurrent Plan.Run, Plan.CheckInit, Step.Exec, and Driver.Replay across child goroutines
+	// sharing ONE active *assay.T inside a trial, followed by a post-join top-level Draw on the trial goroutine!
+	spyConcActiveT := newSpyTB(t, "TestConcurrentPlanAndReplayOnSharedActiveT")
+	Check(spyConcActiveT, func(at *T) {
+		plans := make([]Plan[kvParityModel, *kvParitySUT], 4)
+		for i := range plans {
+			plans[i] = sharedPlanG.Draw(at, fmt.Sprintf("p%d", i))
+		}
+		var innerWG sync.WaitGroup
+		for i := range 4 {
+			innerWG.Add(1)
+			go func(idx int) {
+				defer innerWG.Done()
+				sut1 := newKVParitySUT()
+				plans[idx].Run(at, sut1)
+
+				sut2 := newKVParitySUT()
+				plans[idx].CheckInit(at, sut2)
+				for _, st := range plans[idx].Steps() {
+					st.Exec(at, sut2)
+				}
+
+				rm := newKVParityModel()
+				rs := newKVParitySUT()
+				sharedFix.drv.Replay(at, &rm, rs, sharedFix.openOp.Call(), sharedFix.commitOp.Call())
+			}(i)
+		}
+		innerWG.Wait()
+		// Post-join top-level Draw MUST see execGuardDepth == 0 (never lost decrements!).
+		if tail := Range(7, 7).Draw(at, "post_join"); tail != 7 {
+			at.Fatalf("got %d, want 7", tail)
+		}
+	}, WithChecks(10), WithSeed(777), WithEnv(nil))
+	spyConcActiveT.requirePass(t)
 }

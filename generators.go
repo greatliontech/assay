@@ -586,7 +586,7 @@ func Rune(opts ...RuneOption) *Gen[rune] {
 // non-nil empty slice at length 0). Panics if elem == nil, min < 0 || max < min,
 // or on any nil option.
 func Slice[E any](elem *Gen[E], min, max int, opts ...LenOption) *Gen[[]E] {
-	if elem == nil {
+	if !elem.valid() {
 		panic("assay: Slice requires non-nil element *Gen")
 	}
 	dist := resolveLenOptions("Slice", opts)
@@ -644,7 +644,7 @@ func DepSlice[E any](elemFn func(*T, []E) E, min, max int, opts ...LenOption) *G
 // length in [min, max] under mode-sound retry and exhaustion rules. Panics if
 // elem == nil, min < 0 || max < min, or on any nil option.
 func UniqueSlice[E comparable](elem *Gen[E], min, max int, opts ...LenOption) *Gen[[]E] {
-	return buildUniqueSliceGen("UniqueSlice", "unique@"+callerFileLine(), elem, min, max, func(e E) E { return e }, opts)
+	return buildUniqueSliceGen("UniqueSlice", captureDiscardOrigin("unique"), elem, min, max, func(e E) E { return e }, opts)
 }
 
 // UniqueSliceBy returns a slice generator whose elements have distinct keys
@@ -655,17 +655,18 @@ func UniqueSliceBy[E any, K comparable](elem *Gen[E], min, max int, keyFn func(E
 	if keyFn == nil {
 		panic("assay: UniqueSliceBy requires non-nil key callback")
 	}
-	return buildUniqueSliceGen("UniqueSliceBy", "uniqueby@"+callerFileLine(), elem, min, max, keyFn, opts)
+	return buildUniqueSliceGen("UniqueSliceBy", captureDiscardOrigin("uniqueby"), elem, min, max, keyFn, opts)
 }
 
 func buildUniqueSliceGen[E any, K comparable](
-	caller, site string,
+	caller string,
+	origin discardOrigin,
 	elem *Gen[E],
 	min, max int,
 	keyFn func(E) K,
 	opts []LenOption,
 ) *Gen[[]E] {
-	if elem == nil {
+	if !elem.valid() {
 		panic("assay: " + caller + " requires non-nil element *Gen")
 	}
 	dist := resolveLenOptions(caller, opts)
@@ -682,7 +683,7 @@ func buildUniqueSliceGen[E any, K comparable](
 		seen := make(map[K]struct{}, n)
 		for range n {
 			t.pushSpan(ir.SpanElement, "", shrink.EventMeta{})
-			t.filterRetry(site, func() bool {
+			t.filterRetry(origin, func() bool {
 				cand := elem.draw(t)
 				key := keyFn(cand)
 				if _, exists := seen[key]; exists {
@@ -704,10 +705,10 @@ func buildUniqueSliceGen[E any, K comparable](
 // value draws or multiply finite exhaustion counts by value cardinality.
 // Panics if k == nil, v == nil, min < 0 || max < min, or on any nil option.
 func MapOf[K comparable, V any](k *Gen[K], v *Gen[V], min, max int, opts ...LenOption) *Gen[map[K]V] {
-	if k == nil {
+	if !k.valid() {
 		panic("assay: MapOf requires non-nil key *Gen")
 	}
-	if v == nil {
+	if !v.valid() {
 		panic("assay: MapOf requires non-nil value *Gen")
 	}
 	dist := resolveLenOptions("MapOf", opts)
@@ -717,7 +718,7 @@ func MapOf[K comparable, V any](k *Gen[K], v *Gen[V], min, max int, opts ...LenO
 	if max == 0 {
 		return newGen(func(*T) map[K]V { return make(map[K]V) })
 	}
-	site := "mapof@" + callerFileLine()
+	origin := captureDiscardOrigin("mapof")
 	return newGen(func(t *T) map[K]V {
 		t.pushSpan(ir.SpanCollection, "", shrink.EventMeta{})
 		n := t.chooseLen(min, max, dist)
@@ -725,7 +726,7 @@ func MapOf[K comparable, V any](k *Gen[K], v *Gen[V], min, max int, opts ...LenO
 		for range n {
 			t.pushSpan(ir.SpanElement, "", shrink.EventMeta{})
 			var key K
-			t.filterRetry(site, func() bool {
+			t.filterRetry(origin, func() bool {
 				candK := k.draw(t)
 				if _, exists := out[candK]; exists {
 					return false
@@ -858,7 +859,7 @@ type WeightedAlt[V any] struct {
 // Alt constructs a WeightedAlt with relative weight and branch generator gen.
 // Panics if gen == nil.
 func Alt[V any](weight uint32, gen *Gen[V]) WeightedAlt[V] {
-	if gen == nil {
+	if !gen.valid() {
 		panic("assay: Alt requires non-nil *Gen")
 	}
 	return WeightedAlt[V]{weight: weight, gen: gen}
@@ -896,7 +897,7 @@ func buildBranchGen[V any](caller string, alts []WeightedAlt[V]) *Gen[V] {
 	posArms := 0
 	var onlyPosGen *Gen[V]
 	for i, a := range alts {
-		if a.gen == nil {
+		if !a.gen.valid() {
 			panic("assay: " + caller + " received nil *Gen")
 		}
 		weights[i] = a.weight
@@ -925,7 +926,7 @@ func buildBranchGen[V any](caller string, alts []WeightedAlt[V]) *Gen[V] {
 // Map transforms values drawn from gen via fn without emitting an extra
 // SpanDraw. Panics if gen == nil or fn == nil.
 func Map[A, B any](gen *Gen[A], fn func(A) B) *Gen[B] {
-	if gen == nil {
+	if !gen.valid() {
 		panic("assay: Map requires non-nil *Gen")
 	}
 	if fn == nil {
@@ -944,6 +945,11 @@ func Deferred[V any](fn func() *Gen[V]) *Gen[V] {
 	if fn == nil {
 		panic("assay: Deferred requires non-nil callback")
 	}
+	_, defOrigin := captureLayerOrigin("")
+	var defStackHash uint64
+	if defOrigin.ctorTrialAnchor != 0 {
+		defStackHash = hashLayerStack(defOrigin.ctorTrialStack)
+	}
 	tag := ir.CanonicalTypeTag(reflect.TypeFor[V]())
 	id := new(byte)
 	genID := reflect.ValueOf(id).Pointer()
@@ -952,9 +958,11 @@ func Deferred[V any](fn func() *Gen[V]) *Gen[V] {
 	var resolved *Gen[V]
 	return newGen(func(t *T) V {
 		once.Do(func() {
-			resolved = fn()
+			runWithDeferredAnchor(defOrigin.ctorTrialAnchor, defStackHash, func() {
+				resolved = fn()
+			})
 		})
-		if resolved == nil {
+		if !resolved.valid() {
 			panic("assay: Deferred callback returned nil *Gen")
 		}
 		t.pushSpan(ir.SpanRecursive, tag, meta)

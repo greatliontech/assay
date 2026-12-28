@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"unicode"
@@ -229,7 +230,7 @@ func TestEntrypointAndOptionPanicPreconditions(t *testing.T) {
 	// Panic inside standalone runWithExecutorTB MUST fire registered OnFailure callbacks before propagating panic!
 	panicOuter := newSpyTB(t, "PanicOuter")
 	panicFired := 0
-	panickedSUT, pValSUT, _ := runStepCatchingPanic(func() {
+	panickedSUT, pValSUT := catchPanicForTest(func() {
 		runWithExecutorTB(panicOuter, func(br *T) {
 			br.OnFailure(func() string {
 				panicFired++
@@ -241,6 +242,212 @@ func TestEntrypointAndOptionPanicPreconditions(t *testing.T) {
 	if !panickedSUT || pValSUT != "standalone-sut-boom" || panicFired != 1 || !strings.Contains(panicOuter.joinedLogs(), "panic-bridge-diag") {
 		t.Fatalf("standalone panic OnFailure: panicked=%v val=%v fired=%d logs=%q",
 			panickedSUT, pValSUT, panicFired, panicOuter.joinedLogs())
+	}
+
+	// Level-0 unit check on observeStep across panic(nil) under GODEBUG=panicnil=1,
+	// pure runtime.Goexit(), and runtime.Goexit() followed by a panicking defer.
+	{
+		t.Setenv("GODEBUG", "panicnil=1")
+		var obsDone, obsPan, obsUnexp bool
+		var obsVal any
+		var obsPCs []uintptr
+		observeStep(func() { panic(nil) }, &obsDone, &obsPan, &obsUnexp, &obsVal, &obsPCs)
+		if obsDone || !obsPan || obsUnexp || obsVal != nil || len(obsPCs) == 0 {
+			t.Fatalf("observeStep panic(nil) under panicnil=1: done=%v pan=%v unexp=%v val=%v pcs=%d",
+				obsDone, obsPan, obsUnexp, obsVal, len(obsPCs))
+		}
+
+		var gxDone, gxPan, gxUnexp bool
+		var gxVal any
+		var gxPCs []uintptr
+		chGx := make(chan struct{})
+		go func() {
+			defer close(chGx)
+			observeStep(func() { runtime.Goexit() }, &gxDone, &gxPan, &gxUnexp, &gxVal, &gxPCs)
+		}()
+		<-chGx
+		if gxDone || gxPan || !gxUnexp {
+			t.Fatalf("observeStep pure Goexit: done=%v pan=%v unexp=%v", gxDone, gxPan, gxUnexp)
+		}
+
+		var gxpDone, gxpPan, gxpUnexp bool
+		var gxpVal any
+		var gxpPCs []uintptr
+		chGxP := make(chan struct{})
+		go func() {
+			defer close(chGxP)
+			observeStep(func() {
+				defer func() { panic("goexit-defer-boom") }()
+				runtime.Goexit()
+			}, &gxpDone, &gxpPan, &gxpUnexp, &gxpVal, &gxpPCs)
+		}()
+		<-chGxP
+		if gxpDone || !gxpPan || gxpUnexp || gxpVal != "goexit-defer-boom" || len(gxpPCs) == 0 {
+			t.Fatalf("observeStep Goexit+defer panic: done=%v pan=%v unexp=%v val=%v pcs=%d",
+				gxpDone, gxpPan, gxpUnexp, gxpVal, len(gxpPCs))
+		}
+
+		// Goexit + defer panic(nil) under GODEBUG=panicnil=1 MUST also record panicked=true!
+		var gxNilDone, gxNilPan, gxNilUnexp bool
+		var gxNilVal any = "sentinel"
+		var gxNilPCs []uintptr
+		chGxNil := make(chan struct{})
+		go func() {
+			defer close(chGxNil)
+			observeStep(func() {
+				defer func() { panic(nil) }()
+				runtime.Goexit()
+			}, &gxNilDone, &gxNilPan, &gxNilUnexp, &gxNilVal, &gxNilPCs)
+		}()
+		<-chGxNil
+		if gxNilDone || !gxNilPan || gxNilUnexp || gxNilVal != nil || len(gxNilPCs) == 0 {
+			t.Fatalf("observeStep Goexit+defer panic(nil) under panicnil=1: done=%v pan=%v unexp=%v val=%v pcs=%d",
+				gxNilDone, gxNilPan, gxNilUnexp, gxNilVal, len(gxNilPCs))
+		}
+
+		// Goexit + user defer that recovers its own panic MUST resume pure Goexit (panicked=false, unexp=true)!
+		var gxSelfDone, gxSelfPan, gxSelfUnexp bool
+		var gxSelfVal any
+		var gxSelfPCs []uintptr
+		chGxSelf := make(chan struct{})
+		go func() {
+			defer close(chGxSelf)
+			observeStep(func() {
+				defer func() {
+					defer func() { _ = recover() }()
+					panic("self-recovered")
+				}()
+				runtime.Goexit()
+			}, &gxSelfDone, &gxSelfPan, &gxSelfUnexp, &gxSelfVal, &gxSelfPCs)
+		}()
+		<-chGxSelf
+		if gxSelfDone || gxSelfPan || !gxSelfUnexp {
+			t.Fatalf("observeStep Goexit+self-recovered panic: done=%v pan=%v unexp=%v",
+				gxSelfDone, gxSelfPan, gxSelfUnexp)
+		}
+
+		// End-to-end Check, OnFailure, and MakeFuzz under GODEBUG=panicnil=1 with Goexit + defer panic(nil):
+		spyDiscNil := newSpyTB(t, "TestCheckDiscardThenDeferPanicNil")
+		Check(spyDiscNil, func(at *T) {
+			_ = Bool().Draw(at, "b")
+			at.OnFailure(func() string {
+				defer func() { panic(nil) }()
+				runtime.Goexit()
+				return "unreachable"
+			})
+			defer func() { panic(nil) }()
+			at.Discard("pre-discard-nil-panic")
+		}, WithChecks(5), WithShrinkTrials(0), WithEnv(nil))
+		msgDiscNil := spyDiscNil.requireFail(t, spyFailProperty, "panic: <nil>")
+		if strings.Contains(msgDiscNil, "exited via runtime.Goexit()") {
+			t.Fatalf("OnFailure Goexit+defer panic(nil) misclassified as Goexit:\n%s", msgDiscNil)
+		}
+
+		spyFatalNil := newSpyTB(t, "TestCheckFatalThenDeferPanicNil")
+		Check(spyFatalNil, func(at *T) {
+			_ = Bool().Draw(at, "b")
+			defer func() { panic(nil) }()
+			at.Fatal("primary-fatal-before-nil-panic")
+		}, WithChecks(5), WithShrinkTrials(0), WithEnv(nil))
+		spyFatalNil.requireFail(t, spyFailProperty, "primary-fatal-before-nil-panic", "panic: <nil>")
+
+		spyFuzzNil := newSpyTB(t, "TestMakeFuzzDiscardThenDeferPanicNil")
+		runMakeFuzzTarget(spyFuzzNil, func(at *T) {
+			_ = Bool().Draw(at, "b")
+			defer func() { panic(nil) }()
+			at.Discard("fuzz-discard-nil-panic")
+		}, []byte{1})
+		spyFuzzNil.requireFail(t, spyFailMakeFuzz, "panic: <nil>")
+
+		// Idiomatic recover() + at.Discard(...) MUST discard cleanly (never fabricate panic: <nil>)
+		// across both Check and MakeFuzz, and recover() + at.Fatalf(...) MUST NOT append panic: <nil>!
+		spyRecDisc := newSpyTB(t, "TestCheckRecoverThenDiscardPasses")
+		stRecDisc := Check(spyRecDisc, func(at *T) {
+			x := Range(0, 5).Draw(at, "x")
+			defer func() {
+				if r := recover(); r != nil {
+					at.Discard("recovered-expected-panic")
+				}
+			}()
+			if x >= 3 {
+				panic("expected-sut-panic")
+			}
+		}, MustExhaust(10), WithShrinkTrials(5), WithEnv(nil))
+		spyRecDisc.requirePass(t)
+		if stRecDisc.Checks != 3 || stRecDisc.Discards != 3 {
+			t.Fatalf("recover()+Discard stats = %+v, want Checks=3 Discards=3", stRecDisc)
+		}
+
+		spyFuzzRecDisc := newSpyTB(t, "TestMakeFuzzRecoverThenDiscardPasses")
+		runMakeFuzzTarget(spyFuzzRecDisc, func(at *T) {
+			_ = Bool().Draw(at, "b")
+			defer func() {
+				if r := recover(); r != nil {
+					at.Discard("fuzz-recovered-panic")
+				}
+			}()
+			panic("expected-fuzz-panic")
+		}, []byte{1})
+		spyFuzzRecDisc.requirePass(t)
+
+		spyRecFatalf := newSpyTB(t, "TestCheckRecoverThenFatalfNoPhantomNilPanic")
+		Check(spyRecFatalf, func(at *T) {
+			_ = Bool().Draw(at, "b")
+			at.OnFailure(func() string {
+				defer func() {
+					if r := recover(); r != nil {
+						runtime.Goexit()
+					}
+				}()
+				panic("onfailure-recovered-before-goexit")
+			})
+			defer func() {
+				if r := recover(); r != nil {
+					at.Fatalf("caught expected panic: %v", r)
+				}
+			}()
+			panic("boom-val")
+		}, WithChecks(5), WithShrinkTrials(0), WithEnv(nil))
+		msgRecFatalf := spyRecFatalf.requireFail(t, spyFailProperty,
+			"caught expected panic: boom-val",
+			"on-failure callback exited via runtime.Goexit()",
+		)
+		if strings.Contains(msgRecFatalf, "panic: <nil>") {
+			t.Fatalf("recover()+Fatalf/Goexit fabricated phantom panic: <nil>:\n%s", msgRecFatalf)
+		}
+
+		// Cleanup calling at.Discard after prop(at) panicked MUST still fail with the primary panic!
+		spyPanicCleanDisc := newSpyTB(t, "TestCheckPanicThenCleanupDiscardPreservesPrimaryPanic")
+		Check(spyPanicCleanDisc, func(at *T) {
+			_ = Bool().Draw(at, "b")
+			at.Cleanup(func() { at.Discard("cleanup-discard-after-panic") })
+			panic("primary-panic-before-cleanup-discard")
+		}, WithChecks(5), WithShrinkTrials(0), WithEnv(nil))
+		spyPanicCleanDisc.requireFail(t, spyFailProperty, "panic: primary-panic-before-cleanup-discard")
+
+		// Deep recursive call stack (> 128 frames) exercises collectCallerPCs geometric doubling
+		// (64 -> 128 -> 256) and preserves trialAnchorBoundary resolution at the base of the stack:
+		var runAtDepth func(at *T, depth int)
+		runAtDepth = func(at *T, depth int) {
+			if depth > 0 {
+				runAtDepth(at, depth-1)
+				return
+			}
+			d := NewDriver([]Operation[int, *int]{
+				Op("DeepTick", func(m *int) { *m++ }, func(_ *T, s *int) { *s++ }),
+			}, WithSteps(0, 2))
+			m, s := 0, 0
+			d.Run(at, &m, &s)
+		}
+		spyDeepStack := newSpyTB(t, "TestDeepRecursiveStackGeometricPCCollection")
+		Check(spyDeepStack, func(at *T) {
+			v := Range(0, 4).Draw(at, "v")
+			runAtDepth(at, 160)
+			if v == 4 {
+				at.Discard("deep-discard")
+			}
+		}, WithChecks(10), WithSeed(77), WithEnv(nil))
+		spyDeepStack.requirePass(t)
 	}
 
 	// Outer TB SkipNow() inside standalone runWithExecutorTB MUST NOT fire OnFailure callbacks!
@@ -697,7 +904,7 @@ func TestHealthCheckCoverageGateAndStrictReplayFaultMatrix(t *testing.T) {
 	Check(sZeroDiscDrv0, func(at *T) {
 		if discDrv0Once {
 			discDrv0Once = false
-			_ = at.noteDriverPhase("disc_drv0:1", 0)
+			_ = at.noteDriverPhase("disc_drv0:1", nil, 0)
 			// Simulate a retry-cap discard so root is not marked exhausted while 0 .Draw calls run on passing trials.
 			at.mu.Lock()
 			at.filterCapDiscard = true
@@ -719,7 +926,7 @@ func TestHealthCheckCoverageGateAndStrictReplayFaultMatrix(t *testing.T) {
 	drvSite := "fault_drv:1"
 	sDrvZeroMaxOK := newSpyTB(t, "DriverMaxZeroOK")
 	Check(sDrvZeroMaxOK, func(at *T) {
-		_ = at.noteDriverPhase(drvSite, 0)
+		_ = at.noteDriverPhase(drvSite, nil, 0)
 	}, WithChecks(3), WithEnv(nil))
 	sDrvZeroMaxOK.requirePass(t)
 
@@ -735,32 +942,55 @@ func TestHealthCheckCoverageGateAndStrictReplayFaultMatrix(t *testing.T) {
 	//    and per-trial dynamic MaxSteps upgrading from 0 on trial #0 to >0 with 0 executed ops MUST fail!).
 	sStVacFail := newSpyTB(t, "StatefulVacFail")
 	Check(sStVacFail, func(at *T) {
-		p1 := at.noteDriverPhase(drvSite, 5)
+		p1 := at.noteDriverPhase(drvSite, nil, 5)
 		at.noteDriverStepExecuted(p1, "push")
-		_ = at.noteDriverPhase("other_drv:1", 0) // distinct driver site must not increment drvSite's ordinal!
-		_ = at.noteDriverPhase(drvSite, 7)       // phase #2 of drvSite with 0 executed ops!
+		_ = at.noteDriverPhase("other_drv:1", nil, 0) // distinct driver site must not increment drvSite's ordinal!
+		_ = at.noteDriverPhase(drvSite, nil, 7)       // phase #2 of drvSite with 0 executed ops!
 		at.noteDriverOpIneligible("pop")
 	}, WithChecks(3), WithEnv(nil))
 	sStVacFail.requireFail(t, spyFailHealthStatefulVacuity, "Driver phase #2 (MaxSteps=7)")
 
-	sStVacDiscOps := newSpyTB(t, "StatefulVacDiscardedOpsNotCounted")
+	// Applicable operations executed ONLY on discarded trials MUST NOT satisfy stateful-vacuity ("executes zero
+	// applicable operations across non-discarded trials (matching REQ-state-stats)" per REQ-run-healthcheck),
+	// whereas executing >= 1 applicable operation on at least one non-discarded trial satisfies stateful-vacuity
+	// while keeping discarded trials excluded from Stats.Driver.Executed.
+	sStVacOnlyDiscOps := newSpyTB(t, "StatefulVacOnlyDiscardedOpsStillFails")
 	firstDrvTrial := true
-	Check(sStVacDiscOps, func(at *T) {
+	stOnlyDiscOps := Check(sStVacOnlyDiscOps, func(at *T) {
 		_ = intG.Draw(at, "x")
-		p := at.noteDriverPhase(drvSite, 5)
+		p := at.noteDriverPhase(drvSite, nil, 5)
 		if firstDrvTrial {
 			firstDrvTrial = false
 			at.noteDriverStepExecuted(p, "push")
 			at.Discard("drop-after-step")
 		}
 	}, WithChecks(3), WithEnv(nil))
-	sStVacDiscOps.requireFail(t, spyFailHealthStatefulVacuity)
+	sStVacOnlyDiscOps.requireFail(t, spyFailHealthStatefulVacuity, "Driver phase #1 (MaxSteps=5)")
+	if len(stOnlyDiscOps.Driver.Executed) != 0 {
+		t.Fatalf("discarded trial leaked into Stats.Driver.Executed: %+v", stOnlyDiscOps.Driver)
+	}
+
+	sStVacNonDiscOps := newSpyTB(t, "StatefulVacNonDiscardedOpsSatisfy")
+	discTrialNum := 0
+	stDiscOps := Check(sStVacNonDiscOps, func(at *T) {
+		discTrialNum++
+		_ = intG.Draw(at, "x")
+		p := at.noteDriverPhase(drvSite, nil, 5)
+		at.noteDriverStepExecuted(p, "push")
+		if discTrialNum == 1 {
+			at.Discard("drop-first-after-step")
+		}
+	}, WithChecks(3), WithEnv(nil))
+	sStVacNonDiscOps.requirePass(t)
+	if stDiscOps.Driver.Executed["push"] != 3 {
+		t.Fatalf("expected exact 3 non-discarded executed steps, got %+v", stDiscOps.Driver)
+	}
 
 	sStVacCondDisc := newSpyTB(t, "StatefulVacConditionalAlwaysDiscards")
 	Check(sStVacCondDisc, func(at *T) {
 		b := testBoolGen(0.5).Draw(at, "b")
 		if b {
-			_ = at.noteDriverPhase(drvSite, 5)
+			_ = at.noteDriverPhase(drvSite, nil, 5)
 			at.Discard("zero-eligible-below-minSteps")
 		}
 	}, WithChecks(4), WithEnv(nil))
@@ -773,7 +1003,7 @@ func TestHealthCheckCoverageGateAndStrictReplayFaultMatrix(t *testing.T) {
 		_ = intG.Draw(at, "x")
 		// Freshly constructed string value per trial simulating per-trial NewDriver/WithInvariant at one site.
 		perTrialSite := fmt.Sprintf("per_trial_site:%d", 42)
-		p := at.noteDriverPhase(perTrialSite, 5)
+		p := at.noteDriverPhase(perTrialSite, nil, 5)
 		if perTrialCall > 1 {
 			at.noteDriverStepExecuted(p, "push")
 		}
@@ -789,15 +1019,15 @@ func TestHealthCheckCoverageGateAndStrictReplayFaultMatrix(t *testing.T) {
 		if dynMaxCall > 1 {
 			maxS = 6
 		}
-		_ = at.noteDriverPhase("dyn_max_site:1", maxS)
+		_ = at.noteDriverPhase("dyn_max_site:1", nil, maxS)
 	}, WithChecks(3), WithEnv(nil))
 	sStVacDynMaxFail.requireFail(t, spyFailHealthStatefulVacuity, "Driver phase #1 (MaxSteps=6)")
 
 	sStVacOK := newSpyTB(t, "StatefulVacOK")
 	stDrv := Check(sStVacOK, func(at *T) {
 		_ = intG.Draw(at, "x")
-		p := at.noteDriverPhase(drvSite, 5)
-		_ = at.noteDriverPhase(drvSite, 8)
+		p := at.noteDriverPhase(drvSite, nil, 5)
+		_ = at.noteDriverPhase(drvSite, nil, 8)
 		at.noteDriverStepExecuted(p, "push")
 		at.noteDriverStepExecuted(1, "push")
 		at.noteDriverOpIneligible("pop")
@@ -1822,4 +2052,1914 @@ func TestGeneratorAndOptionPanicPreconditionMatrix(t *testing.T) {
 		Check(spyDisc, dc.gen, WithChecks(5), WithEnv(nil))
 		spyDisc.requireFail(t, spyFailHealthDiscardExhaustion, dc.want)
 	}
+}
+
+func TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix(t *testing.T) {
+	noopModel := func(*int) {}
+	noopModelOut := func(*int) int { return 0 }
+	noopExec := func(*T, *int) {}
+	noopExecOut := func(*T, *int, int) {}
+	noopGen := func(*int) *Gen[int] { return Just(1) }
+	noopModelIn := func(*int, int) {}
+	noopModelInOut := func(*int, int) int { return 0 }
+	noopExecIn := func(*T, *int, int) {}
+	noopExecInOut := func(*T, *int, int, int) {}
+
+	// 1. Operation constructor & nil-receiver panics.
+	assertPanics(t, "Op empty name", func() { _ = Op("", noopModel, noopExec) }, "Op requires non-empty name")
+	assertPanics(t, "Op nil modelFn", func() { _ = Op[int, *int]("A", nil, noopExec) }, "Op requires non-nil modelFn")
+	assertPanics(t, "Op nil execFn", func() { _ = Op[int, *int]("A", noopModel, nil) }, "Op requires non-nil execFn")
+
+	assertPanics(t, "OpOut empty name", func() { _ = OpOut("", noopModelOut, noopExecOut) }, "OpOut requires non-empty name")
+	assertPanics(t, "OpOut nil modelFn", func() { _ = OpOut[int, *int, int]("A", nil, noopExecOut) }, "OpOut requires non-nil modelFn")
+	assertPanics(t, "OpOut nil execFn", func() { _ = OpOut[int, *int, int]("A", noopModelOut, nil) }, "OpOut requires non-nil execFn")
+
+	assertPanics(t, "OpIn empty name", func() { _ = OpIn("", noopGen, noopModelIn, noopExecIn) }, "OpIn requires non-empty name")
+	assertPanics(t, "OpIn nil genFn", func() { _ = OpIn[int, *int, int]("A", nil, noopModelIn, noopExecIn) }, "OpIn requires non-nil genFn")
+	assertPanics(t, "OpIn nil modelFn", func() { _ = OpIn[int, *int, int]("A", noopGen, nil, noopExecIn) }, "OpIn requires non-nil modelFn")
+	assertPanics(t, "OpIn nil execFn", func() { _ = OpIn[int, *int, int]("A", noopGen, noopModelIn, nil) }, "OpIn requires non-nil execFn")
+
+	assertPanics(t, "OpInOut empty name", func() { _ = OpInOut("", noopGen, noopModelInOut, noopExecInOut) }, "OpInOut requires non-empty name")
+	assertPanics(t, "OpInOut nil genFn", func() { _ = OpInOut[int, *int, int, int]("A", nil, noopModelInOut, noopExecInOut) }, "OpInOut requires non-nil genFn")
+	assertPanics(t, "OpInOut nil modelFn", func() { _ = OpInOut[int, *int, int, int]("A", noopGen, nil, noopExecInOut) }, "OpInOut requires non-nil modelFn")
+	assertPanics(t, "OpInOut nil execFn", func() { _ = OpInOut[int, *int, int, int]("A", noopGen, noopModelInOut, nil) }, "OpInOut requires non-nil execFn")
+
+	var nilUnit *UnitOp[int, *int]
+	var nilInput *InputOp[int, *int, int]
+	zeroUnitPtr := &UnitOp[int, *int]{}
+	zeroInputPtr := &InputOp[int, *int, int]{}
+	zeroGenPtr := &Gen[int]{}
+	assertPanics(t, "nil UnitOp.Weight", func() { _ = nilUnit.Weight(1) }, "UnitOp.Weight called on nil")
+	assertPanics(t, "nil UnitOp.Pre", func() { _ = nilUnit.Pre(nil) }, "UnitOp.Pre called on nil")
+	assertPanics(t, "nil UnitOp.Call", func() { _ = nilUnit.Call() }, "UnitOp.Call called on nil")
+	assertPanics(t, "zero UnitOp.Weight", func() { _ = zeroUnitPtr.Weight(1) }, "UnitOp.Weight called on nil or uninitialized")
+	assertPanics(t, "zero UnitOp.Pre", func() { _ = zeroUnitPtr.Pre(nil) }, "UnitOp.Pre called on nil or uninitialized")
+	assertPanics(t, "zero UnitOp.Call", func() { _ = zeroUnitPtr.Call() }, "UnitOp.Call called on nil or uninitialized")
+	assertPanics(t, "nil InputOp.Weight", func() { _ = nilInput.Weight(1) }, "InputOp.Weight called on nil")
+	assertPanics(t, "nil InputOp.Pre", func() { _ = nilInput.Pre(nil) }, "InputOp.Pre called on nil")
+	assertPanics(t, "nil InputOp.Format", func() { _ = nilInput.Format(nil) }, "InputOp.Format called on nil")
+	assertPanics(t, "nil InputOp.Call", func() { _ = nilInput.Call(1) }, "InputOp.Call called on nil")
+	assertPanics(t, "zero InputOp.Weight", func() { _ = zeroInputPtr.Weight(1) }, "InputOp.Weight called on nil or uninitialized")
+	assertPanics(t, "zero InputOp.Pre", func() { _ = zeroInputPtr.Pre(nil) }, "InputOp.Pre called on nil or uninitialized")
+	assertPanics(t, "zero InputOp.Format", func() { _ = zeroInputPtr.Format(nil) }, "InputOp.Format called on nil or uninitialized")
+	assertPanics(t, "zero InputOp.Call", func() { _ = zeroInputPtr.Call(1) }, "InputOp.Call called on nil or uninitialized")
+
+	// Zero-value &Gen[int]{} pointer rejected everywhere a nil *Gen is rejected!
+	assertPanics(t, "zero Gen.Draw", func() { zeroGenPtr.Draw(nil, "x") }, "Draw called on nil or uninitialized *Gen")
+	assertPanics(t, "zero Gen.Filter", func() { _ = zeroGenPtr.Filter(func(int) bool { return true }) }, "Filter called on nil or uninitialized *Gen")
+	assertPanics(t, "Slice zero Gen", func() { _ = Slice(zeroGenPtr, 0, 2) }, "Slice requires non-nil element *Gen")
+	assertPanics(t, "UniqueSlice zero Gen", func() { _ = UniqueSlice(zeroGenPtr, 0, 2) }, "UniqueSlice requires non-nil element *Gen")
+	assertPanics(t, "MapOf zero key Gen", func() { _ = MapOf(zeroGenPtr, Just(1), 0, 2) }, "MapOf requires non-nil key *Gen")
+	assertPanics(t, "MapOf zero val Gen", func() { _ = MapOf(Just(1), zeroGenPtr, 0, 2) }, "MapOf requires non-nil value *Gen")
+	assertPanics(t, "Alt zero Gen", func() { _ = Alt(1, zeroGenPtr) }, "Alt requires non-nil *Gen")
+	assertPanics(t, "OneOf zero Gen", func() { _ = OneOf(Just(1), zeroGenPtr) }, "OneOf received nil *Gen")
+	assertPanics(t, "Map zero Gen", func() { _ = Map(zeroGenPtr, func(v int) int { return v }) }, "Map requires non-nil *Gen")
+	assertPanics(t, "AssertShrinks zero Gen", func() {
+		AssertShrinks(newSpyTB(t, "ZeroGenAS"), zeroGenPtr, func(int) bool { return true }, func(int) bool { return true })
+	}, "AssertShrinks requires non-nil *Gen")
+	spyZeroDef := newSpyTB(t, "TestDeferredZeroStructGenReturn")
+	Check(spyZeroDef, func(at *T) {
+		_ = Deferred(func() *Gen[int] { return zeroGenPtr }).Draw(at, "zd")
+	}, WithChecks(1), WithShrinkTrials(0), WithEnv(nil))
+	spyZeroDef.requireFail(t, spyFailProperty, "panic: assay: Deferred callback returned nil *Gen")
+
+	zeroGenOp := OpIn("ZeroStructGen", func(*int) *Gen[int] { return zeroGenPtr }, noopModelIn, noopExecIn)
+	zeroGenDrv := NewDriver([]Operation[int, *int]{zeroGenOp}, WithSteps(1, 1))
+	spyZeroGenOp := newSpyTB(t, "TestDriverZeroStructGenFn")
+	Check(spyZeroGenOp, zeroGenDrv.Property(func() int { return 0 }, func(*T) *int { v := 0; return &v }),
+		WithChecks(1), WithShrinkTrials(0), WithEnv(nil))
+	spyZeroGenOp.requireFail(t, spyFailProperty, `panic: assay: operation "ZeroStructGen" genFn returned nil *Gen`)
+
+	// genFn(&m) returning nil *Gen at generation time panics loudly in both Run and GenPlan.
+	nilGenOp := OpIn("NilGen", func(*int) *Gen[int] { return nil }, noopModelIn, noopExecIn)
+	nilGenDrv := NewDriver([]Operation[int, *int]{nilGenOp}, WithSteps(1, 1))
+	spyNilGenRun := newSpyTB(t, "TestDriverNilGenFnRun")
+	Check(spyNilGenRun, nilGenDrv.Property(func() int { return 0 }, func(*T) *int { v := 0; return &v }),
+		WithChecks(1), WithShrinkTrials(0), WithEnv(nil))
+	spyNilGenRun.requireFail(t, spyFailProperty, `panic: assay: operation "NilGen" genFn returned nil *Gen`)
+
+	spyNilGenPlan := newSpyTB(t, "TestDriverNilGenFnPlan")
+	Check(spyNilGenPlan, func(at *T) {
+		_ = nilGenDrv.GenPlan(func() int { return 0 }).Draw(at, "p")
+	}, WithChecks(1), WithShrinkTrials(0), WithEnv(nil))
+	spyNilGenPlan.requireFail(t, spyFailProperty, `panic: assay: operation "NilGen" genFn returned nil *Gen`)
+
+	// 2. WithSteps, NewDriver, WithInvariant, and entry-point nil panics + uint64 weight sum positive control.
+	assertPanics(t, "WithSteps min < 0", func() { _ = WithSteps(-1, 5) }, "WithSteps requires 0 <= min <= max")
+	assertPanics(t, "WithSteps max < min", func() { _ = WithSteps(5, 4) }, "WithSteps requires 0 <= min <= max")
+
+	validOp := Op("Inc", func(m *int) { *m++ }, func(_ *T, s *int) { *s++ })
+	assertPanics(t, "NewDriver nil option", func() {
+		_ = NewDriver([]Operation[int, *int]{validOp}, nil)
+	}, "nil DriverOption")
+	assertPanics(t, "NewDriver empty ops", func() {
+		_ = NewDriver[int, *int](nil)
+	}, "NewDriver requires at least one Operation")
+	assertPanics(t, "NewDriver untyped nil op", func() {
+		_ = NewDriver([]Operation[int, *int]{validOp, nil})
+	}, "NewDriver received nil Operation")
+	assertPanics(t, "NewDriver typed nil UnitOp", func() {
+		_ = NewDriver([]Operation[int, *int]{validOp, nilUnit})
+	}, "NewDriver received nil Operation")
+	assertPanics(t, "NewDriver typed nil InputOp", func() {
+		_ = NewDriver([]Operation[int, *int]{validOp, nilInput})
+	}, "NewDriver received nil Operation")
+	assertPanics(t, "NewDriver zero-value &UnitOp{}", func() {
+		_ = NewDriver([]Operation[int, *int]{validOp, zeroUnitPtr})
+	}, "NewDriver received nil Operation")
+	assertPanics(t, "NewDriver zero-value &InputOp{}", func() {
+		_ = NewDriver([]Operation[int, *int]{validOp, zeroInputPtr})
+	}, "NewDriver received nil Operation")
+	assertPanics(t, "NewDriver duplicate op name", func() {
+		_ = NewDriver([]Operation[int, *int]{validOp, Op("Inc", noopModel, noopExec)})
+	}, `duplicate operation name "Inc"`)
+	assertPanics(t, "NewDriver zero total weight", func() {
+		_ = NewDriver([]Operation[int, *int]{validOp.Weight(0), Op("B", noopModel, noopExec).Weight(0)})
+	}, "NewDriver requires positive total operation weight")
+
+	// Paired positive control: 4 ops each with weight 1<<30 sum to 1<<32 (0 mod 2^32, > 0 in uint64) and MUST NOT panic!
+	heavyDrv := NewDriver([]Operation[int, *int]{
+		Op("H1", noopModel, noopExec).Weight(1 << 30),
+		Op("H2", noopModel, noopExec).Weight(1 << 30),
+		Op("H3", noopModel, noopExec).Weight(1 << 30),
+		Op("H4", noopModel, noopExec).Weight(1 << 30),
+	}, WithSteps(1, 1))
+	spyHeavyDrv := newSpyTB(t, "TestDriverUint64TotalWeightNoWrap")
+	Check(spyHeavyDrv, heavyDrv.Property(func() int { return 0 }, func(*T) *int { v := 0; return &v }),
+		MustExhaust(4), WithEnv(nil))
+	spyHeavyDrv.requirePass(t)
+
+	validDrv := NewDriver([]Operation[int, *int]{validOp}, WithSteps(1, 2))
+	var nilDrv *Driver[int, *int]
+	zeroDrvPtr := &Driver[int, *int]{}
+	assertPanics(t, "WithInvariant nil drv", func() {
+		_ = WithInvariant(nilDrv, func(m *int) int { return *m }, func(*T, *int, int) {})
+	}, "WithInvariant called on nil or uninitialized *Driver")
+	assertPanics(t, "WithInvariant zero &Driver{}", func() {
+		_ = WithInvariant(zeroDrvPtr, func(m *int) int { return *m }, func(*T, *int, int) {})
+	}, "WithInvariant called on nil or uninitialized *Driver")
+	assertPanics(t, "WithInvariant nil snapFn", func() {
+		_ = WithInvariant[int, *int, int](validDrv, nil, func(*T, *int, int) {})
+	}, "WithInvariant requires non-nil snapFn")
+	assertPanics(t, "WithInvariant nil checkFn", func() {
+		_ = WithInvariant[int, *int, int](validDrv, func(m *int) int { return *m }, nil)
+	}, "WithInvariant requires non-nil checkFn")
+
+	var leakedT *T
+	spyLeak := newSpyTB(t, "CaptureInactiveTForDriver")
+	Check(spyLeak, func(at *T) {
+		leakedT = at
+		_ = Bool().Draw(at, "b")
+	}, WithChecks(1), WithEnv(nil))
+	spyLeak.requirePass(t)
+
+	m0, s0 := 0, 0
+	assertPanics(t, "nil Driver.Run", func() { nilDrv.Run(leakedT, &m0, &s0) }, "Driver.Run called on nil")
+	assertPanics(t, "zero &Driver{}.Run", func() { zeroDrvPtr.Run(leakedT, &m0, &s0) }, "Driver.Run called on nil or uninitialized")
+	assertPanics(t, "Driver.Run nil T", func() { validDrv.Run(nil, &m0, &s0) }, "Driver.Run requires non-nil *T")
+	assertPanics(t, "Driver.Run nil model", func() { validDrv.Run(leakedT, nil, &s0) }, "Driver.Run requires non-nil model")
+	assertPanics(t, "Driver.Run inactive T", func() { validDrv.Run(leakedT, &m0, &s0) }, "Driver.Run called on inactive *T")
+
+	assertPanics(t, "nil Driver.Property", func() {
+		_ = nilDrv.Property(func() int { return 0 }, func(*T) *int { return &s0 })
+	}, "Driver.Property called on nil")
+	assertPanics(t, "zero &Driver{}.Property", func() {
+		_ = zeroDrvPtr.Property(func() int { return 0 }, func(*T) *int { return &s0 })
+	}, "Driver.Property called on nil or uninitialized")
+	assertPanics(t, "Driver.Property nil newModel", func() {
+		_ = validDrv.Property(nil, func(*T) *int { return &s0 })
+	}, "Driver.Property requires non-nil newModel")
+	assertPanics(t, "Driver.Property nil newSUT", func() {
+		_ = validDrv.Property(func() int { return 0 }, nil)
+	}, "Driver.Property requires non-nil newSUT")
+	validProp := validDrv.Property(func() int { return 0 }, func(*T) *int { return &s0 })
+	assertPanics(t, "Driver.Property(nil *T)", func() { validProp(nil) }, "Driver.Property invoked with nil *T")
+	assertPanics(t, "Driver.Property(inactive *T)", func() { validProp(leakedT) }, "Driver.Property called on inactive *T")
+
+	assertPanics(t, "nil Driver.GenPlan", func() { _ = nilDrv.GenPlan(func() int { return 0 }) }, "Driver.GenPlan called on nil")
+	assertPanics(t, "zero &Driver{}.GenPlan", func() { _ = zeroDrvPtr.GenPlan(func() int { return 0 }) }, "Driver.GenPlan called on nil or uninitialized")
+	assertPanics(t, "Driver.GenPlan nil newModel", func() { _ = validDrv.GenPlan(nil) }, "Driver.GenPlan requires non-nil newModel")
+
+	assertPanics(t, "nil Driver.Replay", func() { nilDrv.Replay(spyLeak, &m0, &s0) }, "Driver.Replay called on nil")
+	assertPanics(t, "zero &Driver{}.Replay", func() { zeroDrvPtr.Replay(spyLeak, &m0, &s0) }, "Driver.Replay called on nil or uninitialized")
+	assertPanics(t, "Driver.Replay nil TB", func() { validDrv.Replay(nil, &m0, &s0) }, "Driver.Replay requires non-nil TB")
+	assertPanics(t, "Driver.Replay nil model", func() { validDrv.Replay(spyLeak, nil, &s0) }, "Driver.Replay requires non-nil model")
+	assertPanics(t, "Driver.Replay inactive *T", func() { validDrv.Replay(leakedT, &m0, &s0) }, "Driver callback invoked with nil or inactive *assay.T")
+
+	assertPanics(t, "Plan.CheckInit nil TB", func() { (Plan[int, *int]{}).CheckInit(nil, &s0) }, "non-nil TB")
+	assertPanics(t, "Plan.Run nil TB", func() { (Plan[int, *int]{}).Run(nil, &s0) }, "non-nil TB")
+	assertPanics(t, "Step.Exec nil TB", func() { (Step[int, *int]{}).Exec(nil, &s0) }, "Step.Exec requires non-nil TB")
+	assertPanics(t, "zero-value Step.Exec", func() { (Step[int, *int]{}).Exec(newSpyTB(t, "ZeroStep"), &s0) }, "Step.Exec called on zero-value Step")
+
+	// Typed-nil (*T)(nil) passed as TB interface to Step.Exec, Plan.CheckInit, Plan.Run, and Driver.Replay
+	// MUST panic with the clean inactive/nil *assay.T message rather than nil-dereferencing at.standalone!
+	var typedNilAssayTB TB = (*T)(nil)
+	var livePlanForNil Plan[int, *int]
+	spyBuildLive := newSpyTB(t, "BuildLivePlanForTypedNilTB")
+	Check(spyBuildLive, func(at *T) {
+		livePlanForNil = validDrv.GenPlan(func() int { return 0 }).Draw(at, "lp")
+	}, WithChecks(1), WithEnv(nil))
+	spyBuildLive.requirePass(t)
+	liveStepForNil := livePlanForNil.Steps()[0]
+	assertPanics(t, "Step.Exec typed-nil *T", func() {
+		liveStepForNil.Exec(typedNilAssayTB, &s0)
+	}, "Driver callback invoked with nil or inactive *assay.T")
+	assertPanics(t, "Plan.CheckInit typed-nil *T", func() {
+		livePlanForNil.CheckInit(typedNilAssayTB, &s0)
+	}, "Driver callback invoked with nil or inactive *assay.T")
+	assertPanics(t, "Plan.Run typed-nil *T", func() {
+		livePlanForNil.Run(typedNilAssayTB, &s0)
+	}, "Driver callback invoked with nil or inactive *assay.T")
+	assertPanics(t, "Driver.Replay typed-nil *T", func() {
+		validDrv.Replay(typedNilAssayTB, &m0, &s0)
+	}, "Driver callback invoked with nil or inactive *assay.T")
+
+	// 3. Driver.Replay contract refusals & immediate halt on zero-value, foreign, modified-copy Call,
+	// or false Pre(&m) — verified on BOTH standalone TB and active *assay.T inside Check!
+	regUnit := Op("Open", func(m *int) { *m = 1 }, func(_ *T, s *int) { *s++ }).
+		Pre(func(m *int) bool { return *m == 0 })
+	regInput := OpIn("Add", func(*int) *Gen[int] { return Just(1) }, func(m *int, v int) { *m += v }, func(_ *T, s *int, v int) { *s += v }).
+		Pre(func(m *int) bool { return *m > 0 })
+	foreignSameName := Op("Open", func(m *int) { *m = 1 }, func(_ *T, s *int) { *s++ })
+	repDrv := NewDriver([]Operation[int, *int]{regUnit, regInput})
+
+	badCalls := []struct {
+		name  string
+		calls []Call[int, *int]
+		want  string
+	}{
+		{"zero_call", []Call[int, *int]{{}, regUnit.Call()}, "not a registered operation"},
+		{"foreign_same_name", []Call[int, *int]{foreignSameName.Call(), regInput.Call(5)}, "not a registered operation"},
+		{"modified_unit_weight", []Call[int, *int]{regUnit.Weight(2).Call(), regInput.Call(5)}, "not a registered operation"},
+		{"modified_unit_pre", []Call[int, *int]{regUnit.Pre(nil).Call(), regInput.Call(5)}, "not a registered operation"},
+		{"modified_input_weight", []Call[int, *int]{regUnit.Call(), regInput.Weight(3).Call(5)}, "not a registered operation"},
+		{"modified_input_pre", []Call[int, *int]{regUnit.Call(), regInput.Pre(nil).Call(5)}, "not a registered operation"},
+		{"modified_input_format", []Call[int, *int]{regUnit.Call(), regInput.Format(strconv.Itoa).Call(5)}, "not a registered operation"},
+		{"violated_pre", []Call[int, *int]{regInput.Call(5), regUnit.Call()}, "violated precondition Pre(&m)"},
+	}
+	for _, bc := range badCalls {
+		wantExec := 0
+		if strings.HasPrefix(bc.name, "modified_input_") {
+			wantExec = 1 // step 0 (regUnit) runs; step 1 fails contract & halts immediately!
+		}
+		// Standalone TB (plus an extra trailing regInput.Call(99) to prove immediate halt even if outer TB doesn't Goexit):
+		seq := append(slices.Clone(bc.calls), regInput.Call(99))
+		stSpy := newSpyTB(t, "ReplayRefusalStandalone_"+bc.name)
+		var stDone sync.WaitGroup
+		stDone.Add(1)
+		stSUT := 0
+		go func() {
+			defer stDone.Done()
+			m := 0
+			repDrv.Replay(stSpy, &m, &stSUT, seq...)
+		}()
+		stDone.Wait()
+		stSpy.requireFail(t, spyFailContract, bc.want)
+		if stSUT != wantExec {
+			t.Fatalf("standalone Replay %s executed SUT=%d after refusal, want exact %d", bc.name, stSUT, wantExec)
+		}
+
+		// Active *assay.T inside Check (must fail as non-shrinkable contract error):
+		actSpy := newSpyTB(t, "ReplayRefusalActive_"+bc.name)
+		actSUT := 0
+		st := Check(actSpy, func(at *T) {
+			_ = Range(1, 100).Draw(at, "noise")
+			m := 0
+			actSUT = 0
+			repDrv.Replay(at, &m, &actSUT, seq...)
+		}, WithChecks(5), WithEnv(nil))
+		actSpy.requireFail(t, spyFailContract, bc.want)
+		if st.ShrinkTrials != 0 || actSUT != wantExec {
+			t.Fatalf("active Replay %s shrunk (%d) or continued executing (sut=%d, want %d)",
+				bc.name, st.ShrinkTrials, actSUT, wantExec)
+		}
+	}
+
+	// 4. Uniform draw-free & discard-free executor guard across ALL 4 modes (Run, Property, GenPlan, Replay),
+	// inside BOTH execFn and checkFn, forbidding Draw, Discard, Driver.Run, and Driver.Property!
+	type forbiddenAction struct {
+		name string
+		fn   func(*T)
+		want string
+	}
+	forbiddenActions := []forbiddenAction{
+		{"Draw", func(et *T) { _ = Bool().Draw(et, "illegal") }, "Draw is forbidden inside Driver executor or invariant callback"},
+		{"Discard", func(et *T) { et.Discard("illegal") }, "Discard is forbidden inside Driver executor or invariant callback"},
+		{"DriverRun", func(et *T) { m, s := 0, 0; validDrv.Run(et, &m, &s) }, "Driver.Run is forbidden inside Driver executor or invariant callback"},
+		{"DriverProperty", func(et *T) { validProp(et) }, "Driver.Property is forbidden inside Driver executor or invariant callback"},
+	}
+	for _, fa := range forbiddenActions {
+		for _, inInvariant := range []bool{false, true} {
+			mkGuardedDrv := func() (*Driver[int, *int], *UnitOp[int, *int]) {
+				op := Op("Step", func(m *int) { *m++ }, func(et *T, s *int) {
+					if !inInvariant {
+						fa.fn(et)
+					}
+					*s++
+				})
+				d := NewDriver([]Operation[int, *int]{op}, WithSteps(1, 1))
+				if inInvariant {
+					d = WithInvariant(d, func(m *int) int { return *m }, func(et *T, _ *int, snap int) {
+						if snap == 1 {
+							fa.fn(et)
+						}
+					})
+				}
+				return d, op
+			}
+			d, op := mkGuardedDrv()
+
+			// (a) Run
+			spyG1 := newSpyTB(t, fmt.Sprintf("Guard_Run_%s_inv%v", fa.name, inInvariant))
+			Check(spyG1, func(at *T) { m, s := 0, 0; d.Run(at, &m, &s) }, WithChecks(3), WithEnv(nil))
+			spyG1.requireFail(t, spyFailContract, fa.want)
+
+			// (b) Property
+			spyG2 := newSpyTB(t, fmt.Sprintf("Guard_Prop_%s_inv%v", fa.name, inInvariant))
+			Check(spyG2, d.Property(func() int { return 0 }, func(*T) *int { s := 0; return &s }), WithChecks(3), WithEnv(nil))
+			spyG2.requireFail(t, spyFailContract, fa.want)
+
+			// (c) GenPlan -> Plan.Run (active *T and standalone TB)
+			var capturedPlan Plan[int, *int]
+			spyG3 := newSpyTB(t, fmt.Sprintf("Guard_GenPlan_%s_inv%v", fa.name, inInvariant))
+			Check(spyG3, func(at *T) {
+				capturedPlan = d.GenPlan(func() int { return 0 }).Draw(at, "p")
+				s := 0
+				capturedPlan.Run(at, &s)
+			}, WithChecks(3), WithEnv(nil))
+			spyG3.requireFail(t, spyFailContract, fa.want)
+
+			spyG3St := newSpyTB(t, fmt.Sprintf("Guard_GenPlanStandalone_%s_inv%v", fa.name, inInvariant))
+			var wgSt sync.WaitGroup
+			wgSt.Add(1)
+			go func() {
+				defer wgSt.Done()
+				s := 0
+				capturedPlan.Run(spyG3St, &s)
+			}()
+			wgSt.Wait()
+			spyG3St.requireFail(t, spyFailContract, fa.want)
+
+			// (d) Replay (active *T and standalone TB)
+			spyG4 := newSpyTB(t, fmt.Sprintf("Guard_Replay_%s_inv%v", fa.name, inInvariant))
+			Check(spyG4, func(at *T) {
+				_ = Just(0).Draw(at, "a")
+				m, s := 0, 0
+				d.Replay(at, &m, &s, op.Call())
+			}, WithChecks(3), WithEnv(nil))
+			spyG4.requireFail(t, spyFailContract, fa.want)
+
+			spyG4St := newSpyTB(t, fmt.Sprintf("Guard_ReplayStandalone_%s_inv%v", fa.name, inInvariant))
+			wgSt.Add(1)
+			go func() {
+				defer wgSt.Done()
+				m, s := 0, 0
+				d.Replay(spyG4St, &m, &s, op.Call())
+			}()
+			wgSt.Wait()
+			spyG4St.requireFail(t, spyFailContract, fa.want)
+		}
+	}
+
+	// Standalone TB bridge across Plan.Run & Replay: OnFailure registered in step 0 fires when step 1 fails,
+	// empty Event/Classify/Target/Verdict arguments panic, and valid Event/Classify/Target/Verdict/FlushRepro no-op cleanly!
+	bridgeOp0 := Op("Setup", func(m *int) { *m = 1 }, func(et *T, _ *int) {
+		et.Event("ev")
+		et.Classify("cls", true)
+		et.Target("tgt", 42)
+		et.Verdict("verd")
+		et.FlushRepro()
+		et.OnFailure(func() string { return "step0-onfailure-diagnostic" })
+	})
+	bridgeOp1 := Op("FailStep", func(m *int) { *m = 2 }, func(et *T, _ *int) {
+		et.Errorf("step1-boom")
+	})
+	bridgeDrv := NewDriver([]Operation[int, *int]{bridgeOp0, bridgeOp1})
+	spyStBridge := newSpyTB(t, "TestDriverStandaloneMultiStepOnFailureAndNoOps")
+	bm, bs := 0, 0
+	bridgeDrv.Replay(spyStBridge, &bm, &bs, bridgeOp0.Call(), bridgeOp1.Call())
+	if !spyStBridge.Failed() || !strings.Contains(spyStBridge.joinedLogs(), "step0-onfailure-diagnostic") {
+		t.Fatalf("standalone Replay failed to fire step 0 OnFailure when step 1 failed: err=%s logs=%s",
+			spyStBridge.joinedErrors(), spyStBridge.joinedLogs())
+	}
+
+	for _, emptyArgCheck := range []struct {
+		name string
+		fn   func(*T)
+	}{
+		{"Event_empty", func(et *T) { et.Event("") }},
+		{"Classify_empty", func(et *T) { et.Classify("", true) }},
+		{"Target_empty", func(et *T) { et.Target("", 1.0) }},
+		{"Verdict_empty", func(et *T) { et.Verdict("") }},
+	} {
+		opEmpty := Op("BadArg", noopModel, func(et *T, _ *int) { emptyArgCheck.fn(et) })
+		dEmpty := NewDriver([]Operation[int, *int]{opEmpty})
+		assertPanics(t, "StandaloneReplay_"+emptyArgCheck.name, func() {
+			m, s := 0, 0
+			dEmpty.Replay(newSpyTB(t, "EmptyArg"), &m, &s, opEmpty.Call())
+		}, "must not be empty")
+	}
+
+	// 5. MustExhaust non-shrinkable contract refusal on NewDriver(..., WithSwarm()) (both MaxSteps > 0 and MaxSteps == 0).
+	for _, maxS := range []int{2, 0} {
+		swDrv := NewDriver([]Operation[int, *int]{validOp}, WithSteps(0, maxS), WithSwarm())
+		spyMESwRun := newSpyTB(t, fmt.Sprintf("TestMustExhaustDriverSwarmRun_%d", maxS))
+		Check(spyMESwRun, func(at *T) { m, s := 0, 0; swDrv.Run(at, &m, &s) }, MustExhaust(10), WithEnv(nil))
+		spyMESwRun.requireFail(t, spyFailContract, "Driver configured with WithSwarm() cannot be used under MustExhaust")
+
+		spyMESwPlan := newSpyTB(t, fmt.Sprintf("TestMustExhaustDriverSwarmGenPlan_%d", maxS))
+		Check(spyMESwPlan, func(at *T) { _ = swDrv.GenPlan(func() int { return 0 }).Draw(at, "p") }, MustExhaust(10), WithEnv(nil))
+		spyMESwPlan.requireFail(t, spyFailContract, "Driver configured with WithSwarm() cannot be used under MustExhaust")
+	}
+
+	// 6. HealthCheck end-to-end with real Driver:
+	// - Replay-only Check fails zero-draw-vacuity!
+	spyRepOnly := newSpyTB(t, "TestHealthCheckZeroDrawVacuityReplayOnly")
+	Check(spyRepOnly, func(at *T) {
+		m, s := 0, 0
+		validDrv.Replay(at, &m, &s, validOp.Call())
+	}, WithChecks(5), WithEnv(nil))
+	spyRepOnly.requireFail(t, spyFailHealthZeroDraw, "zero-draw-vacuity")
+
+	// - MaxSteps == 0 Driver.Run (with zero .Draw calls!) PASSES zero-draw-vacuity and stateful-vacuity!
+	zeroStepDrv := NewDriver([]Operation[int, *int]{validOp}, WithSteps(0, 0))
+	spyZeroPass := newSpyTB(t, "TestHealthCheckZeroMaxStepsDriverPasses")
+	Check(spyZeroPass, func(at *T) {
+		m, s := 0, 0
+		zeroStepDrv.Run(at, &m, &s)
+	}, WithChecks(5), WithEnv(nil))
+	spyZeroPass.requirePass(t)
+
+	// - MaxSteps > 0 Driver (Run and GenPlan) executing 0 ops across all trials fails stateful-vacuity on passing run,
+	//   while NEVER masking an initial-invariant failure!
+	neverEligOp := Op("Never", noopModel, noopExec).Pre(func(*int) bool { return false })
+	vacDrv := NewDriver([]Operation[int, *int]{neverEligOp}, WithSteps(0, 4))
+
+	spyVacRun := newSpyTB(t, "TestHealthCheckStatefulVacuityDriverRun")
+	Check(spyVacRun, func(at *T) { m, s := 0, 0; vacDrv.Run(at, &m, &s) }, WithChecks(5), WithEnv(nil))
+	spyVacRun.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+	spyVacPlan := newSpyTB(t, "TestHealthCheckStatefulVacuityDriverGenPlan")
+	Check(spyVacPlan, func(at *T) {
+		p := vacDrv.GenPlan(func() int { return 0 }).Draw(at, "vp")
+		s := 0
+		p.Run(at, &s)
+	}, WithChecks(5), WithEnv(nil))
+	spyVacPlan.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+	// Multi-phase: phase 1 executes ops, phase 2 (same or different Driver, MaxSteps > 0) executes 0 ops -> fails phase #2!
+	spyVacPhase2 := newSpyTB(t, "TestHealthCheckStatefulVacuityPhase2")
+	Check(spyVacPhase2, func(at *T) {
+		m, s := 0, 0
+		validDrv.Run(at, &m, &s)
+		vacDrv.Run(at, &m, &s)
+	}, WithChecks(5), WithEnv(nil))
+	spyVacPhase2.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+	// Initial-invariant failure on vacDrv MUST be reported as a property failure, NOT masked by stateful-vacuity!
+	vacFailInitDrv := WithInvariant(vacDrv, func(m *int) int { return *m }, func(et *T, _ *int, _ int) {
+		et.Errorf("initial-invariant-broken")
+	})
+	spyVacInitFail := newSpyTB(t, "TestHealthCheckStatefulVacuityDoesNotMaskInitFailure")
+	Check(spyVacInitFail, func(at *T) { m, s := 0, 0; vacFailInitDrv.Run(at, &m, &s) }, WithChecks(5), WithEnv(nil))
+	spyVacInitFail.requireFail(t, spyFailProperty, "initial-invariant-broken")
+
+	// Unsatisfiable Driver minSteps > 0 with 0 eligible ops fails discard-exhaustion attributing driver-ineligible@!
+	vacMin1Drv := NewDriver([]Operation[int, *int]{neverEligOp}, WithSteps(1, 3))
+	spyVacDisc := newSpyTB(t, "TestDriverDiscardExhaustionAttribution")
+	Check(spyVacDisc, func(at *T) { m, s := 0, 0; vacMin1Drv.Run(at, &m, &s) }, WithChecks(5), WithEnv(nil))
+	spyVacDisc.requireFail(t, spyFailHealthDiscardExhaustion, "driver-ineligible@")
+
+	// 7. Forged ASSAY_REPLAY non-canonical early-stop length divergence control:
+	// Token claims SpanCollection EvInt(3) followed immediately by PopSpan(SpanCollection) when 0 ops are eligible at k=0 >= minSteps=0!
+	var forgedTarget ir.TargetID
+	runForgedEarlyProp := func(tb TB, env map[string]string) {
+		Check(tb, func(at *T) {
+			if env == nil {
+				forgedTarget = at.env.id.targetID
+			}
+			m, s := 0, 0
+			vacDrv.Run(at, &m, &s)
+		}, WithChecks(1), mapEnv(env))
+	}
+	spyCapForged := newSpyTB(t, "TestDriverForgedEarlyStopReplayDivergence")
+	runForgedEarlyProp(spyCapForged, nil)
+	forgedTok := ir.EncodeToken(ir.Token{
+		Target: forgedTarget,
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanCollection, ""),
+			ir.IntEvent(3),
+			ir.PopSpanEvent(),
+		},
+	})
+	spyForgedRep := newSpyTB(t, "TestDriverForgedEarlyStopReplayDivergence")
+	runForgedEarlyProp(spyForgedRep, map[string]string{"ASSAY_REPLAY": forgedTok})
+	spyForgedRep.requireFail(t, spyFailReplayDivergence, "exceeds early-stop step count")
+
+	// 8. Standalone TB outerTB.Helper() frame attribution across Op, OpOut, OpIn, OpInOut, and WithInvariant
+	// in Replay, Plan.Run, Plan.CheckInit, and Step.Exec when callbacks themselves mark outerTB.Helper()!
+	var activeHelperSpy *spyTB
+	helperOp := Op("HOp", noopModel, func(et *T, _ *int) {
+		activeHelperSpy.Helper()
+		et.Errorf("hop-err")
+	})
+	helperOpOut := OpOut("HOpOut", noopModelOut, func(et *T, _ *int, _ int) {
+		activeHelperSpy.Helper()
+		et.Errorf("hopout-err")
+	})
+	helperOpIn := OpIn("HOpIn", noopGen, noopModelIn, func(et *T, _ *int, _ int) {
+		activeHelperSpy.Helper()
+		et.Errorf("hopin-err")
+	})
+	helperOpInOut := OpInOut("HOpInOut", noopGen, noopModelInOut, func(et *T, _ *int, _, _ int) {
+		activeHelperSpy.Helper()
+		et.Errorf("hopinout-err")
+	})
+	helperDrv := WithInvariant(
+		NewDriver([]Operation[int, *int]{helperOp, helperOpOut, helperOpIn, helperOpInOut}, WithSteps(4, 4)),
+		func(m *int) int { return *m },
+		func(et *T, _ *int, _ int) {
+			activeHelperSpy.Helper()
+			et.Errorf("hinv-err")
+		},
+	)
+
+	activeHelperSpy = newSpyTB(t, "TestStandaloneHelperChainReplay")
+	hm, hs := 0, 0
+	helperDrv.Replay(activeHelperSpy, &hm, &hs,
+		helperOp.Call(), helperOpOut.Call(), helperOpIn.Call(1), helperOpInOut.Call(2))
+	activeHelperSpy.requireCallerSitesExternal(t)
+
+	var helperPlan Plan[int, *int]
+	spyBuildHelperPlan := newSpyTB(t, "BuildHelperPlan")
+	Check(spyBuildHelperPlan, func(at *T) {
+		helperPlan = helperDrv.GenPlan(func() int { return 0 }).Draw(at, "hp")
+	}, WithChecks(1), WithSeed(7), WithEnv(nil))
+	spyBuildHelperPlan.requirePass(t)
+
+	activeHelperSpy = newSpyTB(t, "TestStandaloneHelperChainPlanRun")
+	helperPlan.Run(activeHelperSpy, &hs)
+	activeHelperSpy.requireCallerSitesExternal(t)
+
+	activeHelperSpy = newSpyTB(t, "TestStandaloneHelperChainCheckInitAndStepExec")
+	helperPlan.CheckInit(activeHelperSpy, &hs)
+	for _, st := range helperPlan.Steps() {
+		st.Exec(activeHelperSpy, &hs)
+	}
+	activeHelperSpy.requireCallerSitesExternal(t)
+
+	// Nested Plan.Run(et, ...) and Driver.Replay(et, ...) invoked with an already-bridged standalone *assay.T
+	// MUST also preserve complete outerTB.Helper() frame attribution (using distinct outer entry points / type
+	// shapes so outer calls never pre-register the inner frame in spyTB.helperFuncs)!
+	nestedStandaloneOp := Op("NestedBridge", func(*string) {}, func(et *T, _ *string) {
+		activeHelperSpy.Helper()
+		s := 0
+		helperPlan.Run(et, &s)
+		nm := 0
+		helperDrv.Replay(et, &nm, &s, helperOp.Call())
+	})
+	nestedStandaloneDrv := NewDriver([]Operation[string, *string]{nestedStandaloneOp}, WithSteps(1, 1))
+	var outerStringPlan Plan[string, *string]
+	spyBuildOuterStrPlan := newSpyTB(t, "BuildOuterStringPlan")
+	Check(spyBuildOuterStrPlan, func(at *T) {
+		outerStringPlan = nestedStandaloneDrv.GenPlan(func() string { return "" }).Draw(at, "osp")
+	}, WithChecks(1), WithEnv(nil))
+	spyBuildOuterStrPlan.requirePass(t)
+
+	activeHelperSpy = newSpyTB(t, "TestNestedStandalonePlanRunAndReplayHelperChain")
+	nsStr := ""
+	outerStringPlan.Run(activeHelperSpy, &nsStr)
+	activeHelperSpy.requireCallerSitesExternal(t)
+
+	// Helper-marked standalone callbacks invoking forbidden Draw, Discard, Driver.Run, or Driver.Property
+	// MUST also attribute the contract error strictly to the external caller site (never leaking assay frames)!
+	for _, stForbidden := range []struct {
+		name string
+		fn   func(*T)
+	}{
+		{"Draw", func(et *T) { _ = Bool().Draw(et, "no") }},
+		{"Discard", func(et *T) { et.Discard("no") }},
+		{"DriverRun", func(et *T) { m, s := 0, 0; validDrv.Run(et, &m, &s) }},
+		{"DriverProperty", func(et *T) { validProp(et) }},
+	} {
+		var hSpy *spyTB
+		hOp := Op("HForbid_"+stForbidden.name, noopModel, func(et *T, _ *int) {
+			hSpy.Helper()
+			stForbidden.fn(et)
+		})
+		hDrv := NewDriver([]Operation[int, *int]{hOp})
+		hSpy = newSpyTB(t, "TestStandaloneHelperForbidden_"+stForbidden.name)
+		var wgH sync.WaitGroup
+		wgH.Add(1)
+		go func() {
+			defer wgH.Done()
+			m, s := 0, 0
+			hDrv.Replay(hSpy, &m, &s, hOp.Call())
+		}()
+		wgH.Wait()
+		hSpy.requireFail(t, spyFailContract, "is forbidden inside Driver executor or invariant callback")
+	}
+
+	// Standalone TB Cleanup callbacks (across Replay, Plan.Run, Step.Exec, and real *testing.T subtests)
+	// MUST keep the standalone *assay.T active throughout Cleanup execution (including nested Cleanups),
+	// fire OnFailure callbacks if Cleanup itself fails, enforce the draw-free/discard-free executor guard
+	// inside Cleanup, and leave *assay.T inactive between step return and Cleanup start as well as after Cleanup!
+	var cleanupEvents []string
+	var stCapturedInExec *T
+	stCleanupOp := Op("OpenWithCleanup",
+		func(m *int) { *m++ },
+		func(et *T, s *int) {
+			stCapturedInExec = et
+			*s++
+			et.Cleanup(func() {
+				if !et.active.Load() {
+					panic("standalone *T inactive inside Cleanup")
+				}
+				et.Log("cleanup-outer-log")
+				_, _ = et.Output().Write([]byte("cleanup-output\n"))
+				_ = et.TempDir()
+				et.Event("cleanup-event")
+				cleanupEvents = append(cleanupEvents, "outer")
+				et.Cleanup(func() {
+					et.Logf("cleanup-nested-%d", *s)
+					cleanupEvents = append(cleanupEvents, "nested")
+				})
+			})
+		},
+	)
+	stCleanupDrv := NewDriver([]Operation[int, *int]{stCleanupOp}, WithSteps(1, 1))
+
+	// (i) Replay on spyTB + Plan.Run on spyTB + real *testing.T subtest.
+	spyStClean := newSpyTB(t, "TestStandaloneCleanupReplayLifecycle")
+	cm, cs := 0, 0
+	stCleanupDrv.Replay(spyStClean, &cm, &cs, stCleanupOp.Call())
+	if stCapturedInExec == nil || stCapturedInExec.active.Load() {
+		t.Fatalf("standalone *T must be inactive between Replay return and Cleanup execution")
+	}
+	spyStClean.runCleanups()
+	spyStClean.requirePass(t)
+	spyStClean.requireCallerSitesExternal(t)
+	if stCapturedInExec.active.Load() || !slices.Equal(cleanupEvents, []string{"outer", "nested"}) ||
+		!strings.Contains(spyStClean.joinedLogs(), "cleanup-outer-log") ||
+		!strings.Contains(spyStClean.joinedLogs(), "cleanup-nested-1") {
+		t.Fatalf("standalone Cleanup LIFO or active lifecycle mismatch: events=%v logs=%q",
+			cleanupEvents, spyStClean.joinedLogs())
+	}
+
+	t.Run("RealTestingTStandaloneCleanup", func(subT *testing.T) {
+		rm, rs := 0, 0
+		stCleanupDrv.Replay(subT, &rm, &rs, stCleanupOp.Call())
+	})
+
+	// (ii) Cleanup failure fires OnFailure callbacks registered during execFn and during Cleanup itself!
+	stCleanFailOp := Op("OpenFailOnClose",
+		func(m *int) { *m++ },
+		func(et *T, _ *int) {
+			et.OnFailure(func() string { return "exec-on-failure-diag" })
+			et.Cleanup(func() {
+				et.OnFailure(func() string { return "cleanup-on-failure-diag" })
+				et.Errorf("close-failed-in-cleanup")
+			})
+		},
+	)
+	stCleanFailDrv := NewDriver([]Operation[int, *int]{stCleanFailOp}, WithSteps(1, 1))
+	var stCleanFailPlan Plan[int, *int]
+	spyBuildCFPlan := newSpyTB(t, "BuildStandaloneCleanFailPlan")
+	Check(spyBuildCFPlan, func(at *T) {
+		stCleanFailPlan = stCleanFailDrv.GenPlan(func() int { return 0 }).Draw(at, "cfp")
+	}, WithChecks(1), WithEnv(nil))
+	spyBuildCFPlan.requirePass(t)
+
+	spyStCleanFail := newSpyTB(t, "TestStandaloneCleanupFailureFiresOnFailure")
+	cfs := 0
+	stCleanFailPlan.Run(spyStCleanFail, &cfs)
+	if spyStCleanFail.Failed() {
+		t.Fatalf("Plan.Run failed prematurely before Cleanup executed")
+	}
+	spyStCleanFail.runCleanups()
+	spyStCleanFail.requireCallerSitesExternal(t)
+	if !spyStCleanFail.Failed() ||
+		!strings.Contains(spyStCleanFail.joinedErrors(), "close-failed-in-cleanup") ||
+		strings.Count(spyStCleanFail.joinedLogs(), "exec-on-failure-diag") != 1 ||
+		strings.Count(spyStCleanFail.joinedLogs(), "cleanup-on-failure-diag") != 1 {
+		t.Fatalf("standalone Cleanup failure missed error or OnFailure diagnostics: errs=%q logs=%q",
+			spyStCleanFail.joinedErrors(), spyStCleanFail.joinedLogs())
+	}
+
+	// (iii) Draw and Discard remain forbidden inside standalone Cleanup callbacks!
+	for _, badClean := range []struct {
+		name string
+		fn   func(*T)
+		want string
+	}{
+		{"Draw", func(et *T) { _ = Bool().Draw(et, "bad") }, "Draw is forbidden"},
+		{"Discard", func(et *T) { et.Discard("bad") }, "Discard is forbidden"},
+	} {
+		bcOp := Op("BadClean_"+badClean.name, noopModel, func(et *T, _ *int) {
+			et.Cleanup(func() { badClean.fn(et) })
+		})
+		bcDrv := NewDriver([]Operation[int, *int]{bcOp})
+		spyBC := newSpyTB(t, "TestStandaloneCleanupForbidden_"+badClean.name)
+		m, s := 0, 0
+		bcDrv.Replay(spyBC, &m, &s, bcOp.Call())
+		var wgBC sync.WaitGroup
+		wgBC.Add(1)
+		go func() {
+			defer wgBC.Done()
+			spyBC.runCleanups()
+		}()
+		wgBC.Wait()
+		spyBC.requireFail(t, spyFailContract, badClean.want)
+	}
+
+	// 9. Pre-constructed distinct *Driver instances built at the exact same factory line and op names
+	// MUST NOT mask each other's stateful-vacuity, while per-trial NewDriver + WithInvariant inside Check
+	// MUST aggregate across trials without false failure!
+	mkFactoryDriver := func(eligible bool) *Driver[int, *int] {
+		op := Op("SameNameOp", noopModel, noopExec).Pre(func(*int) bool { return eligible })
+		return WithInvariant(NewDriver([]Operation[int, *int]{op}, WithSteps(0, 3)),
+			func(m *int) int { return *m },
+			func(*T, *int, int) {})
+	}
+	dPreActive := mkFactoryDriver(true)
+	dPreVacuous := mkFactoryDriver(false)
+	spyPreSameLine := newSpyTB(t, "TestPreConstructedSameFactoryLineStatefulVacuity")
+	Check(spyPreSameLine, func(at *T) {
+		m, s := 0, 0
+		if Bool().Draw(at, "coin") {
+			dPreActive.Run(at, &m, &s)
+		} else {
+			dPreVacuous.Run(at, &m, &s)
+		}
+	}, WithChecks(20), WithSeed(123), WithEnv(nil))
+	spyPreSameLine.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+	// 1-hit host-goroutine MustExhaust control (instTrialHits == 1 on both instances, isolating originOuterHost!):
+	mkHost1HitFactory := func(eligible bool) *Driver[int, *int] {
+		op := Op("Host1HitOp", noopModel, noopExec).Pre(func(*int) bool { return eligible })
+		return NewDriver([]Operation[int, *int]{op}, WithSteps(1, 1))
+	}
+	dHost1Act := mkHost1HitFactory(true)
+	dHost1Vac := mkHost1HitFactory(false)
+	spyHost1Hit := newSpyTB(t, "TestPreConstructedHostGoroutineOneHitMustExhaustVacuity")
+	Check(spyHost1Hit, func(at *T) {
+		m, s := 0, 0
+		if Bool().Draw(at, "coin") {
+			dHost1Act.Run(at, &m, &s)
+		} else {
+			dHost1Vac.Run(at, &m, &s)
+		}
+	}, MustExhaust(10), WithEnv(nil))
+	spyHost1Hit.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+	spyPerTrialFactory := newSpyTB(t, "TestPerTrialSameFactoryLineAggregatesAcrossTrials")
+	Check(spyPerTrialFactory, func(at *T) {
+		m, s := 0, 0
+		d := mkFactoryDriver(Bool().Draw(at, "elig"))
+		d.Run(at, &m, &s)
+	}, WithChecks(20), WithSeed(123), WithEnv(nil))
+	spyPerTrialFactory.requirePass(t)
+
+	// Intra-trial multi-instance same-factory-line pre-constructed controls for noteDriverPhase ordinal matching:
+	// (a) Sequential dPreActive.Run followed by dPreVacuous.Run in the SAME trial MUST attribute dPreVacuous as
+	//     its own "Driver phase #1" (ordinal 0 for its distinct phaseInstID, NOT ordinal 1 of dPreActive!).
+	spySeqSameLine := newSpyTB(t, "TestIntraTrialSequentialSameFactoryLinePhase1Attribution")
+	Check(spySeqSameLine, func(at *T) {
+		m1, m2, s := 0, 0, 0
+		dPreActive.Run(at, &m1, &s)
+		dPreVacuous.Run(at, &m2, &s)
+	}, WithChecks(5), WithSeed(9), WithEnv(nil))
+	spySeqSameLine.requireFail(t, spyFailHealthStatefulVacuity, "Driver phase #1 (MaxSteps=3)")
+
+	// (b) Conditional first driver `if coin { dCond1.Run }; dCond2.Run` built on the SAME factory line where
+	//     dCond2 executes 0 ops when coin==true and >0 ops when coin==false at ONE call site MUST PASS, whereas
+	//     two distinct branched dCond2.Run call sites where one branch always executes 0 ops MUST FAIL!
+	mkModelGatedFactory := func() *Driver[int, *int] {
+		op := Op("GatedOp", noopModel, noopExec).Pre(func(m *int) bool { return *m > 0 })
+		return NewDriver([]Operation[int, *int]{op}, WithSteps(0, 3))
+	}
+	dCond1 := mkModelGatedFactory()
+	dCond2 := mkModelGatedFactory()
+	spyIntraCondSameLine := newSpyTB(t, "TestIntraTrialConditionalSameFactoryLineNoOrdinalCollision")
+	Check(spyIntraCondSameLine, func(at *T) {
+		coin := Bool().Draw(at, "coin")
+		s := 0
+		m2 := 1
+		if coin {
+			m1 := 1
+			dCond1.Run(at, &m1, &s)
+			m2 = 0
+		}
+		dCond2.Run(at, &m2, &s)
+	}, WithChecks(20), WithSeed(77), WithEnv(nil))
+	spyIntraCondSameLine.requirePass(t)
+
+	spyBranchedSameDriverVac := newSpyTB(t, "TestBranchedDistinctCallSitesSameDriverDetectsDeadBranch")
+	Check(spyBranchedSameDriverVac, func(at *T) {
+		coin := Bool().Draw(at, "coin")
+		s := 0
+		if coin {
+			m2 := 0
+			dCond2.Run(at, &m2, &s)
+		} else {
+			m2 := 1
+			dCond2.Run(at, &m2, &s)
+		}
+	}, WithChecks(20), WithSeed(77), WithEnv(nil))
+	spyBranchedSameDriverVac.requireFail(t, spyFailHealthStatefulVacuity, "Driver phase #2 (MaxSteps=3)")
+
+	// Two pre-constructed WithInvariant derivations from ONE shared base *Driver MUST also carry distinct
+	// phaseInstIDs so an active sibling never masks a statefully vacuous sibling!
+	condBaseOp := Op("CondOp", noopModel, noopExec).Pre(func(m *int) bool { return *m > 0 })
+	sharedBaseDrv := NewDriver([]Operation[int, *int]{condBaseOp}, WithSteps(0, 3))
+	derivedActive := WithInvariant(sharedBaseDrv, func(m *int) int { return *m }, func(*T, *int, int) {})
+	derivedVacuous := WithInvariant(sharedBaseDrv, func(m *int) int { return *m }, func(*T, *int, int) {})
+	spyDerivedVac := newSpyTB(t, "TestPreConstructedWithInvariantFromSharedBaseVacuity")
+	Check(spyDerivedVac, func(at *T) {
+		s := 0
+		if Bool().Draw(at, "coin") {
+			m := 1
+			derivedActive.Run(at, &m, &s)
+		} else {
+			m := 0
+			derivedVacuous.Run(at, &m, &s)
+		}
+	}, WithChecks(20), WithSeed(321), WithEnv(nil))
+	spyDerivedVac.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+	// On-trial WithInvariant derivations from a shared base *Driver (base vs on-trial WithInvariant, and two
+	// distinct on-trial WithInvariant call sites) MUST disambiguate phaseSite so an active branch never masks
+	// a statefully vacuous on-trial WithInvariant branch!
+	spyOnTrialBaseVsInvVac := newSpyTB(t, "TestOnTrialBaseVsWithInvariantVacuity")
+	Check(spyOnTrialBaseVsInvVac, func(at *T) {
+		s := 0
+		if Bool().Draw(at, "coin") {
+			m := 1
+			sharedBaseDrv.Run(at, &m, &s)
+		} else {
+			m := 0
+			onTrialInv := WithInvariant(sharedBaseDrv, func(m *int) int { return *m }, func(*T, *int, int) {})
+			onTrialInv.Run(at, &m, &s)
+		}
+	}, WithChecks(20), WithSeed(321), WithEnv(nil))
+	spyOnTrialBaseVsInvVac.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+	spyOnTrialTwoInvSitesVac := newSpyTB(t, "TestOnTrialTwoWithInvariantSitesVacuity")
+	Check(spyOnTrialTwoInvSitesVac, func(at *T) {
+		s := 0
+		if Bool().Draw(at, "coin") {
+			m := 1
+			invA := WithInvariant(sharedBaseDrv, func(m *int) int { return *m }, func(*T, *int, int) {})
+			invA.Run(at, &m, &s)
+		} else {
+			m := 0
+			invB := WithInvariant(sharedBaseDrv, func(m *int) int { return *m }, func(*T, *int, int) {})
+			invB.Run(at, &m, &s)
+		}
+	}, WithChecks(20), WithSeed(321), WithEnv(nil))
+	spyOnTrialTwoInvSitesVac.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+	// Two pre-constructed *Driver instances built on the SAME factory line (identical phaseSite, distinct
+	// phaseInstID) wrapped at the SAME on-trial WithInvariant call site MUST preserve drv.phaseInstID so
+	// the active instance never masks the vacuous instance!
+	spySameSiteOnTrialPreservesInstID := newSpyTB(t, "TestOnTrialWithInvariantPreservesPreConstructedPhaseInstID")
+	Check(spySameSiteOnTrialPreservesInstID, func(at *T) {
+		m, s := 0, 0
+		chosenBase := dPreActive
+		if !Bool().Draw(at, "coin") {
+			chosenBase = dPreVacuous
+		}
+		wrappedSameLine := WithInvariant(chosenBase, func(m *int) int { return *m }, func(*T, *int, int) {})
+		wrappedSameLine.Run(at, &m, &s)
+	}, WithChecks(20), WithSeed(321), WithEnv(nil))
+	spySameSiteOnTrialPreservesInstID.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+	// (c) Top-level Deferred lazy memoization of Driver.GenPlan:
+	//     - Branching between an active lazy plan and a vacuous lazy plan built at the SAME factory line MUST fail stateful-vacuity!
+	//     - Conditional intra-trial invocation `if coin { lazy1.Draw; lazy2.Draw } else { lazy2.Draw }` where lazy2 executes
+	//       0 ops when coin==true and >0 ops when coin==false MUST keep lazy2's own cross-trial phaseInstID at ordinal 0 and PASS!
+	//     - Per-trial Deferred constructed INSIDE prop(at *T) MUST treat its per-trial NewDriver as ephemeral and aggregate across trials!
+	mkLazyPlan := func(initModel int) *Gen[Plan[int, *int]] {
+		return Deferred(func() *Gen[Plan[int, *int]] {
+			op := Op("LazyGated", noopModel, noopExec).Pre(func(m *int) bool { return *m > 0 })
+			return NewDriver([]Operation[int, *int]{op}, WithSteps(0, 3)).GenPlan(func() int { return initModel })
+		})
+	}
+	lazyPlanActive := mkLazyPlan(1)
+	lazyPlanVacuous := mkLazyPlan(0)
+	spyLazyVac := newSpyTB(t, "TestDeferredLazyGenPlanStatefulVacuity")
+	Check(spyLazyVac, func(at *T) {
+		s := 0
+		if Bool().Draw(at, "coin") {
+			lazyPlanActive.Draw(at, "pa").Run(at, &s)
+		} else {
+			lazyPlanVacuous.Draw(at, "pv").Run(at, &s)
+		}
+	}, WithChecks(20), WithSeed(77), WithEnv(nil))
+	spyLazyVac.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+	// 1-hit Deferred MustExhaust control (instTrialHits == 1 on both lazy drivers, isolating originCrossTrialOnce!):
+	mkLazy1HitPlan := func(initModel int) *Gen[Plan[int, *int]] {
+		return Deferred(func() *Gen[Plan[int, *int]] {
+			op := Op("Lazy1HitGated", noopModel, noopExec).Pre(func(m *int) bool { return *m > 0 })
+			return NewDriver([]Operation[int, *int]{op}, WithSteps(1, 1)).GenPlan(func() int { return initModel })
+		})
+	}
+	lazy1HitAct := mkLazy1HitPlan(1)
+	lazy1HitVac := mkLazy1HitPlan(0)
+	spyLazy1Hit := newSpyTB(t, "TestDeferredLazyOneHitMustExhaustVacuity")
+	Check(spyLazy1Hit, func(at *T) {
+		s := 0
+		if Bool().Draw(at, "coin") {
+			lazy1HitAct.Draw(at, "pa1").Run(at, &s)
+		} else {
+			lazy1HitVac.Draw(at, "pv1").Run(at, &s)
+		}
+	}, MustExhaust(10), WithEnv(nil))
+	spyLazy1Hit.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+	var dynLazyModel int
+	mkDynLazyPlan := func() *Gen[Plan[int, *int]] {
+		return Deferred(func() *Gen[Plan[int, *int]] {
+			op := Op("DynLazyGated", noopModel, noopExec).Pre(func(m *int) bool { return *m > 0 })
+			return NewDriver([]Operation[int, *int]{op}, WithSteps(0, 3)).GenPlan(func() int { return dynLazyModel })
+		})
+	}
+	dynLazy1 := mkDynLazyPlan()
+	dynLazy2 := mkDynLazyPlan()
+	spyLazyCondOK := newSpyTB(t, "TestDeferredLazyGenPlanConditionalNoOrdinalCollision")
+	Check(spyLazyCondOK, func(at *T) {
+		s := 0
+		coin := Bool().Draw(at, "coin")
+		if coin {
+			dynLazyModel = 1
+			dynLazy1.Draw(at, "p1").Run(at, &s)
+			dynLazyModel = 0
+		} else {
+			dynLazyModel = 1
+		}
+		dynLazy2.Draw(at, "p2").Run(at, &s)
+	}, WithChecks(20), WithSeed(77), WithEnv(nil))
+	spyLazyCondOK.requirePass(t)
+
+	spyPerTrialDeferredOK := newSpyTB(t, "TestPerTrialDeferredGenPlanAggregatesAcrossTrials")
+	Check(spyPerTrialDeferredOK, func(at *T) {
+		elig := Bool().Draw(at, "elig")
+		perTrialDef := Deferred(func() *Gen[Plan[int, *int]] {
+			op := Op("PerTrialDefOp", noopModel, noopExec).Pre(func(*int) bool { return elig })
+			return NewDriver([]Operation[int, *int]{op}, WithSteps(0, 3)).GenPlan(func() int { return 0 })
+		})
+		s := 0
+		perTrialDef.Draw(at, "ptd").Run(at, &s)
+	}, WithChecks(20), WithSeed(77), WithEnv(nil))
+	spyPerTrialDeferredOK.requirePass(t)
+
+	// (d) Nested / Meta-Check: *Driver instances pre-constructed inside an outer Check trial before invoking
+	//     an inner Check MUST be classified as cross-trial relative to the inner Check (detecting stateful-vacuity
+	//     without masking AND avoiding intra-trial ordinal collisions)!
+	spyOuterMeta := newSpyTB(t, "TestNestedMetaCheckDriverPhaseIsolationOuter")
+	Check(spyOuterMeta, func(outer *T) {
+		_ = Just(0).Draw(outer, "meta_anchor")
+		innerActive := mkFactoryDriver(true)
+		innerVacuous := mkFactoryDriver(false)
+		spyInnerVac := newSpyTB(nil, "NestedInnerVac")
+		Check(spyInnerVac, func(inner *T) {
+			m, s := 0, 0
+			if Bool().Draw(inner, "coin") {
+				innerActive.Run(inner, &m, &s)
+			} else {
+				innerVacuous.Run(inner, &m, &s)
+			}
+		}, WithChecks(12), WithSeed(55), WithEnv(nil))
+		if spyInnerVac.failureKind() != spyFailHealthStatefulVacuity {
+			outer.Fatalf("nested inner Check failed to detect stateful-vacuity: kind=%v err=%s",
+				spyInnerVac.failureKind(), spyInnerVac.joinedErrors())
+		}
+
+		innerCond1 := mkModelGatedFactory()
+		innerCond2 := mkModelGatedFactory()
+		spyInnerCondOK := newSpyTB(nil, "NestedInnerCondOK")
+		Check(spyInnerCondOK, func(inner *T) {
+			s := 0
+			m2 := 1
+			if Bool().Draw(inner, "coin") {
+				m1 := 1
+				innerCond1.Run(inner, &m1, &s)
+				m2 = 0
+			}
+			innerCond2.Run(inner, &m2, &s)
+		}, WithChecks(12), WithSeed(55), WithEnv(nil))
+		if spyInnerCondOK.Failed() {
+			outer.Fatalf("nested inner Check hit false stateful-vacuity ordinal collision: %s",
+				spyInnerCondOK.joinedErrors())
+		}
+	}, WithChecks(1), WithEnv(nil))
+	spyOuterMeta.requirePass(t)
+
+	// (e) Separate-goroutine NewDriver ("or on a separate goroutine" -> unique instance identity per REQ-run-healthcheck):
+	//     - Valid control (WithSteps(1, 3) executing >= 1 op on every separate-goroutine instance, including >36-frame
+	//       deep stack walk) MUST PASS!
+	//     - Paired fault controls: separate-goroutine NewDriver with WithSteps(0, 3) whose boundary trial #0 instance
+	//       executes 0 ops MUST FAIL stateful-vacuity (proving separate-goroutine instances get unique instIDs rather
+	//       than collapsing onto one trial stack), and Pre == false inside top-level async helper MUST FAIL!
+	var buildDeepSeparateGoroutineDriver func(depth, minS int) *Driver[int, *int]
+	buildDeepSeparateGoroutineDriver = func(depth, minS int) *Driver[int, *int] {
+		if depth > 0 {
+			return buildDeepSeparateGoroutineDriver(depth-1, minS)
+		}
+		return NewDriver([]Operation[int, *int]{validOp}, WithSteps(minS, 3))
+	}
+	spyChildGoroutineOK := newSpyTB(t, "TestSeparateGoroutineNewDriverActivePasses")
+	Check(spyChildGoroutineOK, func(at *T) {
+		ch := make(chan *Driver[int, *int], 1)
+		go func() {
+			ch <- buildDeepSeparateGoroutineDriver(40, 1)
+		}()
+		d := <-ch
+		m, s := 0, 0
+		d.Run(at, &m, &s)
+	}, WithChecks(20), WithSeed(101), WithEnv(nil))
+	spyChildGoroutineOK.requirePass(t)
+
+	spyChildGoroutineUniqueInstVac := newSpyTB(t, "TestSeparateGoroutineNewDriverZeroStepInstanceFailsVacuity")
+	Check(spyChildGoroutineUniqueInstVac, func(at *T) {
+		ch := make(chan *Driver[int, *int], 1)
+		go func() {
+			ch <- buildDeepSeparateGoroutineDriver(40, 0)
+		}()
+		d := <-ch
+		m, s := 0, 0
+		d.Run(at, &m, &s)
+	}, WithChecks(20), WithSeed(101), WithEnv(nil))
+	spyChildGoroutineUniqueInstVac.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+	spyHelperAsyncOK := newSpyTB(t, "TestTopLevelHelperAsyncDriverPasses")
+	Check(spyHelperAsyncOK, func(at *T) {
+		d := testBuildDriverAsyncHelper(true)
+		m, s := 0, 0
+		d.Run(at, &m, &s)
+	}, WithChecks(20), WithSeed(101), WithEnv(nil))
+	spyHelperAsyncOK.requirePass(t)
+
+	spyHelperAsyncVac := newSpyTB(t, "TestTopLevelHelperAsyncDriverVacuousFails")
+	Check(spyHelperAsyncVac, func(at *T) {
+		d := testBuildDriverAsyncHelper(false)
+		m, s := 0, 0
+		d.Run(at, &m, &s)
+	}, WithChecks(20), WithSeed(101), WithEnv(nil))
+	spyHelperAsyncVac.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+	// (f) Method-value property (`Check(spy, suite.prop)` where symbol has `-fm` suffix) with both direct
+	//     and child-goroutine per-trial NewDriver (<==> valid passes, vacuous fails)!
+	for _, asyncMode := range []bool{false, true} {
+		suiteOK := &testMethodValueDriverSuite{elig: true, async: asyncMode}
+		spyMVOK := newSpyTB(t, fmt.Sprintf("TestMethodValuePropOK_async_%v", asyncMode))
+		Check(spyMVOK, suiteOK.prop, WithChecks(20), WithSeed(102), WithEnv(nil))
+		spyMVOK.requirePass(t)
+
+		suiteVac := &testMethodValueDriverSuite{elig: false, async: asyncMode}
+		spyMVVac := newSpyTB(t, fmt.Sprintf("TestMethodValuePropVac_async_%v", asyncMode))
+		Check(spyMVVac, suiteVac.prop, WithChecks(20), WithSeed(102), WithEnv(nil))
+		spyMVVac.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+	}
+
+	// (g) sync.Once / closure-cached cross-trial *Driver initialized lazily inside prop on trial #0:
+	//     - Branching between dActive and dVacuous initialized inside once.Do in prop MUST promote multi-trial
+	//       instances to cross-trial and FAIL stateful-vacuity (even if dVacuous only hits 1 trial)!
+	//     - Intra-trial conditional `if coin { d1.Run; d2.Run } else { d2.Run }` initialized inside once.Do in prop
+	//       MUST keep distinct cross-trial instance keys without ordinal collision and PASS!
+	{
+		var dOnceActive, dOnceVacuous *Driver[int, *int]
+		var onceInit sync.Once
+		spyOnceVac := newSpyTB(t, "TestSyncOnceInPropCrossTrialStatefulVacuity")
+		Check(spyOnceVac, func(at *T) {
+			onceInit.Do(func() {
+				dOnceActive = mkFactoryDriver(true)
+				dOnceVacuous = mkFactoryDriver(false)
+			})
+			m, s := 0, 0
+			if Range(1, 20).Draw(at, "pick") == 1 {
+				dOnceVacuous.Run(at, &m, &s)
+			} else {
+				dOnceActive.Run(at, &m, &s)
+			}
+		}, WithChecks(20), WithSeed(303), WithEnv(nil))
+		spyOnceVac.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+		var dOnceCond1, dOnceCond2 *Driver[int, *int]
+		var onceCond sync.Once
+		spyOnceCondOK := newSpyTB(t, "TestSyncOnceInPropConditionalNoOrdinalCollision")
+		Check(spyOnceCondOK, func(at *T) {
+			onceCond.Do(func() {
+				dOnceCond1 = mkModelGatedFactory()
+				dOnceCond2 = mkModelGatedFactory()
+			})
+			s := 0
+			m2 := 1
+			if Bool().Draw(at, "coin") {
+				m1 := 1
+				dOnceCond1.Run(at, &m1, &s)
+				m2 = 0
+			}
+			dOnceCond2.Run(at, &m2, &s)
+		}, WithChecks(20), WithSeed(303), WithEnv(nil))
+		spyOnceCondOK.requirePass(t)
+	}
+
+	// (h) Recursive / shared-helper nested Check (`runRecursiveLayer` where outer and inner Check share the
+	//     EXACT same closure function symbol) MUST still distinguish outer-trial vs inner-trial drivers even
+	//     on 1-hit MustExhaust runs, AND per-trial variable WithSteps(0, drawnMax) MUST aggregate maxSteps!
+	{
+		mkFixed1Factory := func(eligible bool) *Driver[int, *int] {
+			op := Op("RecFixed1Op", noopModel, noopExec).Pre(func(*int) bool { return eligible })
+			return NewDriver([]Operation[int, *int]{op}, WithSteps(1, 1))
+		}
+		var runRecursiveLayer func(tb TB, inner bool, d1, d2 *Driver[int, *int])
+		runRecursiveLayer = func(tb TB, inner bool, d1, d2 *Driver[int, *int]) {
+			opts := []Option{WithChecks(1), WithEnv(nil)}
+			if inner {
+				// Exhausts 4 leaves total (pick=0 -> 1 hit on d1; pick=1 -> 1 hit on d2; pick=2 -> 2 hits on innerPerTrial
+				// with n=0 and n=1), so instTrialHits == 1 for every driver instance and strictly trialDepth (1 < 2)
+				// distinguishes outer cross-trial drivers (1 < 2) from inner per-trial drivers (2 == 2)!
+				opts = []Option{MustExhaust(10), WithEnv(nil)}
+			}
+			Check(tb, func(cur *T) {
+				if !inner {
+					_ = Just(0).Draw(cur, "outer_anchor")
+					act := mkFixed1Factory(true)
+					vac := mkFixed1Factory(false)
+					innerSpyVac := newSpyTB(nil, "RecursiveInnerVac")
+					runRecursiveLayer(innerSpyVac, true, act, vac)
+					if innerSpyVac.failureKind() != spyFailHealthStatefulVacuity {
+						cur.Fatalf("recursive nested Check missed 1-hit stateful-vacuity: kind=%v err=%s",
+							innerSpyVac.failureKind(), innerSpyVac.joinedErrors())
+					}
+
+					act2 := mkFixed1Factory(true)
+					innerSpyOK := newSpyTB(nil, "RecursiveInnerOK")
+					runRecursiveLayer(innerSpyOK, true, act, act2)
+					if innerSpyOK.Failed() {
+						cur.Fatalf("recursive nested Check failed valid drivers: %s", innerSpyOK.joinedErrors())
+					}
+					return
+				}
+				m, s := 0, 0
+				switch Range(0, 2).Draw(cur, "pick") {
+				case 0:
+					d1.Run(cur, &m, &s)
+				case 1:
+					d2.Run(cur, &m, &s)
+				default:
+					innerPerTrial := NewDriver([]Operation[int, *int]{validOp}, WithSteps(0, 1))
+					innerPerTrial.Run(cur, &m, &s)
+				}
+			}, opts...)
+		}
+		spyRecMeta := newSpyTB(t, "TestRecursiveNestedCheckDriverDepthIsolation")
+		runRecursiveLayer(spyRecMeta, false, nil, nil)
+		spyRecMeta.requirePass(t)
+
+		// Per-trial variable WithSteps(0, drawnMax) where boundary trial #0 draws drawnMax=0 and later trials draw drawnMax>0:
+		spyVarMaxVac := newSpyTB(t, "TestPerTrialVariableMaxStepsPromotesAndFailsVacuity")
+		Check(spyVarMaxVac, func(at *T) {
+			mx := Range(0, 3).Draw(at, "mx")
+			d := NewDriver([]Operation[int, *int]{neverEligOp}, WithSteps(0, mx))
+			m, s := 0, 0
+			d.Run(at, &m, &s)
+		}, WithChecks(12), WithSeed(404), WithEnv(nil))
+		spyVarMaxVac.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+	}
+
+	// (i) Filter-wrapped vs unrewound Driver.GenPlan / Driver.Run stateful-vacuity (<==> per REQ-run-healthcheck):
+	//     - Valid controls:
+	//       1. healthyDrv.GenPlan(...).Filter(len >= 2) rejecting 0/1-step attempts and accepting >=2-step attempts MUST PASS!
+	//       2. Rolled-back rejected/unwound Filter attempts (such as OneOf(healthyStepDrv.GenPlan(...), vacDrv.GenPlan(...)).Filter(len > 0))
+	//          are excluded from stateful-vacuity ("while excluding rolled-back rejected filter or uniqueness attempts") and MUST PASS!
+	//     - Fault controls:
+	//       1. Unrewound vacDrv.GenPlan(...) on a conditional branch (`if Bool() { vacPlanG.Draw(...) }` where vacDrv
+	//          discards at k == 0 < minSteps outside Filter) in both AUTO and MustExhaust MUST FAIL stateful-vacuity!
+	//       2. Unrewound healthyMin1Drv.Run(...) whose EVERY invocation occurs on a trial that later calls t.Discard
+	//          ("executes zero applicable operations across non-discarded trials") MUST FAIL stateful-vacuity while
+	//          keeping Stats.Driver.Executed empty!
+	{
+		healthyStepDrv := NewDriver([]Operation[int, *int]{validOp}, WithSteps(0, 4))
+		healthyFilteredPlanG := healthyStepDrv.GenPlan(func() int { return 0 }).
+			Filter(func(p Plan[int, *int]) bool { return len(p.Steps()) >= 2 })
+		spyFiltPlanOK := newSpyTB(t, "TestFilterWrappedHealthyGenPlanPasses")
+		Check(spyFiltPlanOK, func(at *T) {
+			p := healthyFilteredPlanG.Draw(at, "hfp")
+			s := 0
+			p.Run(at, &s)
+		}, WithChecks(15), WithSeed(505), WithEnv(nil))
+		spyFiltPlanOK.requirePass(t)
+
+		unrewoundVacPlanG := vacDrv.GenPlan(func() int { return 0 })
+		for _, vacOpts := range [][]Option{
+			{WithChecks(20), WithSeed(505), WithEnv(nil)},
+			{MustExhaust(50), WithEnv(nil)},
+		} {
+			spyUnrewoundVacDisc := newSpyTB(t, "TestUnrewoundVacuousGenPlanOnDiscardedBranchFailsStatefulVacuity")
+			Check(spyUnrewoundVacDisc, func(at *T) {
+				if Bool().Draw(at, "run_vac") {
+					p := unrewoundVacPlanG.Draw(at, "vfp")
+					s := 0
+					p.Run(at, &s)
+				} else {
+					_ = Range(1, 4).Draw(at, "other")
+				}
+			}, vacOpts...)
+			spyUnrewoundVacDisc.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+		}
+
+		recoveringOneOfVacG := OneOf(
+			healthyStepDrv.GenPlan(func() int { return 0 }),
+			vacDrv.GenPlan(func() int { return 0 }),
+		).Filter(func(p Plan[int, *int]) bool { return len(p.Steps()) > 0 })
+		spyFiltOneOfExcludesRolledBack := newSpyTB(t, "TestFilterOneOfExcludesRolledBackRejectedGenPlanAttempt")
+		Check(spyFiltOneOfExcludesRolledBack, func(at *T) {
+			p := recoveringOneOfVacG.Draw(at, "rofp")
+			s := 0
+			p.Run(at, &s)
+		}, WithChecks(20), WithSeed(506), WithEnv(nil))
+		spyFiltOneOfExcludesRolledBack.requirePass(t)
+
+		// Variable-arity combinators over GenPlan (`Slice(planGen, 1, 2).Filter(len == 1)` for both WithSteps(1, 2)
+		// and WithSteps(0, 2), and `Slice(planGen, 1, 5)` without Filter) MUST NOT spuriously fail ordinal >= 1!
+		for _, minS := range []int{0, 1} {
+			sliceElemDrv := NewDriver([]Operation[int, *int]{validOp}, WithSteps(minS, 2))
+			sliceFiltG := Slice(sliceElemDrv.GenPlan(func() int { return 0 }), 1, 2).
+				Filter(func(ps []Plan[int, *int]) bool { return len(ps) == 1 })
+			spySliceFilt := newSpyTB(t, fmt.Sprintf("TestSliceGenPlanFilterLen1Passes_min_%d", minS))
+			Check(spySliceFilt, func(at *T) {
+				ps := sliceFiltG.Draw(at, "ps")
+				s := 0
+				for _, p := range ps {
+					p.Run(at, &s)
+				}
+			}, WithChecks(12), WithSeed(507), WithEnv(nil))
+			spySliceFilt.requirePass(t)
+		}
+
+		wideElemDrv := NewDriver([]Operation[int, *int]{validOp}, WithSteps(0, 20))
+		sliceUnfilteredG := Slice(wideElemDrv.GenPlan(func() int { return 0 }), 1, 20)
+		spySliceUnfilt := newSpyTB(t, "TestSliceGenPlanUnfilteredPasses")
+		Check(spySliceUnfilt, func(at *T) {
+			ps := sliceUnfilteredG.Draw(at, "ups")
+			s := 0
+			for _, p := range ps {
+				p.Run(at, &s)
+			}
+		}, WithChecks(12), WithSeed(508), WithEnv(nil))
+		spySliceUnfilt.requirePass(t)
+
+		// Distinct GenPlan instances sharing ONE *Driver on the SAME factory line (both pre-constructed and
+		// sequential intra-trial helper calls) MUST still isolate vacuous GenPlan phases, and two sequential
+		// invocations of the SAME GenPlan instance track as phase #1 and phase #2!
+		sharedModelGatedDrv := NewDriver([]Operation[int, *int]{
+			Op("SharedGated", noopModel, noopExec).Pre(func(m *int) bool { return *m > 0 }),
+		}, WithSteps(0, 3))
+		mkSharedPlan := func(initM int) *Gen[Plan[int, *int]] {
+			return sharedModelGatedDrv.GenPlan(func() int { return initM })
+		}
+		sharedPlanAct := mkSharedPlan(1)
+		sharedPlanVac := mkSharedPlan(0)
+		spySharedPlanVac := newSpyTB(t, "TestSharedDriverDistinctGenPlanVacuity")
+		Check(spySharedPlanVac, func(at *T) {
+			s := 0
+			if Bool().Draw(at, "coin") {
+				sharedPlanAct.Draw(at, "spa").Run(at, &s)
+			} else {
+				sharedPlanVac.Draw(at, "spv").Run(at, &s)
+			}
+		}, WithChecks(15), WithSeed(509), WithEnv(nil))
+		spySharedPlanVac.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+		spySeqHelperPlanVac := newSpyTB(t, "TestSequentialPerTrialSharedDriverGenPlanVacuity")
+		Check(spySeqHelperPlanVac, func(at *T) {
+			s := 0
+			mkSharedPlan(1).Draw(at, "p1").Run(at, &s)
+			mkSharedPlan(0).Draw(at, "p2").Run(at, &s)
+		}, WithChecks(5), WithSeed(510), WithEnv(nil))
+		spySeqHelperPlanVac.requireFail(t, spyFailHealthStatefulVacuity, "Driver phase #1 (MaxSteps=3)")
+
+		spySameDriverTwoSitesPhase2 := newSpyTB(t, "TestSameDriverTwoSequentialSitesReportsPhase2")
+		Check(spySameDriverTwoSitesPhase2, func(at *T) {
+			m1, m2, s := 1, 0, 0
+			sharedModelGatedDrv.Run(at, &m1, &s)
+			sharedModelGatedDrv.Run(at, &m2, &s)
+		}, WithChecks(5), WithSeed(510), WithEnv(nil))
+		spySameDriverTwoSitesPhase2.requireFail(t, spyFailHealthStatefulVacuity, "Driver phase #2 (MaxSteps=3)")
+
+		// Driver whose EVERY invocation occurs on a trial resolving to Discard executes 0 ops across non-discarded
+		// trials -> FAILS stateful-vacuity while keeping Stats.Driver.Executed empty!
+		healthyMin1Drv := NewDriver([]Operation[int, *int]{validOp}, WithSteps(1, 2))
+		spyAllDiscardedDrvFails := newSpyTB(t, "TestDriverOnlyOnDiscardedTrialsFailsStatefulVacuity")
+		stHealthyDisc := Check(spyAllDiscardedDrvFails, func(at *T) {
+			if Bool().Draw(at, "b") {
+				m, s := 0, 0
+				healthyMin1Drv.Run(at, &m, &s)
+				at.Discard("downstream")
+			} else {
+				_ = Range(1, 4).Draw(at, "x")
+			}
+		}, MustExhaust(20), WithEnv(nil))
+		spyAllDiscardedDrvFails.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+		if len(stHealthyDisc.Driver.Executed) != 0 {
+			t.Fatalf("discarded Driver.Run leaked into Stats.Driver.Executed: %+v", stHealthyDisc.Driver)
+		}
+	}
+
+	// (j) Extended lineage & scope controls:
+	//     1. Per-trial Deferred constructed in outer Check (depth 1), evaluated in inner Check (depth 2) AND outer Check (depth 1) MUST PASS!
+	//     2. Worker-goroutine Check (`go func() { ... Check(...) }()`) with 1-hit pre-constructed drivers and Deferred MUST catch vacuity!
+	//     3. Per-trial child-goroutine Deferred (`go func() { ch <- Deferred(...) }()`) MUST aggregate as per-trial and PASS!
+	//     4. 1-hit sync.Once inside prop (`MustExhaust(10)`) MUST catch vacuity!
+	{
+		spyOuterDefSharedWithInner := newSpyTB(t, "TestPerTrialDeferredEvaluatedInInnerThenOuterCheckPasses")
+		Check(spyOuterDefSharedWithInner, func(outer *T) {
+			planGen := Deferred(func() *Gen[Plan[int, *int]] {
+				return NewDriver([]Operation[int, *int]{validOp}, WithSteps(0, 2)).GenPlan(func() int { return 0 })
+			})
+			innerSpy := newSpyTB(nil, "InnerEvalOuterDeferred")
+			Check(innerSpy, func(inner *T) {
+				s := 0
+				planGen.Draw(inner, "p_in").Run(inner, &s)
+			}, WithChecks(8), WithSeed(601), WithEnv(nil))
+			if innerSpy.Failed() {
+				outer.Fatalf("inner Check failed on outer Deferred: %s", innerSpy.joinedErrors())
+			}
+			sOut := 0
+			planGen.Draw(outer, "p_out").Run(outer, &sOut)
+		}, WithChecks(12), WithSeed(602), WithEnv(nil))
+		spyOuterDefSharedWithInner.requirePass(t)
+
+		// Worker-goroutine Check (1-hit direct NewDriver + 1-hit Deferred):
+		var wgWorker sync.WaitGroup
+		var spyWorkerDirect, spyWorkerDef *spyTB
+		wgWorker.Add(1)
+		go func() {
+			defer wgWorker.Done()
+			mkW1 := func(elig bool) *Driver[int, *int] {
+				op := Op("Worker1Hit", noopModel, noopExec).Pre(func(*int) bool { return elig })
+				return NewDriver([]Operation[int, *int]{op}, WithSteps(1, 1))
+			}
+			wAct := mkW1(true)
+			wVac := mkW1(false)
+			spyWorkerDirect = newSpyTB(nil, "TestWorkerGoroutineOneHitDirectVacuity")
+			Check(spyWorkerDirect, func(at *T) {
+				m, s := 0, 0
+				if Bool().Draw(at, "coin") {
+					wAct.Run(at, &m, &s)
+				} else {
+					wVac.Run(at, &m, &s)
+				}
+			}, MustExhaust(10), WithEnv(nil))
+
+			mkWDef := func(elig bool) *Gen[Plan[int, *int]] {
+				return Deferred(func() *Gen[Plan[int, *int]] {
+					return mkW1(elig).GenPlan(func() int { return 0 })
+				})
+			}
+			wdAct := mkWDef(true)
+			wdVac := mkWDef(false)
+			spyWorkerDef = newSpyTB(nil, "TestWorkerGoroutineOneHitDeferredVacuity")
+			Check(spyWorkerDef, func(at *T) {
+				s := 0
+				if Bool().Draw(at, "coin") {
+					wdAct.Draw(at, "wda").Run(at, &s)
+				} else {
+					wdVac.Draw(at, "wdv").Run(at, &s)
+				}
+			}, MustExhaust(10), WithEnv(nil))
+		}()
+		wgWorker.Wait()
+		spyWorkerDirect.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+		spyWorkerDef.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+		// Separate-goroutine Deferred (`defAnchor == 0` -> unique instance identity per instance):
+		// WithSteps(1, 2) executes >= 1 step on every instance -> PASSES; WithSteps(0, 2) whose trial #0 instance
+		// executes 0 steps -> FAILS stateful-vacuity!
+		spyAsyncDefOK := newSpyTB(t, "TestSeparateGoroutineDeferredActivePasses")
+		Check(spyAsyncDefOK, func(at *T) {
+			ch := make(chan *Gen[Plan[int, *int]], 1)
+			go func() {
+				ch <- Deferred(func() *Gen[Plan[int, *int]] {
+					return NewDriver([]Operation[int, *int]{validOp}, WithSteps(1, 2)).GenPlan(func() int { return 0 })
+				})
+			}()
+			g := <-ch
+			s := 0
+			g.Draw(at, "agd").Run(at, &s)
+		}, WithChecks(12), WithSeed(603), WithEnv(nil))
+		spyAsyncDefOK.requirePass(t)
+
+		spyAsyncDefVac := newSpyTB(t, "TestSeparateGoroutineDeferredZeroStepInstanceFailsVacuity")
+		Check(spyAsyncDefVac, func(at *T) {
+			ch := make(chan *Gen[Plan[int, *int]], 1)
+			go func() {
+				ch <- Deferred(func() *Gen[Plan[int, *int]] {
+					return NewDriver([]Operation[int, *int]{validOp}, WithSteps(0, 2)).GenPlan(func() int { return 0 })
+				})
+			}()
+			g := <-ch
+			s := 0
+			g.Draw(at, "agd").Run(at, &s)
+		}, WithChecks(12), WithSeed(603), WithEnv(nil))
+		spyAsyncDefVac.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+		// 1-hit sync.Once inside prop under MustExhaust(10):
+		var dOnce1Act, dOnce1Vac *Driver[int, *int]
+		var once1Hit sync.Once
+		mkOnce1Hit := func(elig bool) *Driver[int, *int] {
+			op := Op("Once1HitOp", noopModel, noopExec).Pre(func(*int) bool { return elig })
+			return NewDriver([]Operation[int, *int]{op}, WithSteps(1, 1))
+		}
+		spyOnce1Hit := newSpyTB(t, "TestSyncOnceInPropOneHitMustExhaustVacuity")
+		Check(spyOnce1Hit, func(at *T) {
+			once1Hit.Do(func() {
+				dOnce1Act = mkOnce1Hit(true)
+				dOnce1Vac = mkOnce1Hit(false)
+			})
+			m, s := 0, 0
+			if Bool().Draw(at, "coin") {
+				dOnce1Act.Run(at, &m, &s)
+			} else {
+				dOnce1Vac.Run(at, &m, &s)
+			}
+		}, MustExhaust(10), WithEnv(nil))
+		spyOnce1Hit.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+	}
+
+	// (k) Active-*assay.T executor Cleanup guard + standalone direct outerTB failure OnFailure latching:
+	{
+		for _, badActClean := range []struct {
+			name string
+			fn   func(*T)
+			want string
+		}{
+			{"Draw", func(et *T) { _ = Bool().Draw(et, "bad") }, "Draw is forbidden"},
+			{"Discard", func(et *T) { et.Discard("bad") }, "Discard is forbidden"},
+		} {
+			acOp := Op("ActiveClean_"+badActClean.name, noopModel, func(et *T, _ *int) {
+				et.Cleanup(func() { badActClean.fn(et) })
+			})
+			acDrv := NewDriver([]Operation[int, *int]{acOp}, WithSteps(1, 1))
+			spyAC := newSpyTB(t, "TestActiveAssayTCleanupForbidden_"+badActClean.name)
+			Check(spyAC, func(at *T) {
+				m, s := 0, 0
+				acDrv.Run(at, &m, &s)
+			}, WithChecks(5), WithEnv(nil))
+			spyAC.requireFail(t, spyFailContract, badActClean.want)
+
+			// Nested Cleanup registered from inside an active-*T executor Cleanup MUST also inherit the guard!
+			acNestedOp := Op("ActiveNestedClean_"+badActClean.name, noopModel, func(et *T, _ *int) {
+				et.Cleanup(func() {
+					et.Cleanup(func() { badActClean.fn(et) })
+				})
+			})
+			acNestedDrv := NewDriver([]Operation[int, *int]{acNestedOp}, WithSteps(1, 1))
+			spyACNested := newSpyTB(t, "TestActiveAssayTNestedCleanupForbidden_"+badActClean.name)
+			Check(spyACNested, func(at *T) {
+				m, s := 0, 0
+				acNestedDrv.Run(at, &m, &s)
+			}, WithChecks(5), WithEnv(nil))
+			spyACNested.requireFail(t, spyFailContract, badActClean.want)
+		}
+
+		// Ordinary trial at.Cleanup registered OUTSIDE execFn/checkFn (before drv.Run, so LIFO runs it
+		// AFTER executor-registered et.Cleanup returns) MUST observe restored execGuardDepth == 0!
+		restoreCleanOp := Op("RestoreGuardAfterExecCleanup", noopModel, func(et *T, s *int) {
+			et.Cleanup(func() {
+				*s += 10
+			})
+		})
+		restoreCleanDrv := NewDriver([]Operation[int, *int]{restoreCleanOp}, WithSteps(1, 1))
+		spyRestoreClean := newSpyTB(t, "TestActiveAssayTExecCleanupRestoresDepthForOrdinaryCleanup")
+		var ordinaryCleanupDraws int
+		stRestore := Check(spyRestoreClean, func(at *T) {
+			at.Cleanup(func() {
+				// Ordinary trial Cleanup is governed by REQ-run-trial-lifecycle, NOT executor guard!
+				if Bool().Draw(at, "post_exec_cleanup_draw") {
+					ordinaryCleanupDraws++
+				} else {
+					ordinaryCleanupDraws++
+				}
+			})
+			m, s := 0, 0
+			restoreCleanDrv.Run(at, &m, &s)
+		}, WithChecks(5), WithSeed(91), WithEnv(nil))
+		spyRestoreClean.requirePass(t)
+		if !stRestore.Exhausted || stRestore.Checks != 2 || ordinaryCleanupDraws != 2 {
+			t.Fatalf("ordinary Cleanup draws = %d (stats=%+v), want Exhausted=true Checks=2 draws=2",
+				ordinaryCleanupDraws, stRestore)
+		}
+
+		// Per-trial Driver constructed and run inside ordinary trial at.Cleanup runs inside the
+		// trial goroutine's anchor boundary (REQ-run-healthcheck stateful-vacuity, trial goroutine):
+		//   - WithSteps(0, 3) drawing 0 steps on boundary trial #0 and >= 1 steps on later trials MUST pass!
+		//   - Paired negative control (0 steps across all trials, MaxSteps > 0) MUST fail stateful-vacuity!
+		//   - Two distinct at.Cleanup callbacks track independently so an active Cleanup A never masks a vacuous Cleanup B!
+		spyCleanPhasePass := newSpyTB(t, "TestCleanupPerTrialDriverAggregatesAcrossTrials")
+		Check(spyCleanPhasePass, func(at *T) {
+			_ = Range(0, 5).Draw(at, "seed_v")
+			at.Cleanup(func() {
+				d := NewDriver([]Operation[int, *int]{
+					Op("CleanStep", func(m *int) { *m++ }, func(_ *T, s *int) { *s++ }),
+				}, WithSteps(0, 3))
+				m, s := 0, 0
+				d.Run(at, &m, &s)
+			})
+		}, WithChecks(10), WithSeed(77), WithEnv(nil))
+		spyCleanPhasePass.requirePass(t)
+
+		spyCleanPhaseVac := newSpyTB(t, "TestCleanupPerTrialVacuousDriverFailsStatefulVacuity")
+		Check(spyCleanPhaseVac, func(at *T) {
+			_ = Range(0, 5).Draw(at, "seed_v")
+			at.Cleanup(func() {
+				d := NewDriver([]Operation[int, *int]{
+					Op("CleanNever", noopModel, noopExec).Pre(func(*int) bool { return false }),
+				}, WithSteps(0, 3))
+				m, s := 0, 0
+				d.Run(at, &m, &s)
+			})
+		}, WithChecks(5), WithSeed(77), WithEnv(nil))
+		spyCleanPhaseVac.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+		spyTwoCleanups := newSpyTB(t, "TestTwoDistinctCleanupsTrackIndependentDriverPhases")
+		Check(spyTwoCleanups, func(at *T) {
+			_ = Range(0, 5).Draw(at, "seed_v")
+			at.Cleanup(func() {
+				dActive := NewDriver([]Operation[int, *int]{
+					Op("CleanActive", func(m *int) { *m++ }, func(_ *T, s *int) { *s++ }),
+				}, WithSteps(1, 2))
+				m, s := 0, 0
+				dActive.Run(at, &m, &s)
+			})
+			at.Cleanup(func() {
+				dVac := NewDriver([]Operation[int, *int]{
+					Op("CleanVacuousSibling", noopModel, noopExec).Pre(func(*int) bool { return false }),
+				}, WithSteps(0, 2))
+				m, s := 0, 0
+				dVac.Run(at, &m, &s)
+			})
+		}, WithChecks(5), WithSeed(77), WithEnv(nil))
+		spyTwoCleanups.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+		// Standalone direct outerTB.Errorf during Replay / first Cleanup latches failure so later Cleanup-registered
+		// OnFailure callbacks fire, and nested runStandaloneScope preserves outerWasFailed!
+		spyDirectOuter := newSpyTB(t, "TestStandaloneDirectOuterFailureLatchesForCleanupOnFailure")
+		directOuterOp := Op("DirectOuterErr", noopModel, func(et *T, _ *int) {
+			// Nested runStandaloneScope exercise while outerTB is still unfailed, followed by direct outerTB error:
+			et.runStandaloneScope(func() {
+				spyDirectOuter.Errorf("direct-outer-err")
+			})
+			// Second LIFO cleanup (registered first, runs last) registers an OnFailure callback that MUST fire!
+			et.Cleanup(func() {
+				if !et.Failed() {
+					t.Errorf("standalone *T did not report Failed() after direct outerTB failure")
+				}
+				et.OnFailure(func() string { return "latched-cleanup-diag" })
+			})
+			// First LIFO cleanup (registered second, runs first) passes cleanly without directly failing et:
+			et.Cleanup(func() {
+				et.Log("first-lifo-cleanup-pass")
+			})
+		})
+		directOuterDrv := NewDriver([]Operation[int, *int]{directOuterOp}, WithSteps(1, 1))
+		dom, dos := 0, 0
+		directOuterDrv.Replay(spyDirectOuter, &dom, &dos, directOuterOp.Call())
+		spyDirectOuter.runCleanups()
+		if !strings.Contains(spyDirectOuter.joinedLogs(), "latched-cleanup-diag") {
+			t.Fatalf("Cleanup-registered OnFailure dropped after direct outerTB error: logs=%q",
+				spyDirectOuter.joinedLogs())
+		}
+	}
+
+	// (l) Shrinking Discard-rejection preservation after non-fatal Error:
+	//     1. Driver WithSteps(3, 6) where step 0 records non-fatal t.Errorf(x >= 5) and steps 1..2 draw
+	//        Range(0, 20).Filter(v >= 10) (both without and with a trailing post-Driver t.Discard!) MUST
+	//        preserve minSteps == 3 (`Start.Call(5), Put.Call(10), Put.Call(10)`) during shrinking!
+	//     2. General Check property recording non-fatal t.Errorf(x >= 10) before drawing y from
+	//        Range(0, 20).Filter(v >= 10) MUST shrink to complete counterexample (x=10, y=10) without
+	//        accepting a Filter-discarded prefix!
+	{
+		startNonFatalOp := OpIn("Start",
+			func(*int) *Gen[int] { return Range(0, 30) },
+			func(m *int, _ int) { *m++ },
+			func(et *T, s *int, x int) {
+				*s++
+				if x >= 5 {
+					et.Errorf("start-nonfatal x=%d", x)
+				}
+			},
+		).Pre(func(m *int) bool { return *m == 0 })
+		putFilteredOp := OpIn("Put",
+			func(*int) *Gen[int] {
+				return Range(0, 20).Filter(func(v int) bool { return v >= 10 })
+			},
+			func(m *int, _ int) { *m++ },
+			func(_ *T, s *int, _ int) { *s++ },
+		).Pre(func(m *int) bool { return *m > 0 })
+		min3FilterDrv := NewDriver([]Operation[int, *int]{startNonFatalOp, putFilteredOp}, WithSteps(3, 6))
+
+		for _, trailingDiscard := range []bool{false, true} {
+			spyMin3Shrink := newSpyTB(t, fmt.Sprintf("TestDriverMinStepsNotBypassedByFilterDiscardAfterNonFatal_trail_%v", trailingDiscard))
+			Check(spyMin3Shrink, func(at *T) {
+				m, s := 0, 0
+				min3FilterDrv.Run(at, &m, &s)
+				if trailingDiscard {
+					at.Discard("post-driver-discard")
+				}
+			}, WithChecks(30), WithSeed(707), WithEnv(nil))
+			msgMin3 := spyMin3Shrink.requireFail(t, spyFailProperty,
+				"start-nonfatal x=5",
+				"drv.Replay(t, &m, s, Start.Call(5), Put.Call(10), Put.Call(10))",
+			)
+			tokMin3, ok := extractReplayToken(msgMin3)
+			if !ok {
+				t.Fatalf("missing replay token in %s", msgMin3)
+			}
+			decMin3, err := ir.DecodeToken(tokMin3)
+			if err != nil || decMin3.IsPrefix != trailingDiscard {
+				t.Fatalf("unexpected token IsPrefix=%v (want %v) err=%v", decMin3.IsPrefix, trailingDiscard, err)
+			}
+		}
+
+		spyGenFilterShrink := newSpyTB(t, "TestNonFatalErrorBeforeFilteredDrawShrinksInDomain")
+		Check(spyGenFilterShrink, func(at *T) {
+			x := Range(0, 100).Draw(at, "x")
+			if x >= 10 {
+				at.Errorf("nonfatal-x=%d", x)
+			}
+			y := Range(0, 20).Filter(func(v int) bool { return v >= 10 }).Draw(at, "y")
+			if y < 10 {
+				at.Fatalf("unreachable out-of-domain y=%d", y)
+			}
+		}, WithChecks(30), WithSeed(708), WithEnv(nil))
+		msgGenFilt := spyGenFilterShrink.requireFail(t, spyFailProperty,
+			"nonfatal-x=10",
+			"draw x = 10",
+			"draw y = 10",
+		)
+		tokGF, ok := extractReplayToken(msgGenFilt)
+		if !ok {
+			t.Fatalf("missing replay token in %s", msgGenFilt)
+		}
+		decGF, err := ir.DecodeToken(tokGF)
+		if err != nil || decGF.IsPrefix {
+			t.Fatalf("expected complete shrunk token, got IsPrefix=%v err=%v", decGF.IsPrefix, err)
+		}
+	}
+
+	// 10. Panicking user .Format(fn) on a shrunk input in Driver.Run MUST NOT break post-shrink flaky-replay
+	// (preserving the shrunk counterexample and ASSAY_REPLAY command while isolating the .Format panic under
+	// on-failure:), and MakeFuzz failures over Driver.Run MUST render the drv.Replay(...) OnFailure sequence!
+	panicFmtOp := OpIn("SliceOp",
+		func(*int) *Gen[[]int] { return Slice(Range(0, 10), 0, 4) },
+		func(*int, []int) {},
+		func(et *T, _ *int, xs []int) {
+			et.Errorf("slice-fault len=%d", len(xs))
+		},
+	).Format(func(xs []int) string {
+		return fmt.Sprintf("first=%d", xs[0]) // panics once Slice shrinks to []int{}!
+	})
+	panicFmtDrv := NewDriver([]Operation[int, *int]{panicFmtOp}, WithSteps(1, 2))
+	spyFmtPanic := newSpyTB(t, "TestDriverFormatPanicOnShrunkInputDoesNotBreakFlakyReplay")
+	Check(spyFmtPanic, func(at *T) {
+		m, s := 0, 0
+		panicFmtDrv.Run(at, &m, &s)
+	}, WithChecks(20), WithSeed(11), WithEnv(nil))
+	msgFmtPanic := spyFmtPanic.requireFail(t, spyFailProperty, "slice-fault len=0", "panic: runtime error: index out of range")
+	if _, hasTok := extractReplayToken(msgFmtPanic); !hasTok {
+		t.Fatalf("missing ASSAY_REPLAY token when .Format panicked in OnFailure:\n%s", msgFmtPanic)
+	}
+
+	fuzzOp := OpIn("FuzzPut",
+		func(*int) *Gen[int] { return Range(1, 50) },
+		func(m *int, v int) { *m += v },
+		func(et *T, s *int, v int) {
+			*s += v
+			if v >= 10 {
+				et.Errorf("fuzz-driver-fault v=%d", v)
+			}
+		},
+	)
+	fuzzDrv := NewDriver([]Operation[int, *int]{fuzzOp}, WithSteps(1, 3))
+	spyFuzzDrv := newSpyTB(t, "TestMakeFuzzDriverRunRendersReplayOnFailure")
+	runMakeFuzzTarget(spyFuzzDrv, fuzzDrv.Property(func() int { return 0 }, func(*T) *int { v := 0; return &v }),
+		[]byte{25, 0, 1})
+	spyFuzzDrv.requireFail(t, spyFailMakeFuzz, "fuzz-driver-fault", "drv.Replay(t, &m, s, FuzzPut.Call(")
+
+	// 12. Same-line per-trial GenPlan / Run call sites and per-trial Deferred distinct call sites
+	//     MUST NOT collide in (driverIdentity, trialInvokeStack) stateful-vacuity tracking
+	//     (REQ-run-healthcheck stateful-vacuity).
+	sameLineOp := Op("SameLineStep", noopModel, noopExec).Pre(func(m *int) bool { return *m > 0 })
+	sameLineSharedDrv := NewDriver([]Operation[int, *int]{sameLineOp}, WithSteps(0, 3))
+	initValid := func() int { return 1 }
+	initVacuous := func() int { return 0 }
+
+	spySameLineGenPlan := newSpyTB(t, "TestSameLinePerTrialGenPlanDetectsVacuousArm")
+	Check(spySameLineGenPlan, func(at *T) {
+		p := OneOf(sameLineSharedDrv.GenPlan(initValid), sameLineSharedDrv.GenPlan(initVacuous)).Draw(at, "p")
+		s := 0
+		p.Run(at, &s)
+	}, WithChecks(20), WithSeed(303), WithEnv(nil))
+	spySameLineGenPlan.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+	spySameLineRun := newSpyTB(t, "TestSameLineInvokeStackDetectsVacuousBranch")
+	Check(spySameLineRun, func(at *T) {
+		mValid, mVac, s := 1, 0, 0
+		arms := [2]func(){func() { sameLineSharedDrv.Run(at, &mValid, &s) }, func() { sameLineSharedDrv.Run(at, &mVac, &s) }}
+		arms[Range(0, 1).Draw(at, "idx")]()
+	}, WithChecks(20), WithSeed(304), WithEnv(nil))
+	spySameLineRun.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+	// Single GenPlan call site inside Deferred callback so outer Deferred construction stack
+	// lineage (deferredStackHash) is strictly load-bearing across distinct-line, same-line,
+	// and nested per-trial Deferred constructors!
+	mkPerTrialLazyPlan := func(initFn func() int) *Gen[Plan[int, *int]] {
+		return Deferred(func() *Gen[Plan[int, *int]] {
+			return sameLineSharedDrv.GenPlan(initFn)
+		})
+	}
+	spyPerTrialDefDistinct := newSpyTB(t, "TestPerTrialDeferredDistinctCallSitesDetectVacuousSite")
+	Check(spyPerTrialDefDistinct, func(at *T) {
+		gActive := mkPerTrialLazyPlan(initValid)
+		gVacuous := mkPerTrialLazyPlan(initVacuous)
+		for _, g := range []*Gen[Plan[int, *int]]{gActive, gVacuous} {
+			s := 0
+			g.Draw(at, "p").Run(at, &s)
+		}
+	}, WithChecks(10), WithSeed(305), WithEnv(nil))
+	spyPerTrialDefDistinct.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+	spyPerTrialDefSameLine := newSpyTB(t, "TestPerTrialDeferredSameLineCallSitesDetectVacuousSite")
+	Check(spyPerTrialDefSameLine, func(at *T) {
+		pair := [2]*Gen[Plan[int, *int]]{mkPerTrialLazyPlan(initValid), mkPerTrialLazyPlan(initVacuous)}
+		for _, g := range pair {
+			s := 0
+			g.Draw(at, "p").Run(at, &s)
+		}
+	}, WithChecks(10), WithSeed(306), WithEnv(nil))
+	spyPerTrialDefSameLine.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+	mkNestedLazyPlan := func(initFn func() int) *Gen[Plan[int, *int]] {
+		return Deferred(func() *Gen[Plan[int, *int]] {
+			return mkPerTrialLazyPlan(initFn)
+		})
+	}
+	spyPerTrialDefNested := newSpyTB(t, "TestPerTrialNestedDeferredCallSitesDetectVacuousSite")
+	Check(spyPerTrialDefNested, func(at *T) {
+		gActive := mkNestedLazyPlan(initValid)
+		gVacuous := mkNestedLazyPlan(initVacuous)
+		for _, g := range []*Gen[Plan[int, *int]]{gActive, gVacuous} {
+			s := 0
+			g.Draw(at, "p").Run(at, &s)
+		}
+	}, WithChecks(10), WithSeed(307), WithEnv(nil))
+	spyPerTrialDefNested.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+	// 13. Single-invoke-site & single-ctor-site non-vacuous controls isolating deriveTrialAnchor
+	//     (both trial seq and per-run runNonce), ctorTrialAnchor != recAnchor, and WithInvariant's
+	//     per-layer driverIdentity contribution (REQ-run-healthcheck stateful-vacuity).
+	// (a) Same-Check cross-trial 1-hit MustExhaust with ONE NewDriver loop site and ONE .Run site:
+	var onceCrossPool sync.Once
+	var crossPool [2]*Driver[int, *int]
+	spyCrossOneSite := newSpyTB(t, "TestCrossTrialSingleCtorAndInvokeSiteMustExhaustVacuity")
+	Check(spyCrossOneSite, func(at *T) {
+		pick := Range(0, 1).Draw(at, "pick")
+		onceCrossPool.Do(func() {
+			for i := range 2 {
+				elig := i == 0
+				op := Op("CrossPoolStep", noopModel, noopExec).Pre(func(*int) bool { return elig })
+				crossPool[i] = NewDriver([]Operation[int, *int]{op}, WithSteps(1, 1))
+			}
+		})
+		m, s := 0, 0
+		crossPool[pick].Run(at, &m, &s)
+	}, MustExhaust(10), WithEnv(nil))
+	spyCrossOneSite.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+	// (b) Cross-run & nested-Check seq==1 isolation via per-runnerEnv runNonce with identical
+	//     compiled closure (#0xPC) and ONE .Run site:
+	spyNestedNonceInner := newSpyTB(t, "TestNestedCheckRunNonceSeq1VacuityInner")
+	spyNestedNonceOuter := newSpyTB(t, "TestNestedCheckRunNonceSeq1VacuityOuter")
+	Check(spyNestedNonceOuter, testMakeNestedNonceProp(0, nil, spyNestedNonceInner), WithChecks(1), WithEnv(nil))
+	spyNestedNonceOuter.requirePass(t)
+	spyNestedNonceInner.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+	var leakedRun0VacDrv *Driver[int, *int]
+	seqRunSpies := [2]*spyTB{
+		newSpyTB(t, "TestSequentialCheckRunNonceSeq1Run0"),
+		newSpyTB(t, "TestSequentialCheckRunNonceSeq1Run1"),
+	}
+	for run := range 2 {
+		Check(seqRunSpies[run], func(at *T) {
+			elig := run == 1
+			minS := 0
+			if elig {
+				minS = 1
+			}
+			op := Op("SeqRunNonceStep", noopModel, noopExec).Pre(func(*int) bool { return elig })
+			d := NewDriver([]Operation[int, *int]{op}, WithSteps(minS, 2))
+			if run == 0 {
+				leakedRun0VacDrv = d
+				_ = Just(1).Draw(at, "run0_anchor")
+				return
+			}
+			for _, drv := range []*Driver[int, *int]{leakedRun0VacDrv, d} {
+				m, s := 0, 0
+				drv.Run(at, &m, &s)
+			}
+		}, WithChecks(1), WithEnv(nil))
+	}
+	seqRunSpies[0].requirePass(t)
+	seqRunSpies[1].requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+	// (c) WithInvariant layer identity at ONE .Run call site (pre-constructed same-factory-line,
+	//     per-trial same-line, and per-trial single-site aggregation positive control):
+	mkInvOnShared := func(base *Driver[int, *int]) *Driver[int, *int] {
+		return WithInvariant(base, func(m *int) int { return *m }, func(*T, *int, int) {})
+	}
+	invPreAct := mkInvOnShared(sameLineSharedDrv)
+	invPreVac := mkInvOnShared(sameLineSharedDrv)
+	spyInvPreOneSite := newSpyTB(t, "TestWithInvariantPreConstructedSingleInvokeSiteVacuity")
+	Check(spyInvPreOneSite, func(at *T) {
+		pick := Range(0, 1).Draw(at, "pick")
+		m, s := 1-pick, 0
+		[2]*Driver[int, *int]{invPreAct, invPreVac}[pick].Run(at, &m, &s)
+	}, WithChecks(20), WithSeed(308), WithEnv(nil))
+	spyInvPreOneSite.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+	spyInvPerTrialSameLine := newSpyTB(t, "TestWithInvariantPerTrialSameLineSingleInvokeSiteVacuity")
+	Check(spyInvPerTrialSameLine, func(at *T) {
+		pick := Range(0, 1).Draw(at, "pick")
+		m, s := 1-pick, 0
+		pair := [2]*Driver[int, *int]{WithInvariant(sameLineSharedDrv, func(m *int) int { return *m }, func(*T, *int, int) {}), WithInvariant(sameLineSharedDrv, func(m *int) int { return *m }, func(*T, *int, int) {})}
+		pair[pick].Run(at, &m, &s)
+	}, WithChecks(20), WithSeed(309), WithEnv(nil))
+	spyInvPerTrialSameLine.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+	spyInvPerTrialAgg := newSpyTB(t, "TestWithInvariantPerTrialSingleSiteAggregatesAcrossTrials")
+	Check(spyInvPerTrialAgg, func(at *T) {
+		m := Range(0, 1).Draw(at, "m")
+		s := 0
+		WithInvariant(sameLineSharedDrv, func(mv *int) int { return *mv }, func(*T, *int, int) {}).Run(at, &m, &s)
+	}, WithChecks(20), WithSeed(310), WithEnv(nil))
+	spyInvPerTrialAgg.requirePass(t)
+}
+
+//go:noinline
+func testMakeNestedNonceProp(depth int, outerVac *Driver[int, *int], innerSpy *spyTB) func(*T) {
+	return func(cur *T) {
+		elig := depth > 0
+		minS := 0
+		if elig {
+			minS = 1
+		}
+		op := Op("NestedNonceStep", func(m *int) { *m++ }, func(_ *T, s *int) { *s++ }).
+			Pre(func(*int) bool { return elig })
+		localDrv := NewDriver([]Operation[int, *int]{op}, WithSteps(minS, 2))
+		if depth == 0 {
+			_ = Just(1).Draw(cur, "outer_anchor")
+			Check(innerSpy, testMakeNestedNonceProp(1, localDrv, nil), WithChecks(1), WithSeed(7), WithEnv(nil))
+			return
+		}
+		for _, drv := range []*Driver[int, *int]{outerVac, localDrv} {
+			m, s := 0, 0
+			drv.Run(cur, &m, &s)
+		}
+	}
+}
+
+func testBuildDriverAsyncHelper(elig bool) *Driver[int, *int] {
+	ch := make(chan *Driver[int, *int], 1)
+	go func() {
+		minS := 0
+		if elig {
+			minS = 1
+		}
+		op := Op("AsyncHelperStep", func(m *int) { *m++ }, func(_ *T, s *int) { *s++ }).
+			Pre(func(*int) bool { return elig })
+		ch <- NewDriver([]Operation[int, *int]{op}, WithSteps(minS, 3))
+	}()
+	return <-ch
+}
+
+type testMethodValueDriverSuite struct {
+	elig  bool
+	async bool
+}
+
+func (s *testMethodValueDriverSuite) prop(at *T) {
+	var drv *Driver[int, *int]
+	if s.async {
+		drv = testBuildDriverAsyncHelper(s.elig)
+	} else {
+		op := Op("MethodValStep", func(m *int) { *m++ }, func(_ *T, st *int) { *st++ }).
+			Pre(func(*int) bool { return s.elig })
+		drv = NewDriver([]Operation[int, *int]{op}, WithSteps(0, 3))
+	}
+	m, sut := 0, 0
+	drv.Run(at, &m, &sut)
 }
