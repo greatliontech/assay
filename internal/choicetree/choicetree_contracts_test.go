@@ -1364,4 +1364,25 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 	if z := interpolateUniformFloat(1.0, -eps, negZero64); z != 0 || !math.Signbit(z) {
 		t.Fatalf("interpolateUniformFloat(1.0, -eps, -0.0) = %v (signbit=%v), want -0.0", z, math.Signbit(z))
 	}
+
+	// SampleU64 DistUniform vs DistBiased separation and non-zero-minLen LenBoundaryTable midpoint.
+	rngDist := rand.New(rand.NewPCG(42, 99))
+	unifHighHits, biasedHighHits := 0, 0
+	const halfU64 = uint64(1) << 63
+	for range 400 {
+		if SampleU64(rngDist, 0, math.MaxUint64, 0, DistUniform) >= halfU64 {
+			unifHighHits++
+		}
+		if SampleU64(rngDist, 0, math.MaxUint64, 0, DistBiased) >= halfU64 {
+			biasedHighHits++
+		}
+	}
+	if unifHighHits < 140 || unifHighHits > 260 || biasedHighHits > 80 {
+		t.Fatalf("SampleU64 DistUniform vs DistBiased separation failed: unifHigh=%d/400 biasedHigh=%d/400",
+			unifHighHits, biasedHighHits)
+	}
+	bTab := LenBoundaryTable(10, 20, LenBoundary)
+	if !slices.Equal(bTab, []uint64{10, 20, 11, 19, 15}) {
+		t.Fatalf("LenBoundaryTable(10, 20, LenBoundary) = %v, want [10 20 11 19 15]", bTab)
+	}
 }

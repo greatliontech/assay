@@ -785,3 +785,36 @@ bindings {
   shape_hash: "668612f8b515413b54030381ca2d17a9bde8db6c2e4cc1dabfb87821c8c42929"
   clause_label: "shrink-pre-drop"
 }
+
+bindings {
+  requirement_id: "REQ-state-ops"
+  content_hash: "86de905becd7f681076b50f8da3d79068b4067bbc177d4b24086aee4a0d5491f"
+  source_hash: "31f946797a2382511dedfe7c0b69ace11a0720f579df24a605791179bae74dd2"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestModuleArchitecturePurityScopeAndStratificationAnalyzers"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "cb897186d6b59977f9f582a3aac73870d4659418ef97a3909d0b78ceaeedcf5a"
+  clause_label: "constructors"
+}
+
+bindings {
+  requirement_id: "REQ-state-ops"
+  content_hash: "86de905becd7f681076b50f8da3d79068b4067bbc177d4b24086aee4a0d5491f"
+  source_hash: "31f946797a2382511dedfe7c0b69ace11a0720f579df24a605791179bae74dd2"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestModuleArchitecturePurityScopeAndStratificationAnalyzers"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "cb897186d6b59977f9f582a3aac73870d4659418ef97a3909d0b78ceaeedcf5a"
+  clause_label: "modifiers-and-calls"
+}
+
+bindings {
+  requirement_id: "REQ-state-ops"
+  content_hash: "86de905becd7f681076b50f8da3d79068b4067bbc177d4b24086aee4a0d5491f"
+  source_hash: "31f946797a2382511dedfe7c0b69ace11a0720f579df24a605791179bae74dd2"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestModuleArchitecturePurityScopeAndStratificationAnalyzers"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "cb897186d6b59977f9f582a3aac73870d4659418ef97a3909d0b78ceaeedcf5a"
+  clause_label: "stats-surface"
+}

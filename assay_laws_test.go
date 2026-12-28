@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"unicode/utf8"
@@ -654,17 +655,20 @@ func TestMakeFuzzSplitEndsLaws(t *testing.T) {
 		t.Fatalf("chooseRune trailing byte after U+FFFD: got (%U, head=%d), want ('z', head=4)", r2, fdReplacement.head)
 	}
 
-	// Verify MakeFuzz entrypoint behavior on Pass and unshadowed Discard via real *testing.T subtest.
-	fuzzTarget := MakeFuzz(func(at *T) {
-		_ = testBoolGen(0.5).Draw(at, "b")
+	// Verify MakeFuzz entrypoint behavior on Pass and unshadowed Discard via real *testing.T subtest,
+	// asserting exact outer execution count and byte-for-byte decoded draw parity against runMakeFuzzTarget.
+	var makeFuzzExecCount int
+	var lastPublicDraw string
+	evalFuzzBody := func(at *T) string {
+		b0 := testBoolGen(0.5).Draw(at, "b")
 		x := testIntGen(-100, 100, 0).Draw(at, "x")
-		_ = testUintGen(0, math.MaxUint64).Draw(at, "u")
+		u := testUintGen(0, math.MaxUint64).Draw(at, "u")
 		_ = testFloat32Gen(0, lo32, hi32, choicetree.DistBiased).Draw(at, "f32")
 		_ = testFloat64Gen(ir.FloatSubnormal, lo64, hi64, choicetree.DistBiased).Draw(at, "f64")
-		_ = testSampleIdxGen(3).Draw(at, "c")
-		_ = testBytesGen(1, 6, &asciiB).Draw(at, "bs")
-		_ = testRunesGen(1, 6, &customR).Draw(at, "rs")
-		_ = testRuneGen(&customR).Draw(at, "rn")
+		c := testSampleIdxGen(3).Draw(at, "c")
+		bs := testBytesGen(1, 6, &asciiB).Draw(at, "bs")
+		rs := testRunesGen(1, 6, &customR).Draw(at, "rs")
+		rn := testRuneGen(&customR).Draw(at, "rn")
 		_ = testPermDigitsGen(4).Draw(at, "perm")
 		_ = testSliceIntGen(0, 5, testIntGen(0, 10, 0)).Draw(at, "sl")
 		// Recursive SpanRecursive grammar inside MakeFuzz MUST also force depth 16 termination!
@@ -681,7 +685,8 @@ func TestMakeFuzzSplitEndsLaws(t *testing.T) {
 			inner.popSpan()
 			return d
 		})
-		if d := recFuzz.Draw(at, "rec"); d > 16 {
+		d := recFuzz.Draw(at, "rec")
+		if d > 16 {
 			at.Fatalf("MakeFuzz recursion exceeded 16: %d", d)
 		}
 		// No-ops after validating non-empty label/class:
@@ -690,15 +695,35 @@ func TestMakeFuzzSplitEndsLaws(t *testing.T) {
 		at.Target("obj", 1.5)
 		at.Verdict("v")
 		at.FlushRepro()
-		if x < 0 {
+		return fmt.Sprintf("%v|%d|%d|%d|%s|%s|%U|%d", b0, x, u, c, bs, rs, rn, d)
+	}
+	fuzzTarget := MakeFuzz(func(at *T) {
+		makeFuzzExecCount++
+		lastPublicDraw = evalFuzzBody(at)
+		if strings.Contains(lastPublicDraw, "|-") {
 			at.Discard("negative")
 		}
 	})
+	distinctPublicDraws := make(map[string]struct{}, len(seeds))
 	for i, s := range seeds {
+		lastPublicDraw = ""
 		t.Run("seed", func(st *testing.T) {
-			_ = i
 			fuzzTarget(st, s)
 		})
+		var wantDraw string
+		refSpy := newSpyTB(t, fmt.Sprintf("MakeFuzzParity_%d", i))
+		runMakeFuzzTarget(refSpy, func(at *T) {
+			wantDraw = evalFuzzBody(at)
+		}, s)
+		refSpy.requirePass(t)
+		if lastPublicDraw != wantDraw {
+			t.Fatalf("MakeFuzz seed #%d (%x) decoded %q, want exact %q", i, s, lastPublicDraw, wantDraw)
+		}
+		distinctPublicDraws[lastPublicDraw] = struct{}{}
+	}
+	if makeFuzzExecCount != len(seeds) || len(distinctPublicDraws) < 4 {
+		t.Fatalf("MakeFuzz executed %d/%d seeds with %d distinct decoded payloads",
+			makeFuzzExecCount, len(seeds), len(distinctPublicDraws))
 	}
 }
 
@@ -706,9 +731,16 @@ func FuzzMakeFuzzSplitEndsTotality(f *testing.F) {
 	f.Add([]byte{})
 	f.Add([]byte{0})
 	f.Add([]byte("assay fuzz seed αβγ \xff\x00\x7f"))
+	var invoked atomic.Int64
+	f.Cleanup(func() {
+		if invoked.Load() == 0 {
+			f.Fatalf("MakeFuzz fuzz target callback never executed property body")
+		}
+	})
 	bGen := Bytes(2, 12, ByteRange('a', 'f'))
 	sGen := String(1, 10, Alphabet("abcd1234"))
 	fn := MakeFuzz(func(at *T) {
+		invoked.Add(1)
 		bs := bGen.Draw(at, "bs")
 		rs := sGen.Draw(at, "rs")
 		for _, b := range bs {

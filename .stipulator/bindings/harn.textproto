@@ -887,3 +887,47 @@ bindings {
   shape_hash: "a6eda030b685bf9b7d7ecac8ca331bc6687067dd473daccca685bd4c4f4491d5"
   clause_label: "level-3-consumer"
 }
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "6903482f5028f72ca90ed0a5b5627cd0ae7966ae321703866fd14c8798b6d8b8"
+  source_hash: "e11e503dd9178eb05085ad29145f595f58bdfcf0d1a924f91c41d10846fbd2c6"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestModuleArchitecturePurityScopeAndStratificationAnalyzers"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "cb897186d6b59977f9f582a3aac73870d4659418ef97a3909d0b78ceaeedcf5a"
+  clause_label: "level-0-root"
+}
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "6903482f5028f72ca90ed0a5b5627cd0ae7966ae321703866fd14c8798b6d8b8"
+  source_hash: "e11e503dd9178eb05085ad29145f595f58bdfcf0d1a924f91c41d10846fbd2c6"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestModuleArchitecturePurityScopeAndStratificationAnalyzers"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "cb897186d6b59977f9f582a3aac73870d4659418ef97a3909d0b78ceaeedcf5a"
+  clause_label: "level-1-kernels"
+}
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "6903482f5028f72ca90ed0a5b5627cd0ae7966ae321703866fd14c8798b6d8b8"
+  source_hash: "e11e503dd9178eb05085ad29145f595f58bdfcf0d1a924f91c41d10846fbd2c6"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestModuleArchitecturePurityScopeAndStratificationAnalyzers"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "cb897186d6b59977f9f582a3aac73870d4659418ef97a3909d0b78ceaeedcf5a"
+  clause_label: "level-2-runner"
+}
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "6903482f5028f72ca90ed0a5b5627cd0ae7966ae321703866fd14c8798b6d8b8"
+  source_hash: "e11e503dd9178eb05085ad29145f595f58bdfcf0d1a924f91c41d10846fbd2c6"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestModuleArchitecturePurityScopeAndStratificationAnalyzers"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "cb897186d6b59977f9f582a3aac73870d4659418ef97a3909d0b78ceaeedcf5a"
+  clause_label: "level-3-consumer"
+}

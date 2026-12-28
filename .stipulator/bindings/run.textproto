@@ -1317,3 +1317,47 @@ bindings {
   shape_hash: "668612f8b515413b54030381ca2d17a9bde8db6c2e4cc1dabfb87821c8c42929"
   clause_label: "stateful-vacuity"
 }
+
+bindings {
+  requirement_id: "REQ-run-tb-surface"
+  content_hash: "4c922e5ebde1e10a15317afe834a0d0fcb00a1900b17ecd9f37e49e7cdd49287"
+  source_hash: "33715936875dbd3830d3c4f686e148aae0eb89615973d1b9f26f2e1c6f325141"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestModuleArchitecturePurityScopeAndStratificationAnalyzers"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "cb897186d6b59977f9f582a3aac73870d4659418ef97a3909d0b78ceaeedcf5a"
+  clause_label: "tb-interface"
+}
+
+bindings {
+  requirement_id: "REQ-run-tb-surface"
+  content_hash: "4c922e5ebde1e10a15317afe834a0d0fcb00a1900b17ecd9f37e49e7cdd49287"
+  source_hash: "33715936875dbd3830d3c4f686e148aae0eb89615973d1b9f26f2e1c6f325141"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestModuleArchitecturePurityScopeAndStratificationAnalyzers"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "cb897186d6b59977f9f582a3aac73870d4659418ef97a3909d0b78ceaeedcf5a"
+  clause_label: "t-surface"
+}
+
+bindings {
+  requirement_id: "REQ-run-tb-surface"
+  content_hash: "4c922e5ebde1e10a15317afe834a0d0fcb00a1900b17ecd9f37e49e7cdd49287"
+  source_hash: "33715936875dbd3830d3c4f686e148aae0eb89615973d1b9f26f2e1c6f325141"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestModuleArchitecturePurityScopeAndStratificationAnalyzers"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "cb897186d6b59977f9f582a3aac73870d4659418ef97a3909d0b78ceaeedcf5a"
+  clause_label: "stats-surface"
+}
+
+bindings {
+  requirement_id: "REQ-run-tb-surface"
+  content_hash: "4c922e5ebde1e10a15317afe834a0d0fcb00a1900b17ecd9f37e49e7cdd49287"
+  source_hash: "33715936875dbd3830d3c4f686e148aae0eb89615973d1b9f26f2e1c6f325141"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestModuleArchitecturePurityScopeAndStratificationAnalyzers"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "cb897186d6b59977f9f582a3aac73870d4659418ef97a3909d0b78ceaeedcf5a"
+  clause_label: "option-surface"
+}

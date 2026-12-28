@@ -131,11 +131,19 @@ func TestEntrypointAndOptionPanicPreconditions(t *testing.T) {
 		s.requirePass(t)
 	}
 
+	makeFuzzRan := false
+	var makeFuzzDecoded byte
 	t.Run("makefuzz_method_panics", func(st *testing.T) {
 		MakeFuzz(func(at *T) {
+			makeFuzzDecoded = Bytes(1, 1).Draw(at, "b")[0]
 			checkMethodPanics(at)
-		})(st, []byte{1, 2})
+			makeFuzzRan = true
+		})(st, []byte{0x5a, 0x01})
 	})
+	if !makeFuzzRan || makeFuzzDecoded != 0x5a {
+		t.Fatalf("MakeFuzz did not execute property or decode data: ran=%v byte=0x%02x, want (true, 0x5a)",
+			makeFuzzRan, makeFuzzDecoded)
+	}
 
 	// Standalone TB bridge panics on empty arguments BEFORE no-op, forwards all 15 TB methods,
 	// flushes OnFailure registered before OR after non-fatal Error, flushes OnFailure on panics,

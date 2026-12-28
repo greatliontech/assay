@@ -3271,4 +3271,48 @@ func TestTargetMutateTapeAllPrimitivesAndSpans(t *testing.T) {
 	if m := MutateTape(rng, Tape{Events: []ir.Event{ir.PopSpanEvent(), ir.IntEvent(1)}}); len(m.Events) != 2 {
 		t.Fatalf("unbalanced tape mutation altered length: %+v", m.Events)
 	}
+
+	// 32-bit Float32 positive-mirror probe (Budget: 2) and fractional mantissa-halving shrink
+	// (Budget: 4, well below 30-step rank binary search), defaultIntTarget clamping on
+	// positive-only and negative-only intervals, and AcceptAnneal NaN candidate rejection.
+	loF32Mirror, hiF32Mirror, okF32Mirror := ir.Float32RangeBounds(-1000, 1000, 0)
+	if !okF32Mirror {
+		t.Fatal("Float32RangeBounds(-1000, 1000) failed")
+	}
+	resF32Mirror := checkedShrink(t, Tape{
+		Events: []ir.Event{ir.Float32Event(float32(-10.5))},
+		Meta:   []EventMeta{FloatMeta(0, loF32Mirror, hiF32Mirror)},
+	}, Config{Budget: 2}, func(cand Tape) EvalResult {
+		v := math.Float32frombits(uint32(cand.Events[0].UintVal))
+		return EvalResult{Accepted: v <= float32(-10.5) || v >= float32(10.5)}
+	})
+	if got := math.Float32frombits(uint32(resF32Mirror.Best.Events[0].UintVal)); got != float32(10.5) {
+		t.Fatalf("Float32 positive-mirror shrink (Budget=2) = %.9g, want exact +10.5", got)
+	}
+	loF32, hiF32, okF32 := ir.Float32RangeBounds(0, 10, 0)
+	if !okF32 {
+		t.Fatal("Float32RangeBounds(0, 10) failed")
+	}
+	resF32 := checkedShrink(t, Tape{
+		Events: []ir.Event{ir.Float32Event(float32(1.890625))},
+		Meta:   []EventMeta{FloatMeta(0, loF32, hiF32)},
+	}, Config{Budget: 4}, func(cand Tape) EvalResult {
+		v := math.Float32frombits(uint32(cand.Events[0].UintVal))
+		if v > 0 && v < 1.0 {
+			t.Fatalf("Float32 mantissa pass corrupted exponent bits: proposed %.9g (0x%08x)", v, uint32(cand.Events[0].UintVal))
+		}
+		return EvalResult{Accepted: v >= float32(1.5)}
+	})
+	if got := math.Float32frombits(uint32(resF32.Best.Events[0].UintVal)); got != float32(1.5) {
+		t.Fatalf("Float32 mantissa-halving shrink (Budget=4) = %.9g, want exact 1.5", got)
+	}
+	if got := defaultIntTarget(10, 50); got != 10 {
+		t.Fatalf("defaultIntTarget(10, 50) = %d, want 10", got)
+	}
+	if got := defaultIntTarget(-50, -10); got != -10 {
+		t.Fatalf("defaultIntTarget(-50, -10) = %d, want -10", got)
+	}
+	if AcceptAnneal(rng, math.NaN(), 1.0, 1.0) || AcceptAnneal(rng, math.NaN(), math.NaN(), 1.0) {
+		t.Fatal("AcceptAnneal accepted NaN candidate score")
+	}
 }

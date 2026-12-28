@@ -92,3 +92,167 @@ bindings {
   role: BINDING_ROLE_TESTS
   shape_hash: "a6eda030b685bf9b7d7ecac8ca331bc6687067dd473daccca685bd4c4f4491d5"
 }
+
+bindings {
+  requirement_id: "REQ-arch-packages"
+  content_hash: "5b493efe5cc748d500e09dac94b49d5281a3e25f42a060c828144e1ae5152476"
+  source_hash: "d9395fba36e6aee90c712af9629b0218fb8e682bcf004078d11ceb73cf79ad19"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Check"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "f0afbd82fbbcd63d1c3c9e6a9feea4656a123a4d0e1cce6e2317f5d93b2f0b14"
+}
+
+bindings {
+  requirement_id: "REQ-arch-packages"
+  content_hash: "5b493efe5cc748d500e09dac94b49d5281a3e25f42a060c828144e1ae5152476"
+  source_hash: "d9395fba36e6aee90c712af9629b0218fb8e682bcf004078d11ceb73cf79ad19"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.NewDriver"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "26cf71b9ba947dcfcd4bfe436755846d810343681685e7997da996b2fc86cf99"
+}
+
+bindings {
+  requirement_id: "REQ-arch-packages"
+  content_hash: "5b493efe5cc748d500e09dac94b49d5281a3e25f42a060c828144e1ae5152476"
+  source_hash: "d9395fba36e6aee90c712af9629b0218fb8e682bcf004078d11ceb73cf79ad19"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.RoundTrip"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "fcbd944d24b88374ebf5318de22c2b8cc30f7b89bcd21482e035fcd11a34e5c5"
+}
+
+bindings {
+  requirement_id: "REQ-arch-packages"
+  content_hash: "5b493efe5cc748d500e09dac94b49d5281a3e25f42a060c828144e1ae5152476"
+  source_hash: "d9395fba36e6aee90c712af9629b0218fb8e682bcf004078d11ceb73cf79ad19"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.Equal"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "02909b65951b1208666298228db87a4240fff60d0b9c13fe5cbdb686f2622234"
+}
+
+bindings {
+  requirement_id: "REQ-arch-packages"
+  content_hash: "5b493efe5cc748d500e09dac94b49d5281a3e25f42a060c828144e1ae5152476"
+  source_hash: "d9395fba36e6aee90c712af9629b0218fb8e682bcf004078d11ceb73cf79ad19"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestModuleArchitecturePurityScopeAndStratificationAnalyzers"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "cb897186d6b59977f9f582a3aac73870d4659418ef97a3909d0b78ceaeedcf5a"
+  clause_label: "root"
+}
+
+bindings {
+  requirement_id: "REQ-arch-packages"
+  content_hash: "5b493efe5cc748d500e09dac94b49d5281a3e25f42a060c828144e1ae5152476"
+  source_hash: "d9395fba36e6aee90c712af9629b0218fb8e682bcf004078d11ceb73cf79ad19"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestModuleArchitecturePurityScopeAndStratificationAnalyzers"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "cb897186d6b59977f9f582a3aac73870d4659418ef97a3909d0b78ceaeedcf5a"
+  clause_label: "law"
+}
+
+bindings {
+  requirement_id: "REQ-arch-purity"
+  content_hash: "e541898a647258c92fff17b0dbac3181e554830e4773fae4a3f5fbdb49455115"
+  source_hash: "cc6328118e1cb5697a20e3adfcba65a0aa0b3002a6f2ba9a0e1007245214dd18"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Check"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "f0afbd82fbbcd63d1c3c9e6a9feea4656a123a4d0e1cce6e2317f5d93b2f0b14"
+}
+
+bindings {
+  requirement_id: "REQ-arch-purity"
+  content_hash: "e541898a647258c92fff17b0dbac3181e554830e4773fae4a3f5fbdb49455115"
+  source_hash: "cc6328118e1cb5697a20e3adfcba65a0aa0b3002a6f2ba9a0e1007245214dd18"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/ir.EncodeToken"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "7c738047f5892fe0d1e5ae4d9ada4e5b52454ae78d7a4ced897d501fff253fbc"
+}
+
+bindings {
+  requirement_id: "REQ-arch-purity"
+  content_hash: "e541898a647258c92fff17b0dbac3181e554830e4773fae4a3f5fbdb49455115"
+  source_hash: "cc6328118e1cb5697a20e3adfcba65a0aa0b3002a6f2ba9a0e1007245214dd18"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/choicetree.NewTree"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "ff86a19a5c4ed5a08f28a55841bc756732b343735e9471c9315b32285ac6b52f"
+}
+
+bindings {
+  requirement_id: "REQ-arch-purity"
+  content_hash: "e541898a647258c92fff17b0dbac3181e554830e4773fae4a3f5fbdb49455115"
+  source_hash: "cc6328118e1cb5697a20e3adfcba65a0aa0b3002a6f2ba9a0e1007245214dd18"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.Shrink"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "373fb754cd98e62695a3ddde5b98fb6b532cc4052b45591811cb3881b02f4d80"
+}
+
+bindings {
+  requirement_id: "REQ-arch-purity"
+  content_hash: "e541898a647258c92fff17b0dbac3181e554830e4773fae4a3f5fbdb49455115"
+  source_hash: "cc6328118e1cb5697a20e3adfcba65a0aa0b3002a6f2ba9a0e1007245214dd18"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.Equal"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "02909b65951b1208666298228db87a4240fff60d0b9c13fe5cbdb686f2622234"
+}
+
+bindings {
+  requirement_id: "REQ-arch-purity"
+  content_hash: "e541898a647258c92fff17b0dbac3181e554830e4773fae4a3f5fbdb49455115"
+  source_hash: "cc6328118e1cb5697a20e3adfcba65a0aa0b3002a6f2ba9a0e1007245214dd18"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestModuleArchitecturePurityScopeAndStratificationAnalyzers"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "cb897186d6b59977f9f582a3aac73870d4659418ef97a3909d0b78ceaeedcf5a"
+  clause_label: "no-init-or-vars"
+}
+
+bindings {
+  requirement_id: "REQ-arch-purity"
+  content_hash: "e541898a647258c92fff17b0dbac3181e554830e4773fae4a3f5fbdb49455115"
+  source_hash: "cc6328118e1cb5697a20e3adfcba65a0aa0b3002a6f2ba9a0e1007245214dd18"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestModuleArchitecturePurityScopeAndStratificationAnalyzers"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "cb897186d6b59977f9f582a3aac73870d4659418ef97a3909d0b78ceaeedcf5a"
+  clause_label: "no-ambient-runtime"
+}
+
+bindings {
+  requirement_id: "REQ-arch-scope"
+  content_hash: "b0e9f5cffa87f7e642b2996e565e54d7c077baf70b5bd52b2558f144ffa5a03f"
+  source_hash: "f05eb6ee085cc1b548048bcab291298d2d9bba46f29ace1312f0873505711496"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Check"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "f0afbd82fbbcd63d1c3c9e6a9feea4656a123a4d0e1cce6e2317f5d93b2f0b14"
+}
+
+bindings {
+  requirement_id: "REQ-arch-scope"
+  content_hash: "b0e9f5cffa87f7e642b2996e565e54d7c077baf70b5bd52b2558f144ffa5a03f"
+  source_hash: "f05eb6ee085cc1b548048bcab291298d2d9bba46f29ace1312f0873505711496"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.RoundTrip"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "fcbd944d24b88374ebf5318de22c2b8cc30f7b89bcd21482e035fcd11a34e5c5"
+}
+
+bindings {
+  requirement_id: "REQ-arch-scope"
+  content_hash: "b0e9f5cffa87f7e642b2996e565e54d7c077baf70b5bd52b2558f144ffa5a03f"
+  source_hash: "f05eb6ee085cc1b548048bcab291298d2d9bba46f29ace1312f0873505711496"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestModuleArchitecturePurityScopeAndStratificationAnalyzers"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "cb897186d6b59977f9f582a3aac73870d4659418ef97a3909d0b78ceaeedcf5a"
+}

@@ -1143,3 +1143,13 @@ bindings {
   shape_hash: "63e0317ebf188b8c797551ea15ce0ba945675e281d921a58252084a097908b70"
   clause_label: "transforms-and-recursion"
 }
+
+bindings {
+  requirement_id: "REQ-gen-options-sealing"
+  content_hash: "9d3a6ac3dfcd3e36d255932119657ca58573dedb1640350cc71242c14de91c01"
+  source_hash: "daa7f973c0b5118cdcdf2c9dcc8dca77517b8467569126989625c2680f0419c8"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestModuleArchitecturePurityScopeAndStratificationAnalyzers"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "cb897186d6b59977f9f582a3aac73870d4659418ef97a3909d0b78ceaeedcf5a"
+}

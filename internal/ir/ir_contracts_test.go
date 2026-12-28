@@ -551,4 +551,17 @@ func TestSpanTreeLinearScaling(t *testing.T) {
 	if got := minPkgSymbolPrefixLen("p.(*Suite)"); got != len("p.(*Suite)")+1 {
 		t.Fatalf("minPkgSymbolPrefixLen(\"p.(*Suite)\") = %d, want %d", got, len("p.(*Suite)")+1)
 	}
+
+	// Non-scalar rune rejection across RuneAlphabet.Contains and RuneAlphabet.IndexOf
+	// (negative runes, UTF-16 surrogates 0xD800..0xDFFF, and code points > 0x10FFFF).
+	for _, alpha := range []RuneAlphabet{UTF8Alphabet(), ASCIIAlphabet(), CustomRuneAlphabet("az")} {
+		for _, badRune := range []rune{-1, -100, 0xD800, 0xDBFF, 0xDFFF, 0x110000, 0x1FFFFF} {
+			if alpha.Contains(badRune) {
+				t.Fatalf("RuneAlphabet(mode=%d).Contains(0x%x) = true, want false", alpha.Mode, badRune)
+			}
+			if idx, ok := alpha.IndexOf(badRune); ok || idx != 0 {
+				t.Fatalf("RuneAlphabet(mode=%d).IndexOf(0x%x) = (%d, %v), want (0, false)", alpha.Mode, badRune, idx, ok)
+			}
+		}
+	}
 }

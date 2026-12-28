@@ -2,3 +2,15 @@
 # proto-message: stipulator.v1.Manifest
 
 include: "docs/specs/**/*.md"
+
+policy {
+  kind: CLAUSE_KIND_STRUCTURAL
+  keyword: KEYWORD_MUST
+  minimum: MINIMUM_EVIDENCE_PROOF_OR_WITNESS
+}
+
+policy {
+  kind: CLAUSE_KIND_INVARIANT
+  keyword: KEYWORD_MUST
+  minimum: MINIMUM_EVIDENCE_PROOF_OR_WITNESS
+}

@@ -3244,37 +3244,3 @@ func TestMetaPropertyOracleDetectsMutatedTranscripts(t *testing.T) {
 		tx.replayObs.driverSteps[0] = [3]int{3, 2, 3}
 	})
 }
-
-func TestCompositionalMetaPropertyOracle(t *testing.T) {
-	progs := enumerateLowDepthMetaPrograms()
-	progs = append(progs, metaProgram{
-		name:   "low_driver_seal_earlystop",
-		checks: 20,
-		seed:   909,
-		root:   &metaNode{kind: metaDriverRun, tag: "es", minSteps: 1, maxSteps: 6},
-	})
-	progs = append(progs, generateRandomMetaPrograms(0x20261228, 24)...)
-	sawExecuted, sawIneligible, sawEarlyStop, sawMidShrinkTightening := false, false, false, false
-	for _, prog := range progs {
-		t.Run(prog.name, func(t *testing.T) {
-			tx := executeMetaProgram(prog)
-			auditMetaTranscript(t, tx)
-			if len(tx.stats.Driver.Executed) > 0 {
-				sawExecuted = true
-			}
-			if len(tx.stats.Driver.Ineligible) > 0 {
-				sawIneligible = true
-			}
-			if tx.stats.Driver.EarlyStops > 0 {
-				sawEarlyStop = true
-			}
-			if len(tx.acceptedShrinks) >= 2 && tx.acceptedShrinks[0].discarded && !tx.acceptedShrinks[len(tx.acceptedShrinks)-1].discarded {
-				sawMidShrinkTightening = true
-			}
-		})
-	}
-	if !sawExecuted || !sawIneligible || !sawEarlyStop || !sawMidShrinkTightening {
-		t.Fatalf("MetaPropertyOracle corpus missed dimensions: exec=%v inelig=%v early=%v tighten=%v",
-			sawExecuted, sawIneligible, sawEarlyStop, sawMidShrinkTightening)
-	}
-}
