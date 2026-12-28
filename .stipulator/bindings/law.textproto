@@ -1,0 +1,680 @@
+# proto-file: proto/stipulator/v1/records.proto
+# proto-message: stipulator.v1.BindingSet
+
+bindings {
+  requirement_id: "REQ-law-diffs"
+  content_hash: "4c2be2423aa231567201bd153b0d12124bc0eb41e20d0077a8292346029514af"
+  source_hash: "d67e9d0d501020e9b3d778c679b7da26d82739d8469e6efdea120e60a96bdfb9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.Diff"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "51be40194e9dd08b75b5a12493c6971f2443f8f19c1a671d7a1158e4291747bd"
+  clause_label: "value-diffs"
+}
+
+bindings {
+  requirement_id: "REQ-law-diffs"
+  content_hash: "4c2be2423aa231567201bd153b0d12124bc0eb41e20d0077a8292346029514af"
+  source_hash: "d67e9d0d501020e9b3d778c679b7da26d82739d8469e6efdea120e60a96bdfb9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.Equal"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "02909b65951b1208666298228db87a4240fff60d0b9c13fe5cbdb686f2622234"
+  clause_label: "value-diffs"
+}
+
+bindings {
+  requirement_id: "REQ-law-diffs"
+  content_hash: "4c2be2423aa231567201bd153b0d12124bc0eb41e20d0077a8292346029514af"
+  source_hash: "d67e9d0d501020e9b3d778c679b7da26d82739d8469e6efdea120e60a96bdfb9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.Equaler"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "e43807d0f3e453f2ac37fe37afdc803d8250b786602248c528312cd7086ce18f"
+  clause_label: "value-diffs"
+}
+
+bindings {
+  requirement_id: "REQ-law-diffs"
+  content_hash: "4c2be2423aa231567201bd153b0d12124bc0eb41e20d0077a8292346029514af"
+  source_hash: "d67e9d0d501020e9b3d778c679b7da26d82739d8469e6efdea120e60a96bdfb9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.BytesEqual"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "a53d04bf9a3aea4c4ea3a88aec7dd39213b215e11dfdcbe54e80bc6107965b62"
+  clause_label: "value-diffs"
+}
+
+bindings {
+  requirement_id: "REQ-law-diffs"
+  content_hash: "4c2be2423aa231567201bd153b0d12124bc0eb41e20d0077a8292346029514af"
+  source_hash: "d67e9d0d501020e9b3d778c679b7da26d82739d8469e6efdea120e60a96bdfb9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.SlicesEqual"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "1c3940b22a076ed227e0a0aee276066d95b35bd23a510cff8fbeeef04a62ec75"
+  clause_label: "value-diffs"
+}
+
+bindings {
+  requirement_id: "REQ-law-diffs"
+  content_hash: "4c2be2423aa231567201bd153b0d12124bc0eb41e20d0077a8292346029514af"
+  source_hash: "d67e9d0d501020e9b3d778c679b7da26d82739d8469e6efdea120e60a96bdfb9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestDiffAndErrDiffBuiltInConstructorsDuality"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "c517f89ef125a9cd1e443bdadf7834080c98af6cd7006eb566005c08243bd784"
+  clause_label: "value-diffs"
+}
+
+bindings {
+  requirement_id: "REQ-law-diffs"
+  content_hash: "4c2be2423aa231567201bd153b0d12124bc0eb41e20d0077a8292346029514af"
+  source_hash: "d67e9d0d501020e9b3d778c679b7da26d82739d8469e6efdea120e60a96bdfb9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.ErrDiff"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "5a5c1a7cba2efeea246975c6336d7f63a0fc9a4039ba76de610501d01d047160"
+  clause_label: "error-diffs"
+}
+
+bindings {
+  requirement_id: "REQ-law-diffs"
+  content_hash: "4c2be2423aa231567201bd153b0d12124bc0eb41e20d0077a8292346029514af"
+  source_hash: "d67e9d0d501020e9b3d778c679b7da26d82739d8469e6efdea120e60a96bdfb9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.ErrPresence"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "f3d4faca1e08a808a31dd4c1ca8f7b92070b7e9a74c611ef0b302a7282c9a3bd"
+  clause_label: "error-diffs"
+}
+
+bindings {
+  requirement_id: "REQ-law-diffs"
+  content_hash: "4c2be2423aa231567201bd153b0d12124bc0eb41e20d0077a8292346029514af"
+  source_hash: "d67e9d0d501020e9b3d778c679b7da26d82739d8469e6efdea120e60a96bdfb9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.ErrIs"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "a9b5d65d3e2e23ce1607eb8a66976fbb0f8b22173223bf8c0fcce6f242f0de98"
+  clause_label: "error-diffs"
+}
+
+bindings {
+  requirement_id: "REQ-law-diffs"
+  content_hash: "4c2be2423aa231567201bd153b0d12124bc0eb41e20d0077a8292346029514af"
+  source_hash: "d67e9d0d501020e9b3d778c679b7da26d82739d8469e6efdea120e60a96bdfb9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.ErrClass"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "d3c422d87d6edea6146f8e9de1ae138eb8548372b5b9e6e70f7da9610c07ddf5"
+  clause_label: "error-diffs"
+}
+
+bindings {
+  requirement_id: "REQ-law-diffs"
+  content_hash: "4c2be2423aa231567201bd153b0d12124bc0eb41e20d0077a8292346029514af"
+  source_hash: "d67e9d0d501020e9b3d778c679b7da26d82739d8469e6efdea120e60a96bdfb9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestDiffAndErrDiffBuiltInConstructorsDuality"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "c517f89ef125a9cd1e443bdadf7834080c98af6cd7006eb566005c08243bd784"
+  clause_label: "error-diffs"
+}
+
+bindings {
+  requirement_id: "REQ-law-diffs"
+  content_hash: "4c2be2423aa231567201bd153b0d12124bc0eb41e20d0077a8292346029514af"
+  source_hash: "d67e9d0d501020e9b3d778c679b7da26d82739d8469e6efdea120e60a96bdfb9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestLawConstructorNilPanicPreconditionMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "6acc79ea7234dc6db79744f0ef6227fce01fdab5fd2bf39b4ddf58a6f32d09d1"
+  clause_label: "error-diffs"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.Codec"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "57adadbd85634c3dff49f2029ad5bfe5a998bc91b4d11f97978481e4cab7a860"
+  clause_label: "round-trip"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.RoundTrip"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "fcbd944d24b88374ebf5318de22c2b8cc30f7b89bcd21482e035fcd11a34e5c5"
+  clause_label: "round-trip"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.Canonical"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "87b3fc4e61bdbfe3f9275a14e360dbfc7c8e354801563fef546ca52524e2bd61"
+  clause_label: "canonical"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.OrderPreserving"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "099b0956e726dfdfb847910f58f6b52c72d1a7cdcac79d6e06022f32b3dcaf93"
+  clause_label: "order-preserving"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TrailingGarbageRefused"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "bcacc545d346a3eb0b61d7ad057dbfe45586d4de9af37b6c57575e1311c727df"
+  clause_label: "trailing-garbage-refused"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TruncatedRefused"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "b89033d1b326f0b426689842e78bfd329a832a90e97ff3c030211b34992d52ae"
+  clause_label: "truncated-refused"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.PrefixCodec"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "5528f594587dfcb90ea7534ed8aad66a6232e8ae6e1d151cb38542fa1e3daf9e"
+  clause_label: "prefix-free"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.PrefixFree"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "f8642cac7c14d8d4e30325a259949abb9ee9704f8566940a3ed34f4200661dc4"
+  clause_label: "prefix-free"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.DecodeNoPanic"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "024ad99e8c2632f61913c709423188e28bf4472bf3637dee5e1ee806a1acbb6c"
+  clause_label: "decode-no-panic"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestCodecLawsPositiveAndSingleAxiomNegativeDuality"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "d00b27cf9571dbf0deefa6c2e0a61898e23abf0d3698b0d0e20b6f7041704a38"
+  clause_label: "round-trip"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "60a23028f1be4012377f2763ff9fee992cfb8a1a7c8bb52e660cf156fd28792d"
+  clause_label: "round-trip"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestLawConstructorNilPanicPreconditionMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "6acc79ea7234dc6db79744f0ef6227fce01fdab5fd2bf39b4ddf58a6f32d09d1"
+  clause_label: "round-trip"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestCodecLawsPositiveAndSingleAxiomNegativeDuality"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "d00b27cf9571dbf0deefa6c2e0a61898e23abf0d3698b0d0e20b6f7041704a38"
+  clause_label: "canonical"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "60a23028f1be4012377f2763ff9fee992cfb8a1a7c8bb52e660cf156fd28792d"
+  clause_label: "canonical"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestLawConstructorNilPanicPreconditionMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "6acc79ea7234dc6db79744f0ef6227fce01fdab5fd2bf39b4ddf58a6f32d09d1"
+  clause_label: "canonical"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestCodecLawsPositiveAndSingleAxiomNegativeDuality"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "d00b27cf9571dbf0deefa6c2e0a61898e23abf0d3698b0d0e20b6f7041704a38"
+  clause_label: "order-preserving"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "60a23028f1be4012377f2763ff9fee992cfb8a1a7c8bb52e660cf156fd28792d"
+  clause_label: "order-preserving"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestLawConstructorNilPanicPreconditionMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "6acc79ea7234dc6db79744f0ef6227fce01fdab5fd2bf39b4ddf58a6f32d09d1"
+  clause_label: "order-preserving"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestCodecLawsPositiveAndSingleAxiomNegativeDuality"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "d00b27cf9571dbf0deefa6c2e0a61898e23abf0d3698b0d0e20b6f7041704a38"
+  clause_label: "trailing-garbage-refused"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "60a23028f1be4012377f2763ff9fee992cfb8a1a7c8bb52e660cf156fd28792d"
+  clause_label: "trailing-garbage-refused"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestLawConstructorNilPanicPreconditionMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "6acc79ea7234dc6db79744f0ef6227fce01fdab5fd2bf39b4ddf58a6f32d09d1"
+  clause_label: "trailing-garbage-refused"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestCodecLawsPositiveAndSingleAxiomNegativeDuality"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "d00b27cf9571dbf0deefa6c2e0a61898e23abf0d3698b0d0e20b6f7041704a38"
+  clause_label: "truncated-refused"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "60a23028f1be4012377f2763ff9fee992cfb8a1a7c8bb52e660cf156fd28792d"
+  clause_label: "truncated-refused"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestLawConstructorNilPanicPreconditionMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "6acc79ea7234dc6db79744f0ef6227fce01fdab5fd2bf39b4ddf58a6f32d09d1"
+  clause_label: "truncated-refused"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestCodecLawsPositiveAndSingleAxiomNegativeDuality"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "d00b27cf9571dbf0deefa6c2e0a61898e23abf0d3698b0d0e20b6f7041704a38"
+  clause_label: "prefix-free"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "60a23028f1be4012377f2763ff9fee992cfb8a1a7c8bb52e660cf156fd28792d"
+  clause_label: "prefix-free"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestLawConstructorNilPanicPreconditionMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "6acc79ea7234dc6db79744f0ef6227fce01fdab5fd2bf39b4ddf58a6f32d09d1"
+  clause_label: "prefix-free"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestCodecLawsPositiveAndSingleAxiomNegativeDuality"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "d00b27cf9571dbf0deefa6c2e0a61898e23abf0d3698b0d0e20b6f7041704a38"
+  clause_label: "decode-no-panic"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "60a23028f1be4012377f2763ff9fee992cfb8a1a7c8bb52e660cf156fd28792d"
+  clause_label: "decode-no-panic"
+}
+
+bindings {
+  requirement_id: "REQ-law-codecs"
+  content_hash: "3be4919d85334a58d5717f37e20680fb8cf2cfb22cf33300eee32996fdd8b35d"
+  source_hash: "4190578fb04409bc802939608b289f02bf14439b3cadf39abeec2b0b98ffb5dd"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestLawConstructorNilPanicPreconditionMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "6acc79ea7234dc6db79744f0ef6227fce01fdab5fd2bf39b4ddf58a6f32d09d1"
+  clause_label: "decode-no-panic"
+}
+
+bindings {
+  requirement_id: "REQ-law-algebraic"
+  content_hash: "cc4857ae6e0216e8f928e98bbdf28f6e253afe5bbecd129f0ae4ea0293e311c9"
+  source_hash: "2e8714a2f49ce224d65d173f6d849084308488b4f0eb958113e7ad64676d1f34"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TotalOrder"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "11644526afaae4d22eae68aadd1e5e20ad520ce269ddd9ad26763ca50d1645ec"
+  clause_label: "total-order"
+}
+
+bindings {
+  requirement_id: "REQ-law-algebraic"
+  content_hash: "cc4857ae6e0216e8f928e98bbdf28f6e253afe5bbecd129f0ae4ea0293e311c9"
+  source_hash: "2e8714a2f49ce224d65d173f6d849084308488b4f0eb958113e7ad64676d1f34"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "ac4aa9e860b177263cdbe5ad5cc4cf2bbe264864391280957ae9eefc2318b442"
+  clause_label: "total-order"
+}
+
+bindings {
+  requirement_id: "REQ-law-algebraic"
+  content_hash: "cc4857ae6e0216e8f928e98bbdf28f6e253afe5bbecd129f0ae4ea0293e311c9"
+  source_hash: "2e8714a2f49ce224d65d173f6d849084308488b4f0eb958113e7ad64676d1f34"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestLawConstructorNilPanicPreconditionMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "6acc79ea7234dc6db79744f0ef6227fce01fdab5fd2bf39b4ddf58a6f32d09d1"
+  clause_label: "total-order"
+}
+
+bindings {
+  requirement_id: "REQ-law-algebraic"
+  content_hash: "cc4857ae6e0216e8f928e98bbdf28f6e253afe5bbecd129f0ae4ea0293e311c9"
+  source_hash: "2e8714a2f49ce224d65d173f6d849084308488b4f0eb958113e7ad64676d1f34"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.Idempotent"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "527137c3484b9113aba0f1b4071ffc03fc4ab416fd1676cbd89a574205a369ee"
+  clause_label: "idempotent"
+}
+
+bindings {
+  requirement_id: "REQ-law-algebraic"
+  content_hash: "cc4857ae6e0216e8f928e98bbdf28f6e253afe5bbecd129f0ae4ea0293e311c9"
+  source_hash: "2e8714a2f49ce224d65d173f6d849084308488b4f0eb958113e7ad64676d1f34"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "ac4aa9e860b177263cdbe5ad5cc4cf2bbe264864391280957ae9eefc2318b442"
+  clause_label: "idempotent"
+}
+
+bindings {
+  requirement_id: "REQ-law-algebraic"
+  content_hash: "cc4857ae6e0216e8f928e98bbdf28f6e253afe5bbecd129f0ae4ea0293e311c9"
+  source_hash: "2e8714a2f49ce224d65d173f6d849084308488b4f0eb958113e7ad64676d1f34"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestLawConstructorNilPanicPreconditionMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "6acc79ea7234dc6db79744f0ef6227fce01fdab5fd2bf39b4ddf58a6f32d09d1"
+  clause_label: "idempotent"
+}
+
+bindings {
+  requirement_id: "REQ-law-algebraic"
+  content_hash: "cc4857ae6e0216e8f928e98bbdf28f6e253afe5bbecd129f0ae4ea0293e311c9"
+  source_hash: "2e8714a2f49ce224d65d173f6d849084308488b4f0eb958113e7ad64676d1f34"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.Commutative"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "7bc918f0747eda7da5d27f6c63bfb1cdecdebf01b114c3db2cb7780c98fc5307"
+  clause_label: "commutative"
+}
+
+bindings {
+  requirement_id: "REQ-law-algebraic"
+  content_hash: "cc4857ae6e0216e8f928e98bbdf28f6e253afe5bbecd129f0ae4ea0293e311c9"
+  source_hash: "2e8714a2f49ce224d65d173f6d849084308488b4f0eb958113e7ad64676d1f34"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "ac4aa9e860b177263cdbe5ad5cc4cf2bbe264864391280957ae9eefc2318b442"
+  clause_label: "commutative"
+}
+
+bindings {
+  requirement_id: "REQ-law-algebraic"
+  content_hash: "cc4857ae6e0216e8f928e98bbdf28f6e253afe5bbecd129f0ae4ea0293e311c9"
+  source_hash: "2e8714a2f49ce224d65d173f6d849084308488b4f0eb958113e7ad64676d1f34"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestLawConstructorNilPanicPreconditionMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "6acc79ea7234dc6db79744f0ef6227fce01fdab5fd2bf39b4ddf58a6f32d09d1"
+  clause_label: "commutative"
+}
+
+bindings {
+  requirement_id: "REQ-law-algebraic"
+  content_hash: "cc4857ae6e0216e8f928e98bbdf28f6e253afe5bbecd129f0ae4ea0293e311c9"
+  source_hash: "2e8714a2f49ce224d65d173f6d849084308488b4f0eb958113e7ad64676d1f34"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.Associative"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "aa85d9ec6b538ba671d924c9aa0e8517883fc5795791057c850502d5663b506f"
+  clause_label: "associative"
+}
+
+bindings {
+  requirement_id: "REQ-law-algebraic"
+  content_hash: "cc4857ae6e0216e8f928e98bbdf28f6e253afe5bbecd129f0ae4ea0293e311c9"
+  source_hash: "2e8714a2f49ce224d65d173f6d849084308488b4f0eb958113e7ad64676d1f34"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "ac4aa9e860b177263cdbe5ad5cc4cf2bbe264864391280957ae9eefc2318b442"
+  clause_label: "associative"
+}
+
+bindings {
+  requirement_id: "REQ-law-algebraic"
+  content_hash: "cc4857ae6e0216e8f928e98bbdf28f6e253afe5bbecd129f0ae4ea0293e311c9"
+  source_hash: "2e8714a2f49ce224d65d173f6d849084308488b4f0eb958113e7ad64676d1f34"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestLawConstructorNilPanicPreconditionMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "6acc79ea7234dc6db79744f0ef6227fce01fdab5fd2bf39b4ddf58a6f32d09d1"
+  clause_label: "associative"
+}
+
+bindings {
+  requirement_id: "REQ-law-algebraic"
+  content_hash: "cc4857ae6e0216e8f928e98bbdf28f6e253afe5bbecd129f0ae4ea0293e311c9"
+  source_hash: "2e8714a2f49ce224d65d173f6d849084308488b4f0eb958113e7ad64676d1f34"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.JoinSemilattice"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "5e5fd5e236e9e000bae61180309a3b04253dcf6c1eaa0128d239390033cd1349"
+  clause_label: "join-semilattice"
+}
+
+bindings {
+  requirement_id: "REQ-law-algebraic"
+  content_hash: "cc4857ae6e0216e8f928e98bbdf28f6e253afe5bbecd129f0ae4ea0293e311c9"
+  source_hash: "2e8714a2f49ce224d65d173f6d849084308488b4f0eb958113e7ad64676d1f34"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "ac4aa9e860b177263cdbe5ad5cc4cf2bbe264864391280957ae9eefc2318b442"
+  clause_label: "join-semilattice"
+}
+
+bindings {
+  requirement_id: "REQ-law-algebraic"
+  content_hash: "cc4857ae6e0216e8f928e98bbdf28f6e253afe5bbecd129f0ae4ea0293e311c9"
+  source_hash: "2e8714a2f49ce224d65d173f6d849084308488b4f0eb958113e7ad64676d1f34"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestLawConstructorNilPanicPreconditionMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "6acc79ea7234dc6db79744f0ef6227fce01fdab5fd2bf39b4ddf58a6f32d09d1"
+  clause_label: "join-semilattice"
+}
+
+bindings {
+  requirement_id: "REQ-law-algebraic"
+  content_hash: "cc4857ae6e0216e8f928e98bbdf28f6e253afe5bbecd129f0ae4ea0293e311c9"
+  source_hash: "2e8714a2f49ce224d65d173f6d849084308488b4f0eb958113e7ad64676d1f34"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "60a23028f1be4012377f2763ff9fee992cfb8a1a7c8bb52e660cf156fd28792d"
+  clause_label: "total-order"
+}
+
+bindings {
+  requirement_id: "REQ-law-differential"
+  content_hash: "7f6fe5c50cccf9af28a990d18c19f9cb6c51f560dcfb1a2bf784d8f9d70e4084"
+  source_hash: "d07bd21d36bc2f3e16fa6b0ded0e10d33bca8d5f3e2ea403f639f283b1a07b0d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.Differential"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "9f7572f4d383273f70b3f1edc67317b7eda4c2228e9d0cd69e76102786d357b4"
+}
+
+bindings {
+  requirement_id: "REQ-law-differential"
+  content_hash: "7f6fe5c50cccf9af28a990d18c19f9cb6c51f560dcfb1a2bf784d8f9d70e4084"
+  source_hash: "d07bd21d36bc2f3e16fa6b0ded0e10d33bca8d5f3e2ea403f639f283b1a07b0d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "ac4aa9e860b177263cdbe5ad5cc4cf2bbe264864391280957ae9eefc2318b442"
+}
+
+bindings {
+  requirement_id: "REQ-law-differential"
+  content_hash: "7f6fe5c50cccf9af28a990d18c19f9cb6c51f560dcfb1a2bf784d8f9d70e4084"
+  source_hash: "d07bd21d36bc2f3e16fa6b0ded0e10d33bca8d5f3e2ea403f639f283b1a07b0d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "60a23028f1be4012377f2763ff9fee992cfb8a1a7c8bb52e660cf156fd28792d"
+}
+
+bindings {
+  requirement_id: "REQ-law-differential"
+  content_hash: "7f6fe5c50cccf9af28a990d18c19f9cb6c51f560dcfb1a2bf784d8f9d70e4084"
+  source_hash: "d07bd21d36bc2f3e16fa6b0ded0e10d33bca8d5f3e2ea403f639f283b1a07b0d"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestLawConstructorNilPanicPreconditionMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "6acc79ea7234dc6db79744f0ef6227fce01fdab5fd2bf39b4ddf58a6f32d09d1"
+}

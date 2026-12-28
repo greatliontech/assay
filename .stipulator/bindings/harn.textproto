@@ -733,3 +733,157 @@ bindings {
   role: BINDING_ROLE_IMPLEMENTS
   shape_hash: "6ae9fe26a2f72bdf4e165ea6ffaff8491b6e799b181930227cb325de123e3222"
 }
+
+bindings {
+  requirement_id: "REQ-harn-law-duality"
+  content_hash: "02a72e53b68e356fe7708ba6ce87a7b62dc031f21b6860789ec14fd44ce9d5c0"
+  source_hash: "3412c79a51e09f9a6b759fb85578ace3aa67d30f52688b7030de4846bbd8f0bb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.auditDiffDuality"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "e3935a5baec3a5d15d97bc810c10aa6a39548904838a6322c139e8cb77471eb9"
+  clause_label: "positive-and-negative-duality"
+}
+
+bindings {
+  requirement_id: "REQ-harn-law-duality"
+  content_hash: "02a72e53b68e356fe7708ba6ce87a7b62dc031f21b6860789ec14fd44ce9d5c0"
+  source_hash: "3412c79a51e09f9a6b759fb85578ace3aa67d30f52688b7030de4846bbd8f0bb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.auditLawOutcomeMatrix"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "918e346cffafc2a3e2290e412c52a89001c6036fb33e47676589e9800bc1acf8"
+  clause_label: "positive-and-negative-duality"
+}
+
+bindings {
+  requirement_id: "REQ-harn-law-duality"
+  content_hash: "02a72e53b68e356fe7708ba6ce87a7b62dc031f21b6860789ec14fd44ce9d5c0"
+  source_hash: "3412c79a51e09f9a6b759fb85578ace3aa67d30f52688b7030de4846bbd8f0bb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.verifyLawDuality"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "e4e110c451c1a342dd656ba7e2679cc3798909c16747177c98881bfa049b5f41"
+  clause_label: "positive-and-negative-duality"
+}
+
+bindings {
+  requirement_id: "REQ-harn-law-duality"
+  content_hash: "02a72e53b68e356fe7708ba6ce87a7b62dc031f21b6860789ec14fd44ce9d5c0"
+  source_hash: "3412c79a51e09f9a6b759fb85578ace3aa67d30f52688b7030de4846bbd8f0bb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestDiffAndErrDiffBuiltInConstructorsDuality"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "c517f89ef125a9cd1e443bdadf7834080c98af6cd7006eb566005c08243bd784"
+  clause_label: "positive-and-negative-duality"
+}
+
+bindings {
+  requirement_id: "REQ-harn-law-duality"
+  content_hash: "02a72e53b68e356fe7708ba6ce87a7b62dc031f21b6860789ec14fd44ce9d5c0"
+  source_hash: "3412c79a51e09f9a6b759fb85578ace3aa67d30f52688b7030de4846bbd8f0bb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestCodecLawsPositiveAndSingleAxiomNegativeDuality"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "d00b27cf9571dbf0deefa6c2e0a61898e23abf0d3698b0d0e20b6f7041704a38"
+  clause_label: "positive-and-negative-duality"
+}
+
+bindings {
+  requirement_id: "REQ-harn-law-duality"
+  content_hash: "02a72e53b68e356fe7708ba6ce87a7b62dc031f21b6860789ec14fd44ce9d5c0"
+  source_hash: "3412c79a51e09f9a6b759fb85578ace3aa67d30f52688b7030de4846bbd8f0bb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "ac4aa9e860b177263cdbe5ad5cc4cf2bbe264864391280957ae9eefc2318b442"
+  clause_label: "positive-and-negative-duality"
+}
+
+bindings {
+  requirement_id: "REQ-harn-law-duality"
+  content_hash: "02a72e53b68e356fe7708ba6ce87a7b62dc031f21b6860789ec14fd44ce9d5c0"
+  source_hash: "3412c79a51e09f9a6b759fb85578ace3aa67d30f52688b7030de4846bbd8f0bb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestLawDualityHarnessDetectsInjectedFaults"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "76bbca2375aa8bd447b35645bdaa71d8cf91c939071aea53591c7432af118164"
+  clause_label: "fault-detection"
+}
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "6903482f5028f72ca90ed0a5b5627cd0ae7966ae321703866fd14c8798b6d8b8"
+  source_hash: "e11e503dd9178eb05085ad29145f595f58bdfcf0d1a924f91c41d10846fbd2c6"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestLawDualityHarnessDetectsInjectedFaults"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "76bbca2375aa8bd447b35645bdaa71d8cf91c939071aea53591c7432af118164"
+  clause_label: "level-0-root"
+}
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "6903482f5028f72ca90ed0a5b5627cd0ae7966ae321703866fd14c8798b6d8b8"
+  source_hash: "e11e503dd9178eb05085ad29145f595f58bdfcf0d1a924f91c41d10846fbd2c6"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestDiffAndErrDiffBuiltInConstructorsDuality"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "c517f89ef125a9cd1e443bdadf7834080c98af6cd7006eb566005c08243bd784"
+  clause_label: "level-3-consumer"
+}
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "6903482f5028f72ca90ed0a5b5627cd0ae7966ae321703866fd14c8798b6d8b8"
+  source_hash: "e11e503dd9178eb05085ad29145f595f58bdfcf0d1a924f91c41d10846fbd2c6"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestCodecLawsPositiveAndSingleAxiomNegativeDuality"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "d00b27cf9571dbf0deefa6c2e0a61898e23abf0d3698b0d0e20b6f7041704a38"
+  clause_label: "level-3-consumer"
+}
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "6903482f5028f72ca90ed0a5b5627cd0ae7966ae321703866fd14c8798b6d8b8"
+  source_hash: "e11e503dd9178eb05085ad29145f595f58bdfcf0d1a924f91c41d10846fbd2c6"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "ac4aa9e860b177263cdbe5ad5cc4cf2bbe264864391280957ae9eefc2318b442"
+  clause_label: "level-3-consumer"
+}
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "6903482f5028f72ca90ed0a5b5627cd0ae7966ae321703866fd14c8798b6d8b8"
+  source_hash: "e11e503dd9178eb05085ad29145f595f58bdfcf0d1a924f91c41d10846fbd2c6"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "60a23028f1be4012377f2763ff9fee992cfb8a1a7c8bb52e660cf156fd28792d"
+  clause_label: "level-3-consumer"
+}
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "6903482f5028f72ca90ed0a5b5627cd0ae7966ae321703866fd14c8798b6d8b8"
+  source_hash: "e11e503dd9178eb05085ad29145f595f58bdfcf0d1a924f91c41d10846fbd2c6"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestLawConstructorNilPanicPreconditionMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "6acc79ea7234dc6db79744f0ef6227fce01fdab5fd2bf39b4ddf58a6f32d09d1"
+  clause_label: "level-3-consumer"
+}
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "6903482f5028f72ca90ed0a5b5627cd0ae7966ae321703866fd14c8798b6d8b8"
+  source_hash: "e11e503dd9178eb05085ad29145f595f58bdfcf0d1a924f91c41d10846fbd2c6"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestConcurrentSharingImmutabilityAndMinimizationContracts"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "a6eda030b685bf9b7d7ecac8ca331bc6687067dd473daccca685bd4c4f4491d5"
+  clause_label: "level-3-consumer"
+}

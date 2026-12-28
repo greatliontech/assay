@@ -72,3 +72,23 @@ bindings {
   role: BINDING_ROLE_TESTS
   shape_hash: "b889eed47de002202af1f9211057526bdafdbd3b888054f32f6d82034fe21776"
 }
+
+bindings {
+  requirement_id: "REQ-arch-concurrency"
+  content_hash: "7ba5442b04c1986c421936c0fd60093797eae1205b1b26cdf651117def1400a0"
+  source_hash: "72165a3ea07d070234f5fbf85b07f05a3b0539bd679ffb3933b348f1ddb040f7"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.ErrIs"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "a9b5d65d3e2e23ce1607eb8a66976fbb0f8b22173223bf8c0fcce6f242f0de98"
+}
+
+bindings {
+  requirement_id: "REQ-arch-concurrency"
+  content_hash: "7ba5442b04c1986c421936c0fd60093797eae1205b1b26cdf651117def1400a0"
+  source_hash: "72165a3ea07d070234f5fbf85b07f05a3b0539bd679ffb3933b348f1ddb040f7"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestConcurrentSharingImmutabilityAndMinimizationContracts"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "a6eda030b685bf9b7d7ecac8ca331bc6687067dd473daccca685bd4c4f4491d5"
+}

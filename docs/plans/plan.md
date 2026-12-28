@@ -86,9 +86,9 @@ Derived from [docs/specs/README.md](../specs/README.md) (`54` requirements acros
 
 ## Chunk 13: Level-3 `assay/law` — Pure Public Consumer and `<==>` Single-Axiom Duality Harness
 
-- [ ] Build `law/law_harness_test.go` (`package law_test`, zero `internal/` imports) enforcing paired positive and single-axiom-violating negative verification plus Level-0 fault-injection self-tests first (`REQ-harn-stratification`, `REQ-harn-law-duality`)
-- [ ] Implement `Diff`/`ErrDiff` built-ins (`Equal`, `Equaler`, `BytesEqual`, `SlicesEqual`, `ErrPresence`, `ErrIs`, `ErrClass`), `Codec`/`PrefixCodec` + all 7 codec laws, `Differential`, and all 5 algebraic laws importing strictly root `assay` and the Go standard library (`REQ-law-diffs`, `REQ-law-codecs`, `REQ-law-differential`, `REQ-law-algebraic`, `REQ-arch-packages`, `REQ-arch-concurrency`, `REQ-arch-purity`)
-- [ ] Verify with the single-axiom `<==>` passing and fault-injected negative controls for every axiom, `-race`, `~100%` `-coverprofile` audit, `GOARCH=386` vet/test, `gomutant ephemeral`, and `stipulator` witness bindings
+- [x] Build `law/law_harness_test.go` (`package law_test`, zero `internal/` imports) enforcing paired positive and single-axiom-violating negative verification plus Level-0 fault-injection self-tests first (`REQ-harn-stratification`, `REQ-harn-law-duality`)
+- [x] Implement `Diff`/`ErrDiff` built-ins (`Equal`, `Equaler`, `BytesEqual`, `SlicesEqual`, `ErrPresence`, `ErrIs`, `ErrClass`), `Codec`/`PrefixCodec` + all 7 codec laws, `Differential`, and all 5 algebraic laws importing strictly root `assay` and the Go standard library (`REQ-law-diffs`, `REQ-law-codecs`, `REQ-law-differential`, `REQ-law-algebraic`, `REQ-arch-packages`, `REQ-arch-concurrency`, `REQ-arch-purity`)
+- [x] Verify with the single-axiom `<==>` passing and fault-injected negative controls for every axiom, `-race`, `~100%` `-coverprofile` audit, `GOARCH=386` vet/test, `gomutant ephemeral`, and `stipulator` witness bindings
 
 ## Chunk 14: Module Purity Gate, Full `stipulator`/`gomutant` Verification, Benchmarks, and Cleanup
 
