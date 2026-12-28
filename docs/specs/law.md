@@ -1,6 +1,6 @@
 # Assay: Algebraic, Differential, and Codec Law Kits
 
-Package `assay/law` is a pure public consumer of root `assay` providing zero-dependency comparison seams and reusable property constructors (`func(*assay.T)`) for codecs, differential oracles, and algebraic laws.
+Package `assay/law` is a pure public consumer of root `assay` providing zero-dependency comparison seams and reusable property constructors (`func(*assay.T)`) for codecs, differential oracles, algebraic laws, and paired single-fault negative attribution.
 
 ## Comparison Seams
 
@@ -34,3 +34,10 @@ Package `assay/law` is a pure public consumer of root `assay` providing zero-dep
 - **commutative**: `Commutative[V, R any](gen *assay.Gen[V], op func(V, V) R, diff Diff[R])` verifies `diff(op(a, b), op(b, a)) == ""`.
 - **associative**: `Associative[V any](gen *assay.Gen[V], op func(V, V) V, diff Diff[V])` verifies `diff(op(op(a, b), c), op(a, op(b, c))) == ""`.
 - **join-semilattice**: `JoinSemilattice[V any](gen *assay.Gen[V], join func(V, V) V, diff Diff[V])` verifies binary idempotence (`join(a, a) == a`), commutativity (`join(a, b) == join(b, a)`), and associativity over drawn triples (`join(join(a, b), c) == join(a, join(b, c))`).
+
+## Paired Single-Fault Negative Attribution
+
+**REQ-law-faults** (behavior): Over struct `Fault[V any]` (fields `Name string`, `Pre func(V) bool`, `Apply func(*assay.T, V) V`, and `Want error`), `assay/law` MUST provide `SingleFault[V any](gen *assay.Gen[V], validate func(V) error, errDiff ErrDiff, faults ...Fault[V]) func(*assay.T)` enforcing fail-loud construction preconditions and paired valid-baseline plus single-fault attribution:
+
+- **construction-and-preconditions**: Defensively clones `faults` at construction and panics on nil `gen`, nil `validate`, nil `errDiff`, empty `faults`, any `Fault` with `Name == ""` or invalid UTF-8 `Name`, duplicate `Fault.Name`, nil `Fault.Apply`, or nil `Fault.Want`.
+- **baseline-and-single-fault**: Draws `v` from `gen`, requires `validate(v) == nil` first (failing the trial if the valid baseline fails), evaluates eligibility across `faults` where `Pre == nil || Pre(v)` (calling `t.Discard` when zero faults are eligible), selects and applies one eligible fault `fault.Apply(t, v)` over fixed full-slice arm indices with zero-weight masking on ineligible faults (preserving `MustExhaust` exactness, `WithSwarm` masking, and branch-isolated fault and fault-parameter shrinking across eligibility changes), records `t.Event(fault.Name)`, evaluates `gotErr := validate(faulted)`, and fails the trial if `gotErr == nil` or `errDiff(gotErr, fault.Want) != ""`.
