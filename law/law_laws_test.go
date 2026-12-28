@@ -113,7 +113,7 @@ func TestCodecLawsPositiveAndSingleAxiomNegativeDuality(t *testing.T) {
 		},
 	)
 
-	// 2. Canonical: valid + 7 single-axiom negative controls isolating every check.
+	// 2. Canonical: valid + 16 single-axiom negative controls isolating every check.
 	type altByte struct {
 		Val byte
 		Alt bool
@@ -217,8 +217,8 @@ func TestCodecLawsPositiveAndSingleAxiomNegativeDuality(t *testing.T) {
 				prop: law.Canonical(u16Gen, law.Codec[uint16]{
 					Encode: goodCodec.Encode,
 					Decode: func(b []byte) (uint16, error) {
-						// Canonical encoding is 3 bytes (mutated probes have len <= 7); len >= 8 is reachable
-						// strictly via arbitrary raw bytes!
+						// Canonical encoding is 3 bytes (mutated probes have len <= 7), so len >= 8 is
+						// reachable strictly via arbitrary raw bytes.
 						if len(b) >= 8 {
 							return 0, nil
 						}
@@ -390,7 +390,7 @@ func TestCodecLawsPositiveAndSingleAxiomNegativeDuality(t *testing.T) {
 		},
 	)
 
-	// 3. OrderPreserving: valid (with non-unit comparator magnitudes including math.MinInt/diffs) + 3 single-axiom negative controls.
+	// 3. OrderPreserving: valid (with non-unit comparator difference magnitudes) + 3 single-axiom negative controls.
 	rawDiffU16Cmp := func(a, b uint16) int {
 		return int(a) - int(b)
 	}
@@ -447,7 +447,7 @@ func TestCodecLawsPositiveAndSingleAxiomNegativeDuality(t *testing.T) {
 		},
 	)
 
-	// 4. TrailingGarbageRefused: valid + 2 single-axiom negative controls.
+	// 4. TrailingGarbageRefused: valid + 3 single-axiom negative controls.
 	verifyLawDuality(t, "TrailingGarbageRefused",
 		law.TrailingGarbageRefused(u16Gen, goodCodec),
 		[]lawAxiomFault{
@@ -518,7 +518,7 @@ func TestCodecLawsPositiveAndSingleAxiomNegativeDuality(t *testing.T) {
 		},
 	)
 
-	// 6. PrefixFree: valid + 4 single-axiom negative controls.
+	// 6. PrefixFree: valid + 6 single-axiom negative controls.
 	verifyLawDuality(t, "PrefixFree",
 		law.PrefixFree(u16Gen, goodPrefix, u16Diff),
 		[]lawAxiomFault{
@@ -605,7 +605,7 @@ func TestCodecLawsPositiveAndSingleAxiomNegativeDuality(t *testing.T) {
 		},
 	)
 
-	// 7. DecodeNoPanic: valid + 4 single-axiom negative controls.
+	// 7. DecodeNoPanic: valid + 6 single-axiom negative controls.
 	type reencState struct {
 		Val            uint16
 		PoisonReencode bool
@@ -629,7 +629,7 @@ func TestCodecLawsPositiveAndSingleAxiomNegativeDuality(t *testing.T) {
 				prop: law.DecodeNoPanic(u16Gen, law.Codec[uint16]{
 					Encode: goodCodec.Encode,
 					Decode: func(b []byte) (uint16, error) {
-						// Canonical encoding is 3 bytes (mutated probes have len <= 7); len >= 8 panics strictly on raw bytes!
+						// Canonical encoding is 3 bytes (mutated probes have len <= 7), so len >= 8 panics strictly on raw bytes.
 						if len(b) >= 8 {
 							panic("oversized-raw-frame-boom")
 						}
@@ -823,8 +823,8 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 	)
 
 	// Full TotalOrder (diff != nil): valid + 4 single-axiom negative controls
-	// (reflexivity, skew-symmetry, transitivity, and antisymmetry — where kpKeyOnlyCmp
-	// already proved above that it satisfies reflexivity, skew-symmetry, and transitivity!).
+	// covering reflexivity, skew-symmetry, transitivity, and antisymmetry
+	// (kpKeyOnlyCmp already proved above that it satisfies the first three).
 	twoElemDom := assay.Sample(0, 1)
 	verifyLawDuality(t, "TotalOrder",
 		law.TotalOrder(smallDom, stdIntCmp, law.Equal[int]()),

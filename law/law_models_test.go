@@ -619,7 +619,7 @@ func TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels(t *testing.T) {
 	baseTemp := t.TempDir()
 
 	// 1. Empty encoding (len(enc) == 0):
-	//    - Canonical & DecodeNoPanic handle len(enc) == 0 via insert-only mutation without panicking.
+	//    - Canonical & DecodeNoPanic handle len(enc) == 0 via a raw-bytes probe without panicking.
 	//    - TruncatedRefused calls t.Discard when len(enc) == 0 and verifies non-empty siblings cleanly.
 	rawBytesCodec := law.Codec[[]byte]{
 		Encode: func(b []byte) ([]byte, error) { return bytes.Clone(b), nil },
@@ -640,7 +640,7 @@ func TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels(t *testing.T) {
 	}
 
 	// Always-empty encoding (len(enc) == 0) negative controls: raw probe MUST still run and catch
-	// non-canonical non-empty acceptance in Canonical and panics on non-empty bytes in DecodeNoPanic!
+	// non-canonical non-empty acceptance in Canonical and panics on empty and non-empty raw bytes in DecodeNoPanic!
 	unitGen := assay.Just(struct{}{})
 	fEmptyCan, pEmptyCan, _ := runIsolatedCheck(baseTemp, "Canonical_AlwaysEmptyCatchesNonCanonicalRaw",
 		law.Canonical(unitGen, law.Codec[struct{}]{
@@ -680,8 +680,8 @@ func TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels(t *testing.T) {
 		t.Fatalf("DecodeNoPanic on len(enc)==0 codec failed to probe non-empty raw bytes: failed=%v panicked=%v", fEmptyNonZeroDNP, pEmptyNonZeroDNP)
 	}
 
-	// Length-prefixed codec where 0 encodes to []byte{} (0 bytes, discarded in TruncatedRefused)
-	// and v > 0 encodes to 2 bytes [0xCC, byte(v)] (verified in TruncatedRefused):
+	// Tagged optional-uint8 codec where 0 encodes to nil (0 bytes, discarded in TruncatedRefused)
+	// and v > 0 encodes to 2 bytes [0xCC, byte(v)]:
 	optU8Codec := law.Codec[int]{
 		Encode: func(v int) ([]byte, error) {
 			if v == 0 {
@@ -700,9 +700,9 @@ func TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels(t *testing.T) {
 		},
 	}
 	optGen := assay.Range(0, 5)
-	// Valid control where non-empty values encode to [0xCC, byte(v)] and Decode rejects []byte{0xCC}
-	// AND rejects []byte{} ONLY if empty is not a valid frame; notice above Decode([]byte{}) returns (0, nil),
-	// so k=0 of [0xCC, 1] IS []byte{} which decodes to 0 — TruncatedRefused MUST CATCH THAT!
+	// Because optU8Codec.Decode([]byte{}) returns (0, nil), the k=0 strict prefix
+	// of a 2-byte frame [0xCC, 1] is accepted as a valid frame, which
+	// TruncatedRefused must catch.
 	failed, panicked, diag := runIsolatedCheck(baseTemp, "TruncatedRefused_CatchesEmptyPrefixAcceptance",
 		law.TruncatedRefused(optGen, optU8Codec), []assay.Option{assay.MustExhaust(16)})
 	if !failed || panicked || !strings.Contains(diag, "TruncatedRefused: Decode(enc[:0]=") {
@@ -710,9 +710,9 @@ func TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels(t *testing.T) {
 			failed, panicked, diag)
 	}
 
-	// Codec where v==0 encodes to []byte{} (discarded!) while v>0 requires non-empty 2-byte [0xCC, byte(v)]
-	// and Decode rejects ALL 0-byte and 1-byte inputs? No, if v==0 encodes to []byte{} then Decode([]byte{})
-	// wouldn't round-trip v==0, whereas TruncatedRefused alone tests truncation refusal on whatever Encode emits!
+	// When v == 0 encodes to an empty slice (discarded by TruncatedRefused) and
+	// v > 0 encodes to [0xCC, byte(v)], a decoder that rejects all 0-byte and
+	// 1-byte inputs passes TruncatedRefused across all drawn values.
 	strictNonEmptyDecode := law.Codec[int]{
 		Encode: optU8Codec.Encode,
 		Decode: func(b []byte) (int, error) {
@@ -825,7 +825,7 @@ func TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels(t *testing.T) {
 			fCanPool, pCanPool, dCanPool)
 	}
 
-	// Pooled scratch-buffer Encode in OrderPreserving + spare-capacity sentinel guard in PrefixFree:
+	// Pooled scratch-buffer Encode in OrderPreserving + spare-capacity sentinel guards in PrefixFree and TrailingGarbageRefused:
 	var pooledScratch [2]byte
 	pooledOrderCodec := law.Codec[uint16]{
 		Encode: func(v uint16) ([]byte, error) {
@@ -903,7 +903,8 @@ func TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels(t *testing.T) {
 	}
 
 	// 3. TotalOrder with comparator returning math.MinInt and math.MaxInt (never overflows -math.MinInt)
-	//    plus all 7 transitivity sign combinations on single-trial deterministic triples!
+	//    plus the remaining 6 weak-order transitivity sign combinations on single-trial deterministic triples
+	//    (complementing the strict <,< -> > cycle covered in law_laws_test.go).
 	extremeSignCmp := func(a, b int) int {
 		if a < b {
 			return math.MinInt

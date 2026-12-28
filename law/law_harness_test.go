@@ -15,8 +15,8 @@ import (
 )
 
 // auditSink is the minimal failure-recording seam shared between stdlib
-// *testing.T and Level-0 self-test fault recorders so every Level-3 duality
-// auditor is directly unit-testable at Level 0 with zero assay runner calls.
+// *testing.T and self-test fault recorders so every duality auditor is
+// directly unit-testable with zero assay runner calls.
 type auditSink interface {
 	Helper()
 	Fatalf(format string, args ...any)
@@ -47,8 +47,8 @@ func (r *auditRecorder) joined() string {
 	return strings.Join(r.failures, "\n")
 }
 
-// lawSpyTB is a hermetic black-box assay.TB implementation for Level-3 consumer
-// verification (package law_test, zero internal/ imports).
+// lawSpyTB is a hermetic black-box assay.TB implementation for external
+// consumer verification in package law_test with zero internal imports.
 type lawSpyTB struct {
 	parentName string
 	baseTemp   string
@@ -259,9 +259,9 @@ type negAxiomOutcome struct {
 	wantSubstring string
 }
 
-// auditLawOutcomeMatrix is the pure Level-0 outcome auditor checking that a
-// valid law control passed cleanly and every single-axiom-violating negative
-// control failed via assay.TB with its expected diagnostic substring.
+// auditLawOutcomeMatrix checks that a valid law control passed cleanly and
+// every single-axiom-violating negative control failed via assay.TB with its
+// expected diagnostic substring.
 func auditLawOutcomeMatrix(
 	sink auditSink,
 	suiteName string,
@@ -390,10 +390,10 @@ func assertLawPanics(t *testing.T, name string, fn func(), wantSub string) {
 }
 
 // TestLawDualityHarnessDetectsInjectedFaults unit-tests lawSpyTB,
-// auditDiffDuality, and auditLawOutcomeMatrix strictly at Level 0 using Go's
+// auditDiffDuality, and auditLawOutcomeMatrix directly using Go's
 // standard-library testing primitives with zero assay runner entrypoint calls.
 func TestLawDualityHarnessDetectsInjectedFaults(t *testing.T) {
-	// 1. Direct Level-0 unit verification of lawSpyTB methods, LIFO cleanups,
+	// 1. Direct unit verification of lawSpyTB methods, LIFO cleanups,
 	//    context cancellation, temp directory cleanup, and Fatal/FailNow Goexit unwinding.
 	baseTemp := t.TempDir()
 	spy := newLawSpyTB(baseTemp, "Level0SpySelfTest")
@@ -472,7 +472,7 @@ func TestLawDualityHarnessDetectsInjectedFaults(t *testing.T) {
 		t.Fatalf("lawSpyTB Cleanup(nil) did not panic")
 	}
 
-	// 2. Direct Level-0 fault injection on auditDiffDuality:
+	// 2. Direct fault injection on auditDiffDuality:
 	goodIntDiff := func(a, b int) string {
 		if a == b {
 			return ""
@@ -536,7 +536,7 @@ func TestLawDualityHarnessDetectsInjectedFaults(t *testing.T) {
 		}
 	}
 
-	// 3. Direct Level-0 fault injection on auditLawOutcomeMatrix:
+	// 3. Direct fault injection on auditLawOutcomeMatrix:
 	validNegs := []negAxiomOutcome{
 		{axiom: "ax1", failed: true, diag: "ax1 violated", wantSubstring: "ax1"},
 	}

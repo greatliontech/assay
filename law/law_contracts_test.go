@@ -156,7 +156,7 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 		t.Fatalf("Differential threshold failed=%v panicked=%v, want minimal 'draw in = 42':\n%s", fDiff, pDiff, dDiff)
 	}
 
-	// 3. Depth-0 SpanDraw label rendering and empty-encoding discard attribution across all law constructors:
+	// 3. Top-level draw label rendering and empty-encoding discard attribution across remaining law constructors:
 	int1 := assay.Just(1)
 	drawLabelCases := []struct {
 		name       string
