@@ -186,6 +186,30 @@ func (r *recReplay) Subslice(n, minL, maxL int) []int {
 	return out
 }
 
+func (r *recReplay) PermSlice(n, minL, maxL int) []int {
+	if maxL == 0 {
+		return []int{}
+	}
+	if n == 1 && minL == 1 && maxL == 1 {
+		return []int{0}
+	}
+	r.push(ir.SpanPermSlice, "", PermSliceMeta(n, minL, maxL))
+	k := minL
+	if minL < maxL {
+		k = int(r.Int(int64(minL), int64(maxL), int64(minL)))
+	}
+	m := min(k, max(0, n-1))
+	var digits []int
+	if m > 0 {
+		digits = make([]int, m)
+		for i := range m {
+			digits[i] = int(r.Int(0, int64(n-1-i), 0))
+		}
+	}
+	r.pop()
+	return DecodePartialLehmer(n, k, digits)
+}
+
 func (r *recReplay) Perm(n int) []int {
 	r.pSeq++
 	gid := r.pSeq
@@ -497,7 +521,7 @@ func auditTape(r shrinkFailReporter, label string, t Tape) {
 		m := t.Meta[i]
 		switch ev.Kind {
 		case ir.EvPushSpan:
-			if ev.SpanKind < ir.SpanDraw || ev.SpanKind > ir.SpanRecursive {
+			if ev.SpanKind < ir.SpanDraw || ev.SpanKind > ir.SpanPermSlice {
 				r.Fatalf("%s: EvPushSpan[%d] illegal SpanKind %d", label, i, ev.SpanKind)
 			}
 			if !utf8.ValidString(ev.Tag) {
@@ -512,6 +536,15 @@ func auditTape(r shrinkFailReporter, label string, t Tape) {
 				if m.kind != metaNone {
 					if _, _, _, ok := m.SubsliceBounds(); !ok {
 						r.Fatalf("%s: SpanSubslice[%d] invalid SubsliceMeta bounds", label, i)
+					}
+				}
+			case ir.SpanPermSlice:
+				if m.kind != metaNone {
+					if m.kind != metaPermSlice {
+						r.Fatalf("%s: SpanPermSlice[%d] unexpected metadata kind %d", label, i, m.kind)
+					}
+					if _, _, _, ok := m.PermSliceBounds(); !ok {
+						r.Fatalf("%s: SpanPermSlice[%d] invalid PermSliceMeta bounds", label, i)
 					}
 				}
 			default:
@@ -698,6 +731,51 @@ func auditTape(r shrinkFailReporter, label string, t Tape) {
 			if pos != bodyEnd {
 				r.Fatalf("%s: closed SpanSubslice at %d has %d trailing extra events after Knuth-S termination",
 					label, nd.Start, bodyEnd-pos)
+			}
+		case ir.SpanPermSlice:
+			minL, maxL, permN, ok := t.Meta[nd.Start].PermSliceBounds()
+			if !ok {
+				continue
+			}
+			if len(nd.Children) != 0 {
+				r.Fatalf("%s: closed SpanPermSlice at %d contains %d nested child spans", label, nd.Start, len(nd.Children))
+			}
+			bodyStart := nd.Start + 1
+			bodyEnd := nd.End - 1
+			pos := bodyStart
+			k := minL
+			if minL < maxL {
+				if pos >= bodyEnd || t.Events[pos].Kind != ir.EvInt {
+					r.Fatalf("%s: closed variable SpanPermSlice at %d missing EvInt length header", label, nd.Start)
+				}
+				kv := t.Events[pos].IntVal
+				if kv < int64(minL) || kv > int64(maxL) {
+					r.Fatalf("%s: closed SpanPermSlice at %d length %d outside [%d, %d]", label, nd.Start, kv, minL, maxL)
+				}
+				k = int(kv)
+				pos++
+			}
+			wantDigits := min(k, max(0, permN-1))
+			for dIdx := range wantDigits {
+				if pos >= bodyEnd {
+					r.Fatalf("%s: closed SpanPermSlice at %d truncated missing Lehmer digit %d/%d",
+						label, nd.Start, dIdx, wantDigits)
+				}
+				if t.Events[pos].Kind != ir.EvInt {
+					r.Fatalf("%s: closed SpanPermSlice at %d non-Int Lehmer digit %v at %d",
+						label, nd.Start, t.Events[pos].Kind, pos)
+				}
+				maxD := int64(permN - 1 - dIdx)
+				dv := t.Events[pos].IntVal
+				if dv < 0 || dv > maxD {
+					r.Fatalf("%s: closed SpanPermSlice at %d Lehmer digit[%d]=%d outside [0, %d]",
+						label, nd.Start, dIdx, dv, maxD)
+				}
+				pos++
+			}
+			if pos != bodyEnd {
+				r.Fatalf("%s: closed SpanPermSlice at %d has %d trailing extra events after %d Lehmer digits",
+					label, nd.Start, bodyEnd-pos, wantDigits)
 			}
 		}
 	}
@@ -1256,6 +1334,99 @@ func TestShrinkHarnessAuditorDetectsInjectedFaults(t *testing.T) {
 				Meta: []EventMeta{SubsliceMeta(3, 2, 2), {}, {}, {}},
 			},
 			wantSubstr: "1 trailing extra events after Knuth-S termination",
+		},
+		// 5B. Non-canonical closed SpanPermSlice partial-Lehmer framing and metadata faults.
+		{
+			name:       "push_permslice_invalid_bounds",
+			tape:       Tape{Events: []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.PopSpanEvent()}, Meta: []EventMeta{PermSliceMeta(0, 0, 0), {}}},
+			wantSubstr: "SpanPermSlice[0] invalid PermSliceMeta bounds",
+		},
+		{
+			name:       "push_permslice_unexpected_meta",
+			tape:       Tape{Events: []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.PopSpanEvent()}, Meta: []EventMeta{SubsliceMeta(3, 1, 2), {}}},
+			wantSubstr: "SpanPermSlice[0] unexpected metadata kind",
+		},
+		{
+			name: "permslice_nested_child_span",
+			tape: Tape{
+				Events: []ir.Event{
+					ir.PushSpanEvent(ir.SpanPermSlice, ""),
+					ir.PushSpanEvent(ir.SpanDraw, "x"), ir.PopSpanEvent(),
+					ir.PopSpanEvent(),
+				},
+				Meta: []EventMeta{PermSliceMeta(2, 0, 0), {}, {}, {}},
+			},
+			wantSubstr: "closed SpanPermSlice at 0 contains 1 nested child spans",
+		},
+		{
+			name: "permslice_missing_var_len_header",
+			tape: Tape{
+				Events: []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.PopSpanEvent()},
+				Meta:   []EventMeta{PermSliceMeta(3, 0, 2), {}},
+			},
+			wantSubstr: "closed variable SpanPermSlice at 0 missing EvInt length header",
+		},
+		{
+			name: "permslice_len_header_out_of_bounds",
+			tape: Tape{
+				Events: []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(3), ir.IntEvent(0), ir.IntEvent(0), ir.PopSpanEvent()},
+				Meta:   []EventMeta{PermSliceMeta(4, 1, 2), IntMeta(0, 4, 0), {}, {}, {}},
+			},
+			wantSubstr: "closed SpanPermSlice at 0 length 3 outside [1, 2]",
+		},
+		{
+			name: "permslice_unexpected_fixed_zero_len_header",
+			tape: Tape{
+				Events: []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(0), ir.PopSpanEvent()},
+				Meta:   []EventMeta{PermSliceMeta(3, 0, 0), IntMeta(0, 0, 0), {}},
+			},
+			wantSubstr: "closed SpanPermSlice at 0 has 1 trailing extra events after 0 Lehmer digits",
+		},
+		{
+			name: "permslice_missing_lehmer_digit",
+			tape: Tape{
+				Events: []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(0), ir.PopSpanEvent()},
+				Meta:   []EventMeta{PermSliceMeta(4, 2, 2), IntMeta(0, 3, 0), {}},
+			},
+			wantSubstr: "closed SpanPermSlice at 0 truncated missing Lehmer digit 1/2",
+		},
+		{
+			name: "permslice_non_int_lehmer_digit",
+			tape: Tape{
+				Events: []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.BoolEvent(false), ir.PopSpanEvent()},
+				Meta:   []EventMeta{PermSliceMeta(3, 1, 1), {}, {}},
+			},
+			wantSubstr: "closed SpanPermSlice at 0 non-Int Lehmer digit Bool at 1",
+		},
+		{
+			name: "permslice_lehmer_digit_above_max",
+			tape: Tape{
+				Events: []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(0), ir.IntEvent(3), ir.PopSpanEvent()},
+				Meta:   []EventMeta{PermSliceMeta(4, 2, 2), IntMeta(0, 3, 0), {}, {}},
+			},
+			wantSubstr: "closed SpanPermSlice at 0 Lehmer digit[1]=3 outside [0, 2]",
+		},
+		{
+			name: "permslice_lehmer_digit_negative",
+			tape: Tape{
+				Events: []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(-1), ir.PopSpanEvent()},
+				Meta:   []EventMeta{PermSliceMeta(4, 1, 1), {}, {}},
+			},
+			wantSubstr: "closed SpanPermSlice at 0 Lehmer digit[0]=-1 outside [0, 3]",
+		},
+		{
+			name: "permslice_trailing_extra_event",
+			tape: Tape{
+				Events: []ir.Event{
+					ir.PushSpanEvent(ir.SpanPermSlice, ""),
+					ir.IntEvent(0),
+					ir.IntEvent(0),
+					ir.IntEvent(0),
+					ir.PopSpanEvent(),
+				},
+				Meta: []EventMeta{PermSliceMeta(3, 3, 3), IntMeta(0, 2, 0), IntMeta(0, 1, 0), IntMeta(0, 0, 0), {}},
+			},
+			wantSubstr: "closed SpanPermSlice at 0 has 1 trailing extra events after 2 Lehmer digits",
 		},
 	}
 

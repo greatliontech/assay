@@ -16,8 +16,8 @@ func (s *shrinkState) shrinkPrimitives() {
 		ev := s.best.Events[i]
 		switch ev.Kind {
 		case ir.EvPushSpan:
-			if skipTo, ok := s.ownedSubsliceEndAt(i); ok {
-				// Pass 1C (shrinkSubslices) already owns length & Knuth-S skip-coins.
+			if skipTo, ok := s.ownedSelectionEndAt(i); ok {
+				// Pass 1C and Pass 1D already own metadata-backed SpanSubslice and SpanPermSlice subtrees.
 				i = skipTo
 			}
 		case ir.EvBool:
@@ -42,7 +42,7 @@ func (s *shrinkState) shrinkPrimitives() {
 			s.shrinkRunesAt(i)
 		}
 		if s.bestDigest != before && i < len(s.best.Events) {
-			if skipTo, ok := s.enclosingOwnedSubsliceEnd(i); ok {
+			if skipTo, ok := s.enclosingOwnedSelectionEnd(i); ok {
 				i = skipTo
 			}
 		}

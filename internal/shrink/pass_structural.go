@@ -284,35 +284,80 @@ func validSubsliceIndices(indices []int, meta EventMeta) bool {
 	return true
 }
 
-// DecodeSubsliceIndices decodes the sorted selected source indices [0..subN)
-// from a SpanSubslice's recorded length and Knuth Algorithm S skip-coin events.
-func DecodeSubsliceIndices(events []ir.Event, sp ir.SpanNode, meta EventMeta) ([]int, bool) {
-	minL, maxL, subN, ok := meta.SubsliceBounds()
-	if !ok || sp.Kind != ir.SpanSubslice || sp.Start < 0 || sp.End > len(events) {
-		return nil, false
+func decodeSelectionHeader(events []ir.Event, sp ir.SpanNode, meta EventMeta, wantSpan ir.SpanKind, wantMeta metaKind) (k, selN, pos, end int, ok bool) {
+	minL, maxL, n, valid := selectionMetaBounds(meta, wantMeta)
+	if !valid || sp.Kind != wantSpan || sp.Start < 0 || sp.End > len(events) {
+		return 0, 0, 0, 0, false
 	}
-	end := spanBodyEnd(sp)
-	if sp.Start >= end || events[sp.Start].Kind != ir.EvPushSpan || events[sp.Start].SpanKind != ir.SpanSubslice {
-		return nil, false
+	end = spanBodyEnd(sp)
+	if sp.Start >= end || events[sp.Start].Kind != ir.EvPushSpan || events[sp.Start].SpanKind != wantSpan {
+		return 0, 0, 0, 0, false
 	}
 	if !sp.Open && events[sp.End-1].Kind != ir.EvPopSpan {
-		return nil, false
+		return 0, 0, 0, 0, false
 	}
-	pos := sp.Start + 1
-	k := minL
+	pos = sp.Start + 1
+	k = minL
 	if minL < maxL {
 		if pos >= end || events[pos].Kind != ir.EvInt {
-			return nil, false
+			return 0, 0, 0, 0, false
 		}
 		kv := events[pos].IntVal
 		if kv < int64(minL) || kv > int64(maxL) {
-			return nil, false
+			return 0, 0, 0, 0, false
 		}
 		k = int(kv)
 		pos++
 	}
-	if k == 0 {
-		return []int{}, true
+	return k, n, pos, end, true
+}
+
+func (s *shrinkState) makeSelectionTryFn(
+	sp ir.SpanNode,
+	ord int,
+	seq *[]int,
+	validFn func([]int, EventMeta) bool,
+	encodeFn func(string, EventMeta, []int, bool) ([]ir.Event, []EventMeta),
+	decodeFn func([]ir.Event, ir.SpanNode, EventMeta) ([]int, bool),
+) func([]int) bool {
+	kind := sp.Kind
+	meta := s.best.MetaAt(sp.Start)
+	return func(sub []int) bool {
+		if !validFn(sub, meta) {
+			return false
+		}
+		evs, metas := encodeFn(sp.Tag, meta, sub, true)
+		cand := Splice(s.best, sp.Start, sp.End, evs, metas)
+		if !s.tryCand(cand) {
+			return false
+		}
+		if s.bestDigest == s.lastCandDigest {
+			sp.End = sp.Start + len(evs)
+			sp.Open = false
+		} else {
+			nodes, found, okFind := s.findSpanByOrd(kind, ord)
+			if !okFind {
+				*seq = nil
+				return true
+			}
+			sp = nodes[found]
+		}
+		meta = s.best.MetaAt(sp.Start)
+		if decoded, okDec := decodeFn(s.best.Events, sp, meta); okDec {
+			*seq = decoded
+		} else {
+			*seq = nil
+		}
+		return true
+	}
+}
+
+// DecodeSubsliceIndices decodes the sorted selected source indices [0..subN)
+// from a SpanSubslice's recorded length and Knuth Algorithm S skip-coin events.
+func DecodeSubsliceIndices(events []ir.Event, sp ir.SpanNode, meta EventMeta) ([]int, bool) {
+	k, subN, pos, end, ok := decodeSelectionHeader(events, sp, meta, ir.SpanSubslice, metaSubslice)
+	if !ok {
+		return nil, false
 	}
 	idxs := make([]int, 0, k)
 	rem := k
@@ -322,7 +367,6 @@ func DecodeSubsliceIndices(events []ir.Event, sp ir.SpanNode, meta EventMeta) ([
 			for j := i; j < subN; j++ {
 				idxs = append(idxs, j)
 			}
-			rem = 0
 			break
 		}
 		take := true
@@ -332,13 +376,18 @@ func DecodeSubsliceIndices(events []ir.Event, sp ir.SpanNode, meta EventMeta) ([
 			}
 			take = !events[pos].BoolVal
 			pos++
+		} else if !sp.Open {
+			return nil, false
 		}
 		if take {
 			idxs = append(idxs, i)
 			rem--
 		}
 	}
-	return idxs, rem == 0
+	if pos != end {
+		return nil, false
+	}
+	return idxs, true
 }
 
 // EncodeSubsliceSpan canonically re-encodes a sorted subset of source indices
@@ -407,16 +456,23 @@ func removeIndexAt(s []int, idx int) []int {
 	return out
 }
 
+// unselectedSlot maps rank (0-indexed among non-negative integers absent from
+// strictly increasing sorted) to its unselected value val and sorted insertion
+// offset ins.
+func unselectedSlot(sorted []int, rank int) (val, ins int) {
+	val = rank
+	for ins < len(sorted) && sorted[ins] <= val {
+		val++
+		ins++
+	}
+	return val, ins
+}
+
 // insertUnselectedAt maps rank (0-indexed among non-negative integers absent
 // from strictly increasing sorted) to its unselected index u and returns a new
 // strictly increasing slice of length len(sorted)+1 containing sorted U {u}.
 func insertUnselectedAt(sorted []int, rank int) []int {
-	u := rank
-	ins := 0
-	for ins < len(sorted) && sorted[ins] <= u {
-		u++
-		ins++
-	}
+	u, ins := unselectedSlot(sorted, rank)
 	out := make([]int, len(sorted)+1)
 	copy(out[:ins], sorted[:ins])
 	out[ins] = u
@@ -438,33 +494,7 @@ func (s *shrinkState) shrinkOneSubslice(sp ir.SpanNode, ord int) {
 		return
 	}
 	minL, _, _, _ := meta.SubsliceBounds()
-	tryIndices := func(sub []int) bool {
-		if !validSubsliceIndices(sub, meta) {
-			return false
-		}
-		evs, metas := EncodeSubsliceSpan(sp.Tag, meta, sub, true)
-		cand := Splice(s.best, sp.Start, sp.End, evs, metas)
-		if !s.tryCand(cand) {
-			return false
-		}
-		if s.bestDigest == s.lastCandDigest {
-			sp.End = sp.Start + len(evs)
-		} else {
-			nodes, found, okFind := s.findSpanByOrd(ir.SpanSubslice, ord)
-			if !okFind {
-				idxs = nil
-				return true
-			}
-			sp = nodes[found]
-		}
-		meta = s.best.MetaAt(sp.Start)
-		if decoded, okDec := DecodeSubsliceIndices(s.best.Events, sp, meta); okDec {
-			idxs = decoded
-		} else {
-			idxs = nil
-		}
-		return true
-	}
+	tryIndices := s.makeSelectionTryFn(sp, ord, &idxs, validSubsliceIndices, EncodeSubsliceSpan, DecodeSubsliceIndices)
 
 	// 1. Length reduction down to minL in-place.
 	if len(idxs) > minL {
@@ -545,47 +575,256 @@ func (s *shrinkState) shrinkOneSubslice(sp ir.SpanNode, ord int) {
 	}
 }
 
+// --- Pass 1D: SpanPermSlice Ordered-Subsequence Shrinking + Canonical Partial-Lehmer Re-Encoding ---
+
+// DecodePartialLehmer decodes partial Lehmer digits (0 <= digits[i] <= n-1-i)
+// into a k-element ordered subsequence of distinct indices in [0..n-1],
+// clamping k into [0, n], clamping out-of-range digits into [0, n-1-i], and
+// defaulting missing trailing digits (including the deterministic n-th slot
+// when k == n) to 0.
+func DecodePartialLehmer(n, k int, digits []int) []int {
+	if n <= 0 || k <= 0 {
+		return []int{}
+	}
+	k = min(k, n)
+	seq := make([]int, k)
+	taken := make([]int, 0, k)
+	for i := range k {
+		d := 0
+		if i < len(digits) {
+			d = digits[i]
+			if d < 0 {
+				d = 0
+			} else if maxD := n - 1 - i; d > maxD {
+				d = maxD
+			}
+		}
+		val, ins := unselectedSlot(taken, d)
+		seq[i] = val
+		taken = slices.Insert(taken, ins, val)
+	}
+	return seq
+}
+
+// EncodePartialLehmer encodes an ordered subsequence seq of distinct indices in
+// [0..n-1] into its min(len(seq), max(0, n-1)) partial Lehmer digits.
+func EncodePartialLehmer(n int, seq []int) []int {
+	m := min(len(seq), max(0, n-1))
+	if m <= 0 {
+		return nil
+	}
+	d := make([]int, m)
+	for i := range m {
+		priorSmaller := 0
+		si := seq[i]
+		for j := range i {
+			if seq[j] < si {
+				priorSmaller++
+			}
+		}
+		d[i] = si - priorSmaller
+	}
+	return d
+}
+
+func validPermSliceIndices(seq []int, meta EventMeta) bool {
+	minL, maxL, permN, ok := meta.PermSliceBounds()
+	if !ok || len(seq) < minL || len(seq) > maxL {
+		return false
+	}
+	for i, v := range seq {
+		if v < 0 || v >= permN {
+			return false
+		}
+		for j := range i {
+			if seq[j] == v {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// DecodePermSliceIndices decodes the selected ordered subsequence of distinct
+// source indices in [0..permN) from a SpanPermSlice's recorded optional length
+// and partial Lehmer digit events.
+func DecodePermSliceIndices(events []ir.Event, sp ir.SpanNode, meta EventMeta) ([]int, bool) {
+	k, permN, pos, end, ok := decodeSelectionHeader(events, sp, meta, ir.SpanPermSlice, metaPermSlice)
+	if !ok {
+		return nil, false
+	}
+	wantDigits := min(k, max(0, permN-1))
+	var digits []int
+	if wantDigits > 0 {
+		digits = make([]int, 0, min(wantDigits, end-pos))
+	}
+	for i := 0; i < wantDigits && pos < end; i++ {
+		if events[pos].Kind != ir.EvInt {
+			return nil, false
+		}
+		dv := events[pos].IntVal
+		if dv < 0 || dv > int64(permN-1-i) {
+			return nil, false
+		}
+		digits = append(digits, int(dv))
+		pos++
+	}
+	if pos != end || (!sp.Open && len(digits) != wantDigits) {
+		return nil, false
+	}
+	return DecodePartialLehmer(permN, k, digits), true
+}
+
+// EncodePermSliceSpan canonically re-encodes an ordered subsequence seq of
+// distinct source indices in [0..permN) into a closed SpanPermSlice event
+// stream (and aligned EventMeta when withMeta is true) using partial Lehmer
+// digits.
+func EncodePermSliceSpan(tag string, meta EventMeta, seq []int, withMeta bool) ([]ir.Event, []EventMeta) {
+	if !validPermSliceIndices(seq, meta) {
+		panic("shrink: EncodePermSliceSpan invalid PermSliceMeta bounds or indices")
+	}
+	minL, maxL, permN, _ := meta.PermSliceBounds()
+	k := len(seq)
+	digits := EncodePartialLehmer(permN, seq)
+	capN := 2 + len(digits)
+	if minL < maxL {
+		capN++
+	}
+	evs := make([]ir.Event, 0, capN)
+	var metas []EventMeta
+	if withMeta {
+		metas = make([]EventMeta, 0, capN)
+	}
+	appendEv := func(ev ir.Event, m EventMeta) {
+		evs = append(evs, ev)
+		if withMeta {
+			metas = append(metas, m)
+		}
+	}
+
+	appendEv(ir.PushSpanEvent(ir.SpanPermSlice, tag), meta)
+	if minL < maxL {
+		appendEv(ir.IntEvent(int64(k)), IntMeta(int64(minL), int64(maxL), defaultIntTarget(int64(minL), int64(maxL))))
+	}
+	for i, d := range digits {
+		appendEv(ir.IntEvent(int64(d)), IntMeta(0, int64(permN-1-i), 0))
+	}
+	appendEv(ir.PopSpanEvent(), EventMeta{})
+	return evs, metas
+}
+
+func takenPoolBelow(seq []int, j int) []int {
+	target := seq[j]
+	var taken []int
+	for i, v := range seq {
+		if i != j && v < target {
+			taken = append(taken, v)
+		}
+	}
+	slices.Sort(taken)
+	return taken
+}
+
+func (s *shrinkState) shrinkPermSlices() {
+	s.shrinkSpanKind(ir.SpanPermSlice, func(nodes []ir.SpanNode, idx, ord int) bool {
+		s.shrinkOnePermSlice(nodes[idx], ord)
+		return false
+	})
+}
+
+func (s *shrinkState) shrinkOnePermSlice(sp ir.SpanNode, ord int) {
+	meta := s.best.MetaAt(sp.Start)
+	seq, ok := DecodePermSliceIndices(s.best.Events, sp, meta)
+	if !ok {
+		return
+	}
+	minL, _, _, _ := meta.PermSliceBounds()
+	trySeq := s.makeSelectionTryFn(sp, ord, &seq, validPermSliceIndices, EncodePermSliceSpan, DecodePermSliceIndices)
+
+	// 1. Length reduction down to minL in-place.
+	if len(seq) > minL {
+		shrinkSliceLen(s, &seq, minL, trySeq)
+	}
+	if len(seq) == 0 {
+		return
+	}
+
+	// 2. Direct canonical prefix probe [0, 1, ..., k-1].
+	isCanon := true
+	for i, v := range seq {
+		if v != i {
+			isCanon = false
+			break
+		}
+	}
+	if !isCanon {
+		canon := make([]int, len(seq))
+		for i := range canon {
+			canon[i] = i
+		}
+		if trySeq(canon) {
+			return
+		}
+	}
+
+	// 3. Smaller unused pool-index binary search across elements in [0, seq[j]) \ seq.
+	for j := 0; j < len(seq) && s.used < s.budget; j++ {
+		takenBelow := takenPoolBelow(seq, j)
+		hi := seq[j] - len(takenBelow)
+		if hi <= 0 {
+			continue
+		}
+		sub := slices.Clone(seq)
+		sub[j], _ = unselectedSlot(takenBelow, 0)
+		if trySeq(sub) {
+			continue
+		}
+		lo := 0
+		for lo+1 < hi && j < len(seq) && s.used < s.budget {
+			mid := lo + (hi-lo)/2
+			sub := slices.Clone(seq)
+			sub[j], _ = unselectedSlot(takenBelow, mid)
+			if trySeq(sub) {
+				if !slices.Equal(seq, sub) {
+					break
+				}
+				hi = mid
+			} else {
+				lo = mid
+			}
+		}
+	}
+
+	// 4. Monotonic adjacent inversion swaps.
+	for s.used < s.budget {
+		swapped := false
+		for j := 0; j+1 < len(seq) && s.used < s.budget; j++ {
+			if seq[j] > seq[j+1] {
+				sub := slices.Clone(seq)
+				sub[j], sub[j+1] = sub[j+1], sub[j]
+				if trySeq(sub) {
+					swapped = true
+				}
+			}
+		}
+		if !swapped {
+			break
+		}
+	}
+}
+
 // --- Pass 2 & Pass 5B: Perm Lehmer-Code Inversion Reduction ---
 
 // DecodeLehmer decodes n-1 Lehmer digits (0 <= d[i] <= n-1-i) into the
 // corresponding permutation of [0..n-1].
 func DecodeLehmer(digits []int) []int {
 	n := len(digits) + 1
-	pool := make([]int, n)
-	for i := range n {
-		pool[i] = i
-	}
-	perm := make([]int, n)
-	for i, d := range digits {
-		if d < 0 {
-			d = 0
-		}
-		if d >= len(pool) {
-			d = len(pool) - 1
-		}
-		perm[i] = pool[d]
-		pool = slices.Delete(pool, d, d+1)
-	}
-	perm[n-1] = pool[0]
-	return perm
+	return DecodePartialLehmer(n, n, digits)
 }
 
 // EncodeLehmer encodes a permutation of [0..n-1] into its n-1 Lehmer digits.
 func EncodeLehmer(perm []int) []int {
-	if len(perm) <= 1 {
-		return nil
-	}
-	d := make([]int, len(perm)-1)
-	for i := range d {
-		inv := 0
-		for j := i + 1; j < len(perm); j++ {
-			if perm[j] < perm[i] {
-				inv++
-			}
-		}
-		d[i] = inv
-	}
-	return d
+	return EncodePartialLehmer(len(perm), perm)
 }
 
 func (s *shrinkState) nextPermRange(from int) (start, end int) {

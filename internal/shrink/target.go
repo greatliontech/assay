@@ -343,7 +343,7 @@ func mutateStructuralSpan(rng *rand.Rand, t Tape) (Tape, bool) {
 	var candidates []int
 	for i := 1; i < len(nodes); i++ {
 		switch nodes[i].Kind {
-		case ir.SpanCollection, ir.SpanSubslice, ir.SpanRecursive:
+		case ir.SpanCollection, ir.SpanSubslice, ir.SpanPermSlice, ir.SpanRecursive:
 			candidates = append(candidates, i)
 		}
 	}
@@ -356,6 +356,8 @@ func mutateStructuralSpan(rng *rand.Rand, t Tape) (Tape, bool) {
 		return mutateCollectionSpan(rng, t, nodes, pick)
 	case ir.SpanSubslice:
 		return mutateSubsliceSpan(rng, t, pick)
+	case ir.SpanPermSlice:
+		return mutatePermSliceSpan(rng, t, pick)
 	default: // ir.SpanRecursive
 		return mutateRecursiveSpan(rng, t, nodes, pick)
 	}
@@ -466,6 +468,65 @@ func mutateSubsliceSpan(rng *rand.Rand, t Tape, sp ir.SpanNode) (Tape, bool) {
 	}
 }
 
+func mutatePermSliceSpan(rng *rand.Rand, t Tape, sp ir.SpanNode) (Tape, bool) {
+	meta := t.MetaAt(sp.Start)
+	seq, ok := DecodePermSliceIndices(t.Events, sp, meta)
+	if !ok {
+		return t, false
+	}
+	minL, maxL, permN, _ := meta.PermSliceBounds()
+	k := len(seq)
+	hasMeta := t.HasMeta()
+
+	switch rng.IntN(4) {
+	case 0: // Drop an element if k > minL.
+		if k <= minL {
+			return t, false
+		}
+		sub := removeIndexAt(seq, rng.IntN(k))
+		evs, metas := EncodePermSliceSpan(sp.Tag, meta, sub, hasMeta)
+		return Splice(t, sp.Start, sp.End, evs, metas), true
+	case 1: // Insert a uniformly chosen unused pool element at a uniformly chosen slot 0..k.
+		if k >= maxL {
+			return t, false
+		}
+		sorted := slices.Clone(seq)
+		slices.Sort(sorted)
+		u, _ := unselectedSlot(sorted, rng.IntN(permN-k))
+		slot := rng.IntN(k + 1)
+		sub := make([]int, k+1)
+		copy(sub[:slot], seq[:slot])
+		sub[slot] = u
+		copy(sub[slot+1:], seq[slot:])
+		evs, metas := EncodePermSliceSpan(sp.Tag, meta, sub, hasMeta)
+		return Splice(t, sp.Start, sp.End, evs, metas), true
+	case 2: // Replace a uniformly chosen slot with a uniformly chosen unused pool element.
+		if k == 0 || k >= permN {
+			return t, false
+		}
+		sorted := slices.Clone(seq)
+		slices.Sort(sorted)
+		u, _ := unselectedSlot(sorted, rng.IntN(permN-k))
+		sub := slices.Clone(seq)
+		sub[rng.IntN(k)] = u
+		evs, metas := EncodePermSliceSpan(sp.Tag, meta, sub, hasMeta)
+		return Splice(t, sp.Start, sp.End, evs, metas), true
+	default: // Swap two distinct slots if k >= 2.
+		if k < 2 {
+			return t, false
+		}
+		i := rng.IntN(k)
+		j := rng.IntN(k - 1)
+		if j >= i {
+			j++
+		}
+		sub := slices.Clone(seq)
+		sub[i], sub[j] = sub[j], sub[i]
+		evs, metas := EncodePermSliceSpan(sp.Tag, meta, sub, hasMeta)
+		return Splice(t, sp.Start, sp.End, evs, metas), true
+	}
+}
+
 func mutateRecursiveSpan(rng *rand.Rand, t Tape, nodes []ir.SpanNode, target ir.SpanNode) (Tape, bool) {
 	tGen := t.MetaAt(target.Start).GenID()
 	var peers []ir.SpanNode
@@ -490,15 +551,34 @@ func mutateRecursiveSpan(rng *rand.Rand, t Tape, nodes []ir.SpanNode, target ir.
 }
 
 func mutatePrimitiveEvent(rng *rand.Rand, t Tape) Tape {
+	var closeBuf [32]int
+	closeAt, _ := indexSpanCloses(closeBuf[:0], t.Events)
 	var prims []int
-	for i, ev := range t.Events {
-		if ev.Kind == ir.EvPushSpan || ev.Kind == ir.EvPopSpan {
+	for i := 0; i < len(t.Events); i++ {
+		ev := t.Events[i]
+		if ev.Kind == ir.EvPushSpan {
+			if ev.SpanKind == ir.SpanSubslice {
+				if _, _, _, ok := t.MetaAt(i).SubsliceBounds(); ok {
+					if closeAt[i] > 0 {
+						i = closeAt[i]
+						continue
+					}
+					break
+				}
+			}
+			continue
+		}
+		if ev.Kind == ir.EvPopSpan {
 			continue
 		}
 		if ev.Kind == ir.EvInt && i > 0 && t.Events[i-1].Kind == ir.EvPushSpan {
-			sk := t.Events[i-1].SpanKind
-			if sk == ir.SpanCollection || sk == ir.SpanSubslice {
+			switch t.Events[i-1].SpanKind {
+			case ir.SpanCollection, ir.SpanSubslice:
 				continue
+			case ir.SpanPermSlice:
+				if minL, maxL, _, ok := t.MetaAt(i - 1).PermSliceBounds(); !ok || minL < maxL {
+					continue
+				}
 			}
 		}
 		prims = append(prims, i)

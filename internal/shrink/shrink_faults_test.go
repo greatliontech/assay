@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"testing"
 	"unicode/utf8"
 
@@ -98,9 +99,9 @@ func TestAdaptiveReplaySpanBranchIsolationAndSiblings(t *testing.T) {
 	if v2 := c2.Int(0, 100, 5); v2 != 99 {
 		t.Fatalf("OneOf #2 lost its SpanBranch(\"0\") value: got %d, want 99", v2)
 	}
-	// Depth-16 omitted EvChoice followed by sibling EvChoice:
-	// Choice/HintChoice before SpanBranch("0") MUST NOT skip past SpanBranch("0")
-	// and steal the following sibling's EvChoice(2)!
+	// Depth-16 / 1-eligible omitted EvChoice followed by sibling EvChoice:
+	// HintChoice and Choice recover arm index from unconsumed direct-child SpanBranch
+	// canonical decimal tag without consuming SpanBranch or stealing sibling EvChoice(2).
 	depthForcedEv := []ir.Event{
 		ir.PushSpanEvent(ir.SpanBranch, "0"),
 		ir.IntEvent(11),
@@ -111,11 +112,11 @@ func TestAdaptiveReplaySpanBranchIsolationAndSiblings(t *testing.T) {
 		ir.PopSpanEvent(),
 	}
 	cd := NewReplayCursor(depthForcedEv)
-	if _, hasHint := cd.HintChoice([]uint32{1, 1, 1}); hasHint {
-		t.Fatalf("HintChoice stole sibling EvChoice across unconsumed SpanBranch")
+	if hintArm, hasHint := cd.HintChoice([]uint32{1, 1, 1}); !hasHint || hintArm != 0 {
+		t.Fatalf("HintChoice on SpanBranch(\"0\") = (%d,%v), want (0,true)", hintArm, hasHint)
 	}
 	if arm1, ok := cd.Choice([]uint32{1, 1, 1}); !ok || arm1 != 0 {
-		t.Fatalf("Choice before unconsumed SpanBranch = (%d,%v), want default (0,true)", arm1, ok)
+		t.Fatalf("Choice before unconsumed SpanBranch(\"0\") = (%d,%v), want (0,true)", arm1, ok)
 	}
 	cd.EnterSpan(ir.SpanBranch, "0")
 	if v1 := cd.Int(0, 100, 0); v1 != 11 {
@@ -130,6 +131,147 @@ func TestAdaptiveReplaySpanBranchIsolationAndSiblings(t *testing.T) {
 		t.Fatalf("sibling SpanBranch(\"2\") Int = %d, want 22", v2)
 	}
 	cd.PopSpan()
+
+	// SpanBranch("2") tag recovery with positive weight (1 -> >=2 transition), downward clamping
+	// when arm 2 weight becomes 0, upward fallback to firstPos when <=2 weights are 0, non-SpanBranch
+	// child span skipping, >=2 -> 1 positive-weight transition, inactive frame guard, and malformed
+	// SpanBranch("not-an-int") returning ok==false without stealing sibling EvChoice(2).
+	omittedArm2 := []ir.Event{
+		ir.PushSpanEvent(ir.SpanDraw, "skip_me"),
+		ir.IntEvent(99),
+		ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanBranch, "2"),
+		ir.IntEvent(77),
+		ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanDraw, "tail"),
+		ir.IntEvent(33),
+		ir.PopSpanEvent(),
+	}
+	cRecPos := NewReplayCursor(omittedArm2)
+	if arm, ok := cRecPos.Choice([]uint32{1, 1, 5}); !ok || arm != 2 {
+		t.Fatalf("1 -> >=2 transition Choice on SpanBranch(\"2\") = (%d,%v), want (2,true)", arm, ok)
+	}
+	cRecPos.EnterSpan(ir.SpanBranch, "2")
+	if !cRecPos.IsActive() || cRecPos.Int(0, 100, 0) != 77 {
+		t.Fatalf("SpanBranch(\"2\") did not remain unconsumed and active after tag recovery")
+	}
+	cRecPos.PopSpan()
+	cRecPos.EnterSpan(ir.SpanDraw, "tail")
+	if cRecPos.Int(0, 100, 0) != 33 {
+		t.Fatalf("trailing sibling after SpanBranch(\"2\") recovery desynced")
+	}
+	cRecPos.PopSpan()
+
+	cRecClampDown := NewReplayCursor(omittedArm2)
+	if arm, ok := cRecClampDown.HintChoice([]uint32{1, 5, 0}); !ok || arm != 1 {
+		t.Fatalf("HintChoice downward clamp on SpanBranch(\"2\") = (%d,%v), want (1,true)", arm, ok)
+	}
+	cRecClampDown.EnterSpan(ir.SpanBranch, "1")
+	if cRecClampDown.IsActive() {
+		t.Fatalf("clamped-away SpanBranch(\"1\") vs recorded \"2\" unexpectedly active")
+	}
+	if _, ok := cRecClampDown.HintChoice([]uint32{1, 1, 1}); ok {
+		t.Fatalf("HintChoice on inactive replay frame returned ok=true")
+	}
+	cRecClampDown.PopSpan()
+	cRecClampDown.EnterSpan(ir.SpanDraw, "tail")
+	if cRecClampDown.Int(0, 100, 0) != 33 {
+		t.Fatalf("trailing sibling after clamped SpanBranch(\"2\") desynced")
+	}
+	cRecClampDown.PopSpan()
+
+	cRecClampFirst := NewReplayCursor(omittedArm2)
+	if arm, ok := cRecClampFirst.HintChoice([]uint32{0, 0, 0, 5, 1}); !ok || arm != 3 {
+		t.Fatalf("HintChoice firstPos fallback on SpanBranch(\"2\") = (%d,%v), want (3,true)", arm, ok)
+	}
+
+	// >= 2 -> 1 positive-weight transition: recorded EvChoice(2) + SpanBranch("2") replayed
+	// when only arm 2 has positive weight consumes 0 events in Choice and enters SpanBranch("2").
+	cTwoToOne := NewReplayCursor([]ir.Event{
+		ir.ChoiceEvent(2),
+		ir.PushSpanEvent(ir.SpanBranch, "2"),
+		ir.IntEvent(77),
+		ir.PopSpanEvent(),
+	})
+	if arm, ok := cTwoToOne.Choice([]uint32{0, 0, 5}); !ok || arm != 2 {
+		t.Fatalf(">=2 -> 1 transition Choice = (%d,%v), want (2,true)", arm, ok)
+	}
+	cTwoToOne.EnterSpan(ir.SpanBranch, "2")
+	if !cTwoToOne.IsActive() || cTwoToOne.Int(0, 100, 0) != 77 {
+		t.Fatalf(">=2 -> 1 transition lost SpanBranch(\"2\") payload")
+	}
+	cTwoToOne.PopSpan()
+
+	// Malformed SpanBranch("not-an-int") MUST stop scan and return (0, false) without stealing sibling EvChoice(2).
+	cMalformedBr := NewReplayCursor([]ir.Event{
+		ir.PushSpanEvent(ir.SpanBranch, "not-an-int"),
+		ir.IntEvent(11),
+		ir.PopSpanEvent(),
+		ir.ChoiceEvent(2),
+		ir.PushSpanEvent(ir.SpanBranch, "2"),
+		ir.IntEvent(22),
+		ir.PopSpanEvent(),
+	})
+	if arm, ok := cMalformedBr.HintChoice([]uint32{1, 1, 1}); ok || arm != 0 {
+		t.Fatalf("HintChoice on malformed SpanBranch(\"not-an-int\") = (%d,%v), want (0,false)", arm, ok)
+	}
+	if arm1, ok := cMalformedBr.Choice([]uint32{0, 5, 1}); !ok || arm1 != 1 {
+		t.Fatalf("Choice on malformed SpanBranch(\"not-an-int\") = (%d,%v), want firstPos (1,true)", arm1, ok)
+	}
+	cMalformedBr.EnterSpan(ir.SpanBranch, "1")
+	if cMalformedBr.IsActive() {
+		t.Fatalf("EnterSpan on malformed SpanBranch(\"not-an-int\") unexpectedly active")
+	}
+	cMalformedBr.PopSpan()
+	if arm2, ok := cMalformedBr.Choice([]uint32{1, 1, 1}); !ok || arm2 != 2 {
+		t.Fatalf("sibling Choice after malformed SpanBranch = (%d,%v), want (2,true)", arm2, ok)
+	}
+	cMalformedBr.EnterSpan(ir.SpanBranch, "2")
+	if v2 := cMalformedBr.Int(0, 100, 0); v2 != 22 {
+		t.Fatalf("sibling SpanBranch(\"2\") after malformed SpanBranch = %d, want 22", v2)
+	}
+	cMalformedBr.PopSpan()
+
+	// Unconsumed primitive and closed non-SpanBranch sibling before EvChoice-omitted SpanBranch("2"):
+	// HintChoice and Choice MUST recover (2, true) while leaving top.pos unadvanced at start so
+	// subsequent primitive and sibling span draws before EnterSpan(SpanBranch, "2") still replay.
+	prefixedOmitted := []ir.Event{
+		ir.IntEvent(42),
+		ir.PushSpanEvent(ir.SpanDraw, "pre"),
+		ir.IntEvent(99),
+		ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanBranch, "2"),
+		ir.IntEvent(77),
+		ir.PopSpanEvent(),
+	}
+	for _, useChoice := range []bool{false, true} {
+		cp := NewReplayCursor(prefixedOmitted)
+		var (
+			arm uint64
+			ok  bool
+		)
+		if useChoice {
+			arm, ok = cp.Choice([]uint32{1, 1, 5})
+		} else {
+			arm, ok = cp.HintChoice([]uint32{1, 1, 5})
+		}
+		if !ok || arm != 2 {
+			t.Fatalf("prefixed SpanBranch(\"2\") recovery (useChoice=%v) = (%d,%v), want (2,true)", useChoice, arm, ok)
+		}
+		if v := cp.Int(0, 100, 0); v != 42 {
+			t.Fatalf("prefixed Int after SpanBranch(\"2\") recovery (useChoice=%v) = %d, want 42", useChoice, v)
+		}
+		cp.EnterSpan(ir.SpanDraw, "pre")
+		if !cp.IsActive() || cp.Int(0, 100, 0) != 99 {
+			t.Fatalf("prefixed SpanDraw(\"pre\") after SpanBranch(\"2\") recovery (useChoice=%v) lost payload", useChoice)
+		}
+		cp.PopSpan()
+		cp.EnterSpan(ir.SpanBranch, "2")
+		if !cp.IsActive() || cp.Int(0, 100, 0) != 77 {
+			t.Fatalf("SpanBranch(\"2\") after prefixed draws (useChoice=%v) lost payload", useChoice)
+		}
+		cp.PopSpan()
+	}
 }
 
 func TestAdaptiveReplayClampingAndInvalidInputs(t *testing.T) {
@@ -214,6 +356,12 @@ func TestAdaptiveReplayClampingAndInvalidInputs(t *testing.T) {
 	}
 	if r := singCursor.FloatRank(64, 0, loSingF, loSingF); r != loSingF {
 		t.Fatalf("singleton FloatRank = %d, want %d", r, loSingF)
+	}
+	if arm, ok := singCursor.HintChoice(nil); ok || arm != 0 {
+		t.Fatalf("nil-weights HintChoice = (%d,%v), want (0,false)", arm, ok)
+	}
+	if arm, ok := singCursor.HintChoice([]uint32{0, 0}); ok || arm != 0 {
+		t.Fatalf("zero-weights HintChoice = (%d,%v), want (0,false)", arm, ok)
 	}
 	if arm, ok := singCursor.HintChoice([]uint32{0, 7, 0}); ok || arm != 1 {
 		t.Fatalf("singleton HintChoice = (%d,%v), want (1,false)", arm, ok)
@@ -749,22 +897,80 @@ func TestAdaptiveReplayActionPeekSkipAndUnbalancedGuard(t *testing.T) {
 	}{
 		{"nil events with End=4", nil, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 4}, SubsliceMeta(5, 0, 3)},
 		{"nil events with zero SpanNode", nil, ir.SpanNode{Kind: ir.SpanSubslice}, SubsliceMeta(5, 2, 2)},
+		{"mismatched SpanNode.Kind on valid SpanSubslice events", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanDraw, Start: 0, End: 2}, SubsliceMeta(5, 0, 0)},
 		{"negative Start", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: -1, End: 2}, SubsliceMeta(5, 0, 0)},
+		{"inverted Start > End", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 1, End: 0}, SubsliceMeta(5, 0, 0)},
 		{"Start >= end on closed 1-event span", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, "")}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 1}, SubsliceMeta(5, 0, 0)},
 		{"Start == end on open boundary span", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, "")}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 1, End: 1, Open: true}, SubsliceMeta(5, 0, 0)},
-		{"non-PushSpan carrying SpanSubslice kind at Start", []ir.Event{{Kind: ir.EvBool, SpanKind: ir.SpanSubslice}, ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 2}, SubsliceMeta(5, 1, 1)},
-		{"wrong SpanKind at Start", []ir.Event{ir.PushSpanEvent(ir.SpanDraw, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 2}, SubsliceMeta(5, 1, 1)},
-		{"closed span missing PopSpan at End-1", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.BoolEvent(false)}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 2}, SubsliceMeta(5, 1, 1)},
+		{"non-PushSpan carrying SpanSubslice kind at Start", []ir.Event{{Kind: ir.EvBool, SpanKind: ir.SpanSubslice}, ir.BoolEvent(false), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 3}, SubsliceMeta(5, 1, 1)},
+		{"wrong SpanKind at Start", []ir.Event{ir.PushSpanEvent(ir.SpanDraw, ""), ir.BoolEvent(false), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 3}, SubsliceMeta(5, 1, 1)},
+		{"open variable span truncated before length EvInt", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, "")}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 1, Open: true}, SubsliceMeta(5, 1, 3)},
+		{"closed span missing PopSpan at End-1", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.BoolEvent(false), ir.BoolEvent(false)}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 3}, SubsliceMeta(5, 1, 1)},
 		{"negative minLen in SubsliceMeta", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 2}, SubsliceMeta(5, -3, 2)},
 		{"negative maxLen with minLen==0 in SubsliceMeta", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 2}, SubsliceMeta(5, 0, -1)},
 		{"negative subN in SubsliceMeta", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 2}, SubsliceMeta(-5, 0, 0)},
+		{"mismatched PermSliceMeta kind", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 2}, PermSliceMeta(5, 0, 0)},
 		{"mismatched IntMeta kind", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 2}, IntMeta(0, 0, 5)},
 		{"mismatched 32-bit wrapping UintMeta", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 2}, UintMeta((uint64(1)<<32)+1, (uint64(1)<<32)+2, (uint64(1)<<32)+5)},
 		{"zero EventMeta", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 2}, EventMeta{}},
 		{"RecursiveMeta carrying positive lo", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 2}, RecursiveMeta(5)},
+		{"length k < minL", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.IntEvent(0), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 3}, SubsliceMeta(5, 1, 3)},
+		{"non-EvInt length header", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.BoolEvent(false), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 3}, SubsliceMeta(5, 0, 3)},
+		{"closed fixed span missing required skip-coins", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 2}, SubsliceMeta(3, 1, 1)},
+		{"closed variable span missing required skip-coins after skip", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.IntEvent(2), ir.BoolEvent(true), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 4}, SubsliceMeta(5, 1, 4)},
+		{"closed variable span missing required skip-coins after take", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.IntEvent(2), ir.BoolEvent(false), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 4}, SubsliceMeta(4, 1, 3)},
+		{"closed fixed k==0 with trailing extra Bool", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.BoolEvent(false), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 3}, SubsliceMeta(3, 0, 0)},
+		{"closed variable k==0 with trailing extra Bool", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.IntEvent(0), ir.BoolEvent(false), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 4}, SubsliceMeta(3, 0, 2)},
+		{"open variable k==0 with trailing extra Bool", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.IntEvent(0), ir.BoolEvent(false)}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 3, Open: true}, SubsliceMeta(3, 0, 2)},
+		{"closed fixed k==0 with nested child span", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.PushSpanEvent(ir.SpanDraw, "x"), ir.PopSpanEvent(), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 4}, SubsliceMeta(2, 0, 0)},
+		{"open fixed k==0 with nested child span", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.PushSpanEvent(ir.SpanDraw, "x"), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 3, Open: true}, SubsliceMeta(2, 0, 0)},
+		{"closed k>0 with trailing extra Bool after rem==0", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.BoolEvent(false), ir.BoolEvent(true), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 4}, SubsliceMeta(3, 1, 1)},
+		{"open k>0 with trailing extra Bool after rem==0", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.BoolEvent(false), ir.BoolEvent(true)}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 3, Open: true}, SubsliceMeta(3, 1, 1)},
+		{"closed k>0 with trailing extra Bool after avail==rem", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.BoolEvent(true), ir.BoolEvent(false), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 4}, SubsliceMeta(3, 2, 2)},
+		{"open k>0 with trailing extra Bool after avail==rem", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.BoolEvent(true), ir.BoolEvent(false)}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 3, Open: true}, SubsliceMeta(3, 2, 2)},
+		{"closed k==subN with nested child span", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.PushSpanEvent(ir.SpanDraw, "x"), ir.PopSpanEvent(), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 4}, SubsliceMeta(2, 2, 2)},
+		{"closed k>0 with nested child span after valid coins", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.BoolEvent(false), ir.PushSpanEvent(ir.SpanDraw, "x"), ir.PopSpanEvent(), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 5}, SubsliceMeta(3, 1, 1)},
+		{"open k>0 with nested child span after valid coins", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.BoolEvent(false), ir.PushSpanEvent(ir.SpanDraw, "x"), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 4, Open: true}, SubsliceMeta(3, 1, 1)},
+		{"open k>0 with non-EvBool coin", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.IntEvent(0)}, ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 2, Open: true}, SubsliceMeta(3, 1, 1)},
 	} {
 		if got, ok := DecodeSubsliceIndices(badSpan.evs, badSpan.sp, badSpan.meta); ok || got != nil {
 			t.Fatalf("DecodeSubsliceIndices(%s) = (%v, %v), want (nil, false)", badSpan.name, got, ok)
+		}
+	}
+	// Paired open SpanSubslice positive controls: truncated prefix with fewer than required
+	// skip-coins (and k == 0 open prefix) decodes cleanly when sp.Open == true.
+	for _, openSub := range []struct {
+		name string
+		evs  []ir.Event
+		sp   ir.SpanNode
+		meta EventMeta
+		want []int
+	}{
+		{
+			name: "open fixed truncated after 1 skip coin",
+			evs:  []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.BoolEvent(true)},
+			sp:   ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 2, Open: true},
+			meta: SubsliceMeta(5, 3, 3),
+			want: []int{1, 2, 3},
+		},
+		{
+			name: "open variable truncated with 0 coins",
+			evs:  []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.IntEvent(2)},
+			sp:   ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 2, Open: true},
+			meta: SubsliceMeta(6, 0, 4),
+			want: []int{0, 1},
+		},
+		{
+			name: "open variable k==0",
+			evs:  []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.IntEvent(0)},
+			sp:   ir.SpanNode{Kind: ir.SpanSubslice, Start: 0, End: 2, Open: true},
+			meta: SubsliceMeta(6, 0, 4),
+			want: []int{},
+		},
+	} {
+		got, ok := DecodeSubsliceIndices(openSub.evs, openSub.sp, openSub.meta)
+		if !ok || got == nil || !slices.Equal(got, openSub.want) {
+			t.Fatalf("DecodeSubsliceIndices(%s) = (%#v, %v), want (%#v, true)", openSub.name, got, ok, openSub.want)
 		}
 	}
 	if IntMeta(99, 100, 99).GenID() != 0 || (EventMeta{}).GenID() != 0 || RecursiveMeta(42).GenID() != 42 {
@@ -832,6 +1038,94 @@ func TestAdaptiveReplayActionPeekSkipAndUnbalancedGuard(t *testing.T) {
 		}()
 		if !panicked {
 			t.Fatalf("EncodeSubsliceSpan(%s: %v) did not panic", bad.name, bad.idxs)
+		}
+	}
+
+	// Complete DecodePermSliceIndices and EncodePermSliceSpan negative fault matrix (plus open prefix control).
+	if _, ok := DecodePermSliceIndices(nil, ir.SpanNode{Kind: ir.SpanDraw}, PermSliceMeta(5, 0, 5)); ok {
+		t.Fatalf("DecodePermSliceIndices accepted non-SpanPermSlice")
+	}
+	for _, badPS := range []struct {
+		name string
+		evs  []ir.Event
+		sp   ir.SpanNode
+		meta EventMeta
+	}{
+		{"nil events with End=4", nil, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: 4}, PermSliceMeta(5, 0, 3)},
+		{"nil events with zero SpanNode", nil, ir.SpanNode{Kind: ir.SpanPermSlice}, PermSliceMeta(5, 2, 2)},
+		{"negative Start", []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: -1, End: 2}, PermSliceMeta(5, 0, 0)},
+		{"Start >= end on closed 1-event span", []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, "")}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: 1}, PermSliceMeta(5, 0, 0)},
+		{"Start == end on open boundary span", []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, "")}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 1, End: 1, Open: true}, PermSliceMeta(5, 0, 0)},
+		{"non-PushSpan carrying SpanPermSlice kind at Start", []ir.Event{{Kind: ir.EvBool, SpanKind: ir.SpanPermSlice}, ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: 2}, PermSliceMeta(5, 1, 1)},
+		{"wrong SpanKind at Start", []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.IntEvent(0), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: 3}, PermSliceMeta(5, 1, 1)},
+		{"open variable span truncated before length EvInt", []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, "")}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: 1, Open: true}, PermSliceMeta(5, 1, 3)},
+		{"closed span missing PopSpan at End-1", []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(0)}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: 2}, PermSliceMeta(5, 1, 1)},
+		{"negative minLen in PermSliceMeta", []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: 2}, PermSliceMeta(5, -3, 2)},
+		{"negative maxLen with minLen==0 in PermSliceMeta", []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: 2}, PermSliceMeta(5, 0, -1)},
+		{"negative permN in PermSliceMeta", []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: 2}, PermSliceMeta(-5, 0, 0)},
+		{"mismatched SubsliceMeta kind", []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: 2}, SubsliceMeta(5, 0, 0)},
+		{"mismatched IntMeta kind", []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: 2}, IntMeta(0, 0, 5)},
+		{"mismatched 32-bit wrapping UintMeta", []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: 2}, UintMeta((uint64(1)<<32)+1, (uint64(1)<<32)+2, (uint64(1)<<32)+5)},
+		{"zero EventMeta", []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: 2}, EventMeta{}},
+		{"missing variable length EvInt", []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: 2}, PermSliceMeta(5, 0, 3)},
+		{"non-EvInt length header", []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.BoolEvent(false), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: 3}, PermSliceMeta(5, 0, 3)},
+		{"length k < minL", []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(0), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: 3}, PermSliceMeta(5, 1, 3)},
+		{"length k > maxL", []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(4), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: 3}, PermSliceMeta(5, 1, 3)},
+		{"32-bit truncating int64 length", []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent((int64(1) << 32) + 2), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: 3}, PermSliceMeta(5, 1, 3)},
+		{"non-EvInt Lehmer digit", []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(1), ir.BoolEvent(false), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: 4}, PermSliceMeta(5, 0, 3)},
+		{"negative Lehmer digit", []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(-1), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: 3}, PermSliceMeta(5, 1, 1)},
+		{"out-of-bounds Lehmer digit > permN-1-i", []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(0), ir.IntEvent(4), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: 4}, PermSliceMeta(5, 2, 2)},
+		{"32-bit truncating int64 Lehmer digit", []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent((int64(1) << 32) + 1), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: 3}, PermSliceMeta(5, 1, 1)},
+		{"closed span missing Lehmer digit", []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(2), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: 3}, PermSliceMeta(4, 2, 2)},
+		{"closed span trailing extra event when k==permN", []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(0), ir.IntEvent(0), ir.IntEvent(0), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: 5}, PermSliceMeta(3, 3, 3)},
+		{"closed span trailing extra event when k==0", []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(0), ir.PopSpanEvent()}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: 3}, PermSliceMeta(3, 0, 0)},
+		{"open span trailing extra event past wantDigits", []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(1), ir.IntEvent(0), ir.IntEvent(0)}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: 4, Open: true}, PermSliceMeta(4, 0, 3)},
+		{"open span non-EvInt digit", []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.BoolEvent(false)}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: 2, Open: true}, PermSliceMeta(4, 2, 2)},
+	} {
+		if got, ok := DecodePermSliceIndices(badPS.evs, badPS.sp, badPS.meta); ok || got != nil {
+			t.Fatalf("DecodePermSliceIndices(%s) = (%v, %v), want (nil, false)", badPS.name, got, ok)
+		}
+	}
+	// Paired open positive control: truncated prefix with < wantDigits digits succeeds when sp.Open == true.
+	if gotOpen, okOpen := DecodePermSliceIndices(
+		[]ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(2)},
+		ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: 2, Open: true},
+		PermSliceMeta(4, 2, 2),
+	); !okOpen || !slices.Equal(gotOpen, []int{2, 0}) {
+		t.Fatalf("DecodePermSliceIndices open truncated prefix = (%v, %v), want ([2 0], true)", gotOpen, okOpen)
+	}
+	for _, badEnc := range []struct {
+		name string
+		meta EventMeta
+		seq  []int
+	}{
+		{"zero EventMeta", EventMeta{}, nil},
+		{"SubsliceMeta", SubsliceMeta(5, 0, 2), nil},
+		{"permN == 0", PermSliceMeta(0, 0, 0), nil},
+		{"negative permN", PermSliceMeta(-3, 0, 0), nil},
+		{"negative minLen", PermSliceMeta(5, -2, 2), nil},
+		{"negative maxLen with minLen==0", PermSliceMeta(5, 0, -1), nil},
+		{"minL > maxL", PermSliceMeta(5, 3, 2), []int{0, 1}},
+		{"maxL > permN", PermSliceMeta(2, 1, 3), []int{0}},
+		{"k < minL", PermSliceMeta(5, 2, 4), []int{0}},
+		{"k > maxL", PermSliceMeta(5, 1, 2), []int{0, 1, 2}},
+		{"negative index", PermSliceMeta(5, 1, 3), []int{-1}},
+		{"index == permN", PermSliceMeta(5, 1, 3), []int{1, 5}},
+		{"index > permN", PermSliceMeta(5, 1, 3), []int{1, 7}},
+		{"duplicate index", PermSliceMeta(5, 2, 3), []int{2, 2}},
+		{"non-adjacent duplicate index", PermSliceMeta(5, 3, 4), []int{3, 1, 3}},
+	} {
+		panicked := false
+		func() {
+			defer func() {
+				if recover() != nil {
+					panicked = true
+				}
+			}()
+			_, _ = EncodePermSliceSpan("", badEnc.meta, badEnc.seq, false)
+		}()
+		if !panicked {
+			t.Fatalf("EncodePermSliceSpan(%s: %v) did not panic", badEnc.name, badEnc.seq)
 		}
 	}
 

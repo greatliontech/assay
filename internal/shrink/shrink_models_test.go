@@ -1874,6 +1874,71 @@ func TestShrinkSpanSubslicePasses(t *testing.T) {
 	if got := newRecReplay(resEZ.Best).Subslice(10, 4, 4); !slices.Equal(got, []int{0, 1, 2, 5}) {
 		t.Fatalf("early==0 guard SpanSubslice [1,2,5,7] shrunk to %v in %d trials, want [0 1 2 5]", got, resEZ.Trials)
 	}
+
+	// Open truncated SubsliceMeta(8, 1, 7) prefix (sp.Open == true, k = 7, only 2 of 7 skip-coins
+	// recorded) transitions sp.Open -> false on first exact splice acceptance so Stage 2 prefix
+	// binary search reaches length 3 in one pass under tight Budget=5 without aborting on idxs == nil.
+	openSub817 := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanSubslice, ""),
+			ir.IntEvent(7),
+			ir.BoolEvent(false),
+			ir.BoolEvent(false),
+		},
+		Meta: []EventMeta{
+			SubsliceMeta(8, 1, 7),
+			IntMeta(1, 7, 1),
+			{},
+			{},
+		},
+	}
+	resOpenSubBS := checkedShrink(t, openSub817, Config{Budget: 5}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		sub := r.Subslice(8, 1, 7)
+		if len(sub) >= 3 {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if got := newRecReplay(resOpenSubBS.Best).Subslice(8, 1, 7); !slices.Equal(got, []int{0, 1, 2}) {
+		t.Fatalf("tight-budget open SpanSubslice Stage 2 binary search shrunk to %v (trials=%d), want [0 1 2]",
+			got, resOpenSubBS.Trials)
+	}
+
+	// Same-pass leftward shift after open-prefix length reduction on non-zero sp.Start:
+	// open SubsliceMeta(8, 3, 7) prefix (k = 5, 2 skip-coins skipping 0 and 1, missing 3 coins -> [2, 3, 4, 5, 6])
+	// reduces length 5 -> 3 ([2, 3, 4]) and shifts leftward to [0, 1, 4] in one visit under Budget=4
+	// before primitive shrinking touches the leading Int(10).
+	openSubShift := Tape{
+		Events: []ir.Event{
+			ir.IntEvent(10),
+			ir.PushSpanEvent(ir.SpanSubslice, ""),
+			ir.IntEvent(5),
+			ir.BoolEvent(true),
+			ir.BoolEvent(true),
+		},
+		Meta: []EventMeta{
+			IntMeta(0, 10, 0),
+			SubsliceMeta(8, 3, 7),
+			IntMeta(3, 7, 3),
+			{},
+			{},
+		},
+	}
+	resOpenSubShift := checkedShrink(t, openSubShift, Config{Budget: 4}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		x := r.Int(0, 10, 0)
+		sub := r.Subslice(8, 3, 7)
+		if x >= 3 && len(sub) >= 3 && sub[len(sub)-1] >= 4 {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	rSubShift := newRecReplay(resOpenSubShift.Best)
+	if gx, gsub := rSubShift.Int(0, 10, 0), rSubShift.Subslice(8, 3, 7); gx != 10 || !slices.Equal(gsub, []int{0, 1, 4}) {
+		t.Fatalf("same-pass open SpanSubslice length+shift under Budget=4 shrunk to (x=%d, sub=%v), want (10, [0 1 4])",
+			gx, gsub)
+	}
 }
 
 type exprNode struct {
@@ -4144,6 +4209,417 @@ func TestGenerativeClosedLoopShrinkReplayOracle(t *testing.T) {
 					thresh, ast.isAdd, ast.val)
 			}
 		})
+	}
+
+	// Family 8 (4 synthesized programs): SpanPermSlice partial-Lehmer subsequence minimization.
+	for range 4 {
+		n := 7 + rng.IntN(3)
+		kReq := 2 + rng.IntN(2)
+		minLast := kReq + 1 + rng.IntN(n-kReq-1)
+		initSeq := make([]int, n)
+		for i := range n {
+			initSeq[i] = n - 1 - i
+		}
+		initPermEvs, _ := EncodePermSliceSpan("", PermSliceMeta(n, 1, n), initSeq, false)
+		verifyClosedLoopShrinkOracle(t, "family8_permslice", initPermEvs, 600, func(r *recReplay) bool {
+			seq := r.PermSlice(n, 1, n)
+			seen := make([]bool, n)
+			for _, idx := range seq {
+				if idx < 0 || idx >= n || seen[idx] {
+					t.Fatalf("illegal PermSlice indices: %v (n=%d)", seq, n)
+				}
+				seen[idx] = true
+			}
+			for _, idx := range seq {
+				if idx >= minLast && len(seq) >= kReq {
+					return true
+				}
+			}
+			return false
+		}, func(t *testing.T, r *recReplay) {
+			got := r.PermSlice(n, 1, n)
+			want := make([]int, kReq)
+			for i := range kReq - 1 {
+				want[i] = i
+			}
+			want[kReq-1] = minLast
+			if !slices.Equal(got, want) {
+				t.Fatalf("family8_permslice got %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestShrinkSpanPermSlicePasses(t *testing.T) {
+	// 1. Variable-length PermSlice starting at full k == n (where k == n and k == n-1 both have
+	//    n-1 Lehmer digits) shrinking k = 6 -> 5 -> 2 via ddmin, unused pool binary search, and
+	//    adjacent inversion swaps down to [3, 4].
+	metaVar := PermSliceMeta(6, 1, 6)
+	evVar, meVar := EncodePermSliceSpan("", metaVar, []int{5, 1, 4, 0, 3, 2}, true)
+	resVar := checkedShrink(t, Tape{Events: evVar, Meta: meVar}, Config{Budget: 400}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		seq := r.PermSlice(6, 1, 6)
+		hasHighA, hasHighB := false, false
+		for _, v := range seq {
+			if v >= 4 && !hasHighA {
+				hasHighA = true
+			} else if v >= 3 {
+				hasHighB = true
+			}
+		}
+		if hasHighA && hasHighB {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if got := newRecReplay(resVar.Best).PermSlice(6, 1, 6); !slices.Equal(got, []int{3, 4}) {
+		t.Fatalf("variable SpanPermSlice k=n shrunk to %v, want [3 4]", got)
+	}
+
+	// 2. Variable-length PermSlice with minLen=0 collapses cleanly to empty [].
+	metaMin0 := PermSliceMeta(5, 0, 4)
+	evMin0, meMin0 := EncodePermSliceSpan("", metaMin0, []int{4, 2, 1}, true)
+	resMin0 := checkedShrink(t, Tape{Events: evMin0, Meta: meMin0}, Config{Budget: 100}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		_ = r.PermSlice(5, 0, 4)
+		return EvalResult{Accepted: true, Recorded: r.out}
+	})
+	if got := newRecReplay(resMin0.Best).PermSlice(5, 0, 4); len(got) != 0 {
+		t.Fatalf("minLen=0 SpanPermSlice shrunk to %v, want []", got)
+	}
+
+	// 3. Direct canonical prefix probe [0..k-1] from fixed-point-free derangement [5, 4, 3] over
+	//    PermSliceMeta(6, 3, 3) collapses in 1 single trial under Budget=1 (unreachable by single-slot
+	//    search or 1 swap), and an already-canonical [0, 1, 2] seed consumes 0 trials.
+	metaCanon := PermSliceMeta(6, 3, 3)
+	evCanon, meCanon := EncodePermSliceSpan("", metaCanon, []int{5, 4, 3}, true)
+	resCanon := checkedShrink(t, Tape{Events: evCanon, Meta: meCanon}, Config{Budget: 1}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		_ = r.PermSlice(6, 3, 3)
+		return EvalResult{Accepted: true, Recorded: r.out}
+	})
+	if got := newRecReplay(resCanon.Best).PermSlice(6, 3, 3); !slices.Equal(got, []int{0, 1, 2}) {
+		t.Fatalf("canonical prefix probe [5,4,3] under Budget=1 shrunk to %v, want [0 1 2]", got)
+	}
+	evAlreadyCanon, meAlreadyCanon := EncodePermSliceSpan("", metaCanon, []int{0, 1, 2}, true)
+	resAlreadyCanon := checkedShrink(t, Tape{Events: evAlreadyCanon, Meta: meAlreadyCanon}, Config{Budget: 10}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		_ = r.PermSlice(6, 3, 3)
+		return EvalResult{Accepted: true, Recorded: r.out}
+	})
+	if resAlreadyCanon.Trials != 0 {
+		t.Fatalf("already-canonical [0,1,2] evaluated %d trials, want 0", resAlreadyCanon.Trials)
+	}
+
+	// 4. Tight-budget O(log N) smaller unused pool-index binary search across blocked elements:
+	//    (a) PermSlice(200, 1, 1) [199] -> [50] in Budget=15,
+	//    (b) PermSlice(200, 2, 2) [50, 199] with seq[0]==50 && seq[1]>=51 -> [50, 51] (skipping 50),
+	//    (c) PermSlice(200, 2, 2) [50, 199] with seq[0]==50 && seq[1]>=10 && seq[0]>seq[1] -> [50, 10]
+	//        (jumping below required seq[0]=50).
+	evBig1, meBig1 := EncodePermSliceSpan("", PermSliceMeta(200, 1, 1), []int{199}, true)
+	resBig1 := checkedShrink(t, Tape{Events: evBig1, Meta: meBig1}, Config{Budget: 15}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		seq := r.PermSlice(200, 1, 1)
+		if seq[0] >= 50 {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if got := newRecReplay(resBig1.Best).PermSlice(200, 1, 1); !slices.Equal(got, []int{50}) {
+		t.Fatalf("tight-budget PermSlice(200,1,1) shrunk to %v in %d trials, want [50]", got, resBig1.Trials)
+	}
+
+	evBlocked, meBlocked := EncodePermSliceSpan("", PermSliceMeta(200, 2, 2), []int{50, 199}, true)
+	resBlocked := checkedShrink(t, Tape{Events: evBlocked, Meta: meBlocked}, Config{Budget: 35}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		seq := r.PermSlice(200, 2, 2)
+		if seq[0] == 50 && seq[1] >= 51 {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if got := newRecReplay(resBlocked.Best).PermSlice(200, 2, 2); !slices.Equal(got, []int{50, 51}) {
+		t.Fatalf("blocked PermSlice [50,199] shrunk to %v, want [50 51]", got)
+	}
+
+	resJumpBelow := checkedShrink(t, Tape{Events: evBlocked, Meta: meBlocked}, Config{Budget: 35}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		seq := r.PermSlice(200, 2, 2)
+		if seq[0] == 50 && seq[1] >= 10 {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if got := newRecReplay(resJumpBelow.Best).PermSlice(200, 2, 2); !slices.Equal(got, []int{50, 10}) {
+		t.Fatalf("jump-below PermSlice [50,199] shrunk to %v, want [50 10]", got)
+	}
+
+	// Direct lowest-unused slot shortcut under Budget=2 (when canonical [0..k-1] is rejected on
+	// trial #1, rank-0 unselectedSlot jumps straight to the lowest unused pool element on trial #2
+	// without intermediate binary-search steps), plus hi == 1 ([1, 5] -> [0, 5]) and hi == 2
+	// ([2, 5] -> [1, 5]) single-unused-slot and single-midpoint boundaries:
+	evRank0Fast, meRank0Fast := EncodePermSliceSpan("", PermSliceMeta(6, 2, 2), []int{4, 5}, true)
+	resRank0Fast := checkedShrink(t, Tape{Events: evRank0Fast, Meta: meRank0Fast}, Config{Budget: 2}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		seq := r.PermSlice(6, 2, 2)
+		if seq[len(seq)-1] == 5 {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if got := newRecReplay(resRank0Fast.Best).PermSlice(6, 2, 2); !slices.Equal(got, []int{0, 5}) {
+		t.Fatalf("Budget=2 rank-0 shortcut on [4,5] shrunk to %v, want [0 5]", got)
+	}
+
+	evDirect0, meDirect0 := EncodePermSliceSpan("", PermSliceMeta(12, 3, 3), []int{0, 5, 9}, true)
+	resDirect0 := checkedShrink(t, Tape{Events: evDirect0, Meta: meDirect0}, Config{Budget: 2}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		seq := r.PermSlice(12, 3, 3)
+		if seq[2] >= 9 {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if got := newRecReplay(resDirect0.Best).PermSlice(12, 3, 3); !slices.Equal(got, []int{0, 1, 9}) {
+		t.Fatalf("Budget=2 direct unused[0] PermSlice [0,5,9] shrunk to %v, want [0 1 9]", got)
+	}
+
+	evHi1, meHi1 := EncodePermSliceSpan("", PermSliceMeta(6, 2, 2), []int{1, 5}, true)
+	resHi1 := checkedShrink(t, Tape{Events: evHi1, Meta: meHi1}, Config{Budget: 40}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		seq := r.PermSlice(6, 2, 2)
+		if seq[len(seq)-1] == 5 {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if got := newRecReplay(resHi1.Best).PermSlice(6, 2, 2); !slices.Equal(got, []int{0, 5}) {
+		t.Fatalf("hi==1 single-unused-slot PermSlice [1,5] shrunk to %v, want [0 5]", got)
+	}
+
+	evHi2, meHi2 := EncodePermSliceSpan("", PermSliceMeta(6, 2, 2), []int{2, 5}, true)
+	resHi2 := checkedShrink(t, Tape{Events: evHi2, Meta: meHi2}, Config{Budget: 3}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		seq := r.PermSlice(6, 2, 2)
+		if seq[0] >= 1 && seq[len(seq)-1] == 5 {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if got := newRecReplay(resHi2.Best).PermSlice(6, 2, 2); !slices.Equal(got, []int{1, 5}) {
+		t.Fatalf("hi==2 single-midpoint PermSlice [2,5] under Budget=3 shrunk to %v, want [1 5]", got)
+	}
+
+	// Unsorted takenPoolBelow elements < seq[j] ([3, 1, 9] with pinned prefix [3, 1]) must be sorted
+	// before unselectedSlot so j=2 can reach max(takenBelow)+1 == 4 ([3, 1, 4]).
+	evUnsortedTaken, meUnsortedTaken := EncodePermSliceSpan("", PermSliceMeta(10, 3, 3), []int{3, 1, 9}, true)
+	resUnsortedTaken := checkedShrink(t, Tape{Events: evUnsortedTaken, Meta: meUnsortedTaken}, Config{Budget: 40}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		seq := r.PermSlice(10, 3, 3)
+		if seq[0] == 3 && seq[1] == 1 && seq[2] >= 4 {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if got := newRecReplay(resUnsortedTaken.Best).PermSlice(10, 3, 3); !slices.Equal(got, []int{3, 1, 4}) {
+		t.Fatalf("unsorted takenPoolBelow PermSlice [3,1,9] shrunk to %v, want [3 1 4]", got)
+	}
+
+	// 5. Monotonic adjacent inversion swaps:
+	//    (a) [5, 4, 3, 2] where {2, 3, 4, 5} are required sorts to [2, 3, 4, 5],
+	//    (b) non-contiguous [5, 3] (Lehmer [5, 3]) -> [3, 5] (Lehmer [3, 4], asymmetric delta (-2, +1)
+	//        unreachable by any equal-group or +-d paired-delta pass) when exact set {3, 5} is required.
+	evInv, meInv := EncodePermSliceSpan("", PermSliceMeta(6, 4, 4), []int{5, 4, 3, 2}, true)
+	resInv := checkedShrink(t, Tape{Events: evInv, Meta: meInv}, Config{Budget: 200}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		seq := r.PermSlice(6, 4, 4)
+		for _, v := range seq {
+			if v < 2 {
+				return EvalResult{}
+			}
+		}
+		return EvalResult{Accepted: true, Recorded: r.out}
+	})
+	if got := newRecReplay(resInv.Best).PermSlice(6, 4, 4); !slices.Equal(got, []int{2, 3, 4, 5}) {
+		t.Fatalf("inversion-swap PermSlice [5,4,3,2] shrunk to %v, want [2 3 4 5]", got)
+	}
+
+	evNonContig, meNonContig := EncodePermSliceSpan("", PermSliceMeta(6, 2, 2), []int{5, 3}, true)
+	resNonContig := checkedShrink(t, Tape{Events: evNonContig, Meta: meNonContig}, Config{Budget: 100}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		seq := r.PermSlice(6, 2, 2)
+		if (seq[0] == 5 && seq[1] == 3) || (seq[0] == 3 && seq[1] == 5) {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if got := newRecReplay(resNonContig.Best).PermSlice(6, 2, 2); !slices.Equal(got, []int{3, 5}) {
+		t.Fatalf("non-contiguous inversion-swap PermSlice [5,3] shrunk to %v, want [3 5]", got)
+	}
+
+	// 6. Fixed-length (min == max) coupled equal PermSlice draws:
+	//    Verify isStructuralLenEvent is false on d_0 when min == max (and true on the length header
+	//    when min < max), enabling Pass 3 shrinkCoupledInts to jointly shrink two equal fixed-length
+	//    PermSlice draws ([8, 9], [8, 9]) -> ([4, 6], [4, 6]) when p1 == p2 is required!
+	evFixed, meFixed := EncodePermSliceSpan("", PermSliceMeta(10, 2, 2), []int{8, 9}, true)
+	if isStructuralLenEvent(Tape{Events: evFixed, Meta: meFixed}, 1) {
+		t.Fatalf("isStructuralLenEvent returned true on fixed-length SpanPermSlice Lehmer digit d_0")
+	}
+	if isStructuralLenEvent(Tape{Events: evFixed, Meta: meFixed}, -1) {
+		t.Fatalf("isStructuralLenEvent returned true on negative index -1")
+	}
+	if isStructuralLenEvent(Tape{Events: []ir.Event{ir.PushSpanEvent(ir.SpanCollection, ""), ir.BoolEvent(true), ir.PopSpanEvent()}}, 1) {
+		t.Fatalf("isStructuralLenEvent returned true on non-EvInt following PushSpan")
+	}
+	if !isStructuralLenEvent(Tape{Events: evVar, Meta: meVar}, 1) {
+		t.Fatalf("isStructuralLenEvent returned false on variable-length SpanPermSlice length header")
+	}
+	var coupledEvs []ir.Event
+	var coupledMetas []EventMeta
+	coupledEvs = append(coupledEvs, evFixed...)
+	coupledEvs = append(coupledEvs, evFixed...)
+	coupledMetas = append(coupledMetas, meFixed...)
+	coupledMetas = append(coupledMetas, meFixed...)
+	resCoupledPS := checkedShrink(t, Tape{Events: coupledEvs, Meta: coupledMetas}, Config{Budget: 300}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		p1 := r.PermSlice(10, 2, 2)
+		p2 := r.PermSlice(10, 2, 2)
+		if slices.Equal(p1, p2) && p1[0] >= 4 && p1[1] >= 6 {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	rc := newRecReplay(resCoupledPS.Best)
+	gotP1 := rc.PermSlice(10, 2, 2)
+	gotP2 := rc.PermSlice(10, 2, 2)
+	if !slices.Equal(gotP1, []int{4, 6}) || !slices.Equal(gotP2, []int{4, 6}) {
+		t.Fatalf("coupled fixed-length PermSlice shrunk to (%v, %v), want ([4 6], [4 6])", gotP1, gotP2)
+	}
+
+	// Coupled Int(2) + variable-length PermSlice(6, 1, 4) with length 2 MUST NOT desynchronize
+	// the PermSlice length header from its 2 Lehmer digits during Pass 3 or Pass 6.
+	evVar2, meVar2 := EncodePermSliceSpan("", PermSliceMeta(6, 1, 4), []int{4, 5}, true)
+	guardEvs := append([]ir.Event{ir.IntEvent(2)}, evVar2...)
+	guardMetas := append([]EventMeta{IntMeta(0, 6, 0)}, meVar2...)
+	resGuard := checkedShrink(t, Tape{Events: guardEvs, Meta: guardMetas}, Config{Budget: 200}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		x := r.Int(0, 6, 0)
+		ps := r.PermSlice(6, 1, 4)
+		if x == int64(len(ps)) && len(ps) == 2 && ps[0] >= 1 && ps[1] >= 2 {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	rg := newRecReplay(resGuard.Best)
+	if gx, gps := rg.Int(0, 6, 0), rg.PermSlice(6, 1, 4); gx != 2 || !slices.Equal(gps, []int{1, 2}) {
+		t.Fatalf("coupled Int + variable PermSlice shrunk to (%d, %v), want (2, [1 2])", gx, gps)
+	}
+
+	// 7. Open aborted SpanPermSlice prefix trace (truncated after 1 of 3 Lehmer digits) decodes
+	//    cleanly and shrinks to a minimal closed SpanPermSlice.
+	openPSEvs := []ir.Event{
+		ir.PushSpanEvent(ir.SpanPermSlice, ""),
+		ir.IntEvent(3),
+		ir.IntEvent(4),
+	}
+	openPSMeta := []EventMeta{
+		PermSliceMeta(5, 1, 4),
+		IntMeta(1, 4, 1),
+		IntMeta(0, 4, 0),
+	}
+	resOpenPS := checkedShrink(t, Tape{Events: openPSEvs, Meta: openPSMeta}, Config{Budget: 100}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		ps := r.PermSlice(5, 1, 4)
+		if len(ps) >= 1 && ps[0] >= 2 {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if got := newRecReplay(resOpenPS.Best).PermSlice(5, 1, 4); !slices.Equal(got, []int{2}) {
+		t.Fatalf("open aborted SpanPermSlice shrunk to %v, want [2]", got)
+	}
+
+	// 8. Tight-budget multi-step open-prefix PermSliceMeta(8, 1, 7) Stage 2 binary search:
+	//    sp.Open == true, k = 7, 6 recorded Lehmer digits [7, 6, 5, 4, 3, 2] (decoding to [7, 6, 5, 4, 3, 2, 0])
+	//    transitions sp.Open -> false on first exact splice acceptance (len 4) so Stage 2 reaches
+	//    length 3 [7, 6, 5] in one pass under Budget=5 without aborting on seq == nil.
+	openPS817 := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanPermSlice, ""),
+			ir.IntEvent(7),
+			ir.IntEvent(7),
+			ir.IntEvent(6),
+			ir.IntEvent(5),
+			ir.IntEvent(4),
+			ir.IntEvent(3),
+			ir.IntEvent(2),
+		},
+		Meta: []EventMeta{
+			PermSliceMeta(8, 1, 7),
+			IntMeta(1, 7, 1),
+			IntMeta(0, 7, 0),
+			IntMeta(0, 6, 0),
+			IntMeta(0, 5, 0),
+			IntMeta(0, 4, 0),
+			IntMeta(0, 3, 0),
+			IntMeta(0, 2, 0),
+		},
+	}
+	resOpenPSBS := checkedShrink(t, openPS817, Config{Budget: 5}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		ps := r.PermSlice(8, 1, 7)
+		if len(ps) >= 3 {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	if got := newRecReplay(resOpenPSBS.Best).PermSlice(8, 1, 7); !slices.Equal(got, []int{7, 6, 5}) {
+		t.Fatalf("tight-budget open SpanPermSlice Stage 2 binary search shrunk to %v (trials=%d), want [7 6 5]",
+			got, resOpenPSBS.Trials)
+	}
+
+	// 9. Same-pass Move 2, Move 3, and Move 4 element minimization after open-prefix length reduction
+	//    on non-zero sp.Start: open PermSliceMeta(8, 3, 7) prefix (k = 7, 6 digits [4, 3, 2, 1, 1, 1]
+	//    decoding to [4, 3, 2, 1, 5, 6, 0]) shrinks length 7 -> 3 ([4, 3, 2]), probes canonical [0, 1, 2],
+	//    binary-searches unused pool [4, 3, 2] -> [1, 3, 2], and swaps inversion [1, 3, 2] -> [1, 2, 3]
+	//    in a single visit under Budget=7 before primitive shrinking touches the leading Int(10).
+	openPSMoves := Tape{
+		Events: []ir.Event{
+			ir.IntEvent(10),
+			ir.PushSpanEvent(ir.SpanPermSlice, ""),
+			ir.IntEvent(7),
+			ir.IntEvent(4),
+			ir.IntEvent(3),
+			ir.IntEvent(2),
+			ir.IntEvent(1),
+			ir.IntEvent(1),
+			ir.IntEvent(1),
+		},
+		Meta: []EventMeta{
+			IntMeta(0, 10, 0),
+			PermSliceMeta(8, 3, 7),
+			IntMeta(3, 7, 3),
+			IntMeta(0, 7, 0),
+			IntMeta(0, 6, 0),
+			IntMeta(0, 5, 0),
+			IntMeta(0, 4, 0),
+			IntMeta(0, 3, 0),
+			IntMeta(0, 2, 0),
+		},
+	}
+	resOpenPSMoves := checkedShrink(t, openPSMoves, Config{Budget: 7}, func(cand Tape) EvalResult {
+		r := newRecReplay(cand)
+		x := r.Int(0, 10, 0)
+		ps := r.PermSlice(8, 3, 7)
+		if x >= 3 && len(ps) >= 3 && !slices.Contains(ps[:3], 0) && slices.Contains(ps, 2) && slices.Contains(ps, 3) {
+			return EvalResult{Accepted: true, Recorded: r.out}
+		}
+		return EvalResult{}
+	})
+	rPSMoves := newRecReplay(resOpenPSMoves.Best)
+	if gx, gps := rPSMoves.Int(0, 10, 0), rPSMoves.PermSlice(8, 3, 7); gx != 10 || !slices.Equal(gps, []int{1, 2, 3}) {
+		t.Fatalf("same-pass open SpanPermSlice Move 1..4 under Budget=7 shrunk to (x=%d, ps=%v), want (10, [1 2 3])",
+			gx, gps)
 	}
 }
 

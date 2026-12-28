@@ -23,6 +23,7 @@ const (
 	metaNone metaKind = iota
 	metaRecursive
 	metaSubslice
+	metaPermSlice
 	metaInt
 	metaUint
 	metaFloat
@@ -61,6 +62,17 @@ func SubsliceMeta(subN, minLen, maxLen int) EventMeta {
 		hi:     uint64(maxLen),
 		target: uint64(subN),
 		kind:   metaSubslice,
+	}
+}
+
+// PermSliceMeta constructs EventMeta for a SpanPermSlice PushSpan over a source
+// slice of length permN with bounds [minLen, maxLen].
+func PermSliceMeta(permN, minLen, maxLen int) EventMeta {
+	return EventMeta{
+		lo:     uint64(minLen),
+		hi:     uint64(maxLen),
+		target: uint64(permN),
+		kind:   metaPermSlice,
 	}
 }
 
@@ -144,14 +156,25 @@ func (m EventMeta) GenID() uintptr {
 	return uintptr(m.lo)
 }
 
+func selectionMetaBounds(m EventMeta, want metaKind) (minLen, maxLen, n int, ok bool) {
+	if m.kind != want || m.target == 0 || m.target > uint64(math.MaxInt) || m.hi > m.target || m.lo > m.hi {
+		return 0, 0, 0, false
+	}
+	return int(m.lo), int(m.hi), int(m.target), true
+}
+
 // SubsliceBounds validates that m is a well-formed SubsliceMeta with
 // 0 <= minLen <= maxLen <= subN and subN > 0 fitting in non-negative int on
 // the active architecture.
 func (m EventMeta) SubsliceBounds() (minLen, maxLen, subN int, ok bool) {
-	if m.kind != metaSubslice || m.target == 0 || m.target > uint64(math.MaxInt) || m.hi > m.target || m.lo > m.hi {
-		return 0, 0, 0, false
-	}
-	return int(m.lo), int(m.hi), int(m.target), true
+	return selectionMetaBounds(m, metaSubslice)
+}
+
+// PermSliceBounds validates that m is a well-formed PermSliceMeta with
+// 0 <= minLen <= maxLen <= permN and permN > 0 fitting in non-negative int on
+// the active architecture.
+func (m EventMeta) PermSliceBounds() (minLen, maxLen, permN int, ok bool) {
+	return selectionMetaBounds(m, metaPermSlice)
 }
 
 func seqLengthBounds(m EventMeta, want metaKind) (minLen, maxLen int, ok bool) {

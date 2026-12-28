@@ -3141,6 +3141,59 @@ func TestTargetMutateTapeAllPrimitivesAndSpans(t *testing.T) {
 			}
 		}
 	}
+	// Metadata-owned SpanSubslice skip-coins are never flipped raw by mutatePrimitiveEvent
+	// (preserving canonical Knuth-S framing on closed spans and leaving open owned tails untouched,
+	// while still perturbing leading and trailing sibling primitives and bare unowned SpanSubslice Booleans).
+	openOwnedSubMut := Tape{
+		Events: []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.IntEvent(2), ir.BoolEvent(false)},
+		Meta:   []EventMeta{SubsliceMeta(5, 1, 3), IntMeta(1, 3, 1), {}},
+	}
+	for range 20 {
+		if m := mutatePrimitiveEvent(rng, openOwnedSubMut.Clone()); !ir.EqualEvents(m.Events, openOwnedSubMut.Events) {
+			t.Fatalf("mutatePrimitiveEvent corrupted open metadata-owned SpanSubslice: %+v", m.Events)
+		}
+	}
+	openOwnedSubWithPrefix := Tape{
+		Events: []ir.Event{ir.IntEvent(5), ir.PushSpanEvent(ir.SpanSubslice, ""), ir.IntEvent(2), ir.BoolEvent(false)},
+		Meta:   []EventMeta{IntMeta(0, 10, 0), SubsliceMeta(5, 1, 3), IntMeta(1, 3, 1), {}},
+	}
+	sawPrefixMut := false
+	for range 40 {
+		m := mutatePrimitiveEvent(rng, openOwnedSubWithPrefix.Clone())
+		if !ir.EqualEvents(m.Events[1:], openOwnedSubWithPrefix.Events[1:]) {
+			t.Fatalf("mutatePrimitiveEvent corrupted open metadata-owned SpanSubslice tail: %+v", m.Events)
+		}
+		if m.Events[0].IntVal != 5 {
+			sawPrefixMut = true
+		}
+	}
+	if !sawPrefixMut {
+		t.Fatalf("mutatePrimitiveEvent failed to mutate leading sibling Int before open SpanSubslice")
+	}
+	closedOwnedSubWithTail := Tape{
+		Events: append(slices.Clone(subEvs), ir.IntEvent(5)),
+		Meta:   append(slices.Clone(subMetas), IntMeta(0, 10, 0)),
+	}
+	sawTailMutAfterSub := false
+	for range 40 {
+		m := mutatePrimitiveEvent(rng, closedOwnedSubWithTail.Clone())
+		nodes, _ := ir.BuildSpanTree(m.Events)
+		if gotSub, okSub := DecodeSubsliceIndices(m.Events, nodes[1], subMeta); !okSub || !slices.Equal(gotSub, []int{1, 3, 6}) {
+			t.Fatalf("mutatePrimitiveEvent mutated closed metadata-owned SpanSubslice: (%v, %v)", gotSub, okSub)
+		}
+		if m.Events[len(m.Events)-1].IntVal != 5 {
+			sawTailMutAfterSub = true
+		}
+	}
+	if !sawTailMutAfterSub {
+		t.Fatalf("mutatePrimitiveEvent failed to mutate trailing sibling Int after closed SpanSubslice")
+	}
+	bareSubMut := Tape{
+		Events: []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, ""), ir.IntEvent(1), ir.BoolEvent(false), ir.PopSpanEvent()},
+	}
+	if m := mutatePrimitiveEvent(rng, bareSubMut.Clone()); m.Events[1].IntVal != 1 || !m.Events[2].BoolVal {
+		t.Fatalf("mutatePrimitiveEvent on bare SpanSubslice = %+v, want header=1 and flipped Bool=true", m.Events)
+	}
 
 	// SpanRecursive mutations: multi-node crossover/lift MUST NEVER splice an enclosing
 	// ancestor into its own descendant (bounded tree size), and single-node has no peers.
@@ -3263,6 +3316,9 @@ func TestTargetMutateTapeAllPrimitivesAndSpans(t *testing.T) {
 		t.Fatalf("unbounded Choice(2) mutation = %d, want 1", m.Events[0].UintVal)
 	}
 	spanOnly := Tape{Events: []ir.Event{ir.PushSpanEvent(ir.SpanDraw, "only"), ir.PopSpanEvent()}}
+	if _, ok := mutateStructuralSpan(rng, Tape{Events: []ir.Event{ir.PushSpanEvent(ir.SpanDraw, "only"), ir.BoolEvent(false), ir.PopSpanEvent()}}); ok {
+		t.Fatalf("mutateStructuralSpan returned ok=true on non-structural SpanDraw tape")
+	}
 	for range 30 {
 		if m := MutateTape(rng, spanOnly); !ir.EqualEvents(m.Events, spanOnly.Events) {
 			t.Fatalf("span-only tape mutated unexpectedly: %+v", m.Events)
@@ -3314,5 +3370,1281 @@ func TestTargetMutateTapeAllPrimitivesAndSpans(t *testing.T) {
 	}
 	if AcceptAnneal(rng, math.NaN(), 1.0, 1.0) || AcceptAnneal(rng, math.NaN(), math.NaN(), 1.0) {
 		t.Fatal("AcceptAnneal accepted NaN candidate score")
+	}
+
+	// SpanPermSlice structural mutations (drop, insert, replace, swap) and primitive mutations.
+	psMeta := PermSliceMeta(6, 1, 4)
+	psEvs, psMetas := EncodePermSliceSpan("ps", psMeta, []int{4, 1, 3}, true)
+	psTape := Tape{Events: psEvs, Meta: psMetas}
+	var sawPSLen [5]bool
+	sawPSReplace := false
+	sawPSSwap := false
+	for range 400 {
+		m := MutateTape(rng, psTape)
+		nodes, bal := ir.BuildSpanTree(m.Events)
+		if !bal {
+			t.Fatalf("MutateTape unbalanced SpanPermSlice")
+		}
+		seq, ok := DecodePermSliceIndices(m.Events, nodes[1], psMeta)
+		if !ok || !validPermSliceIndices(seq, psMeta) {
+			t.Fatalf("MutateTape invalid SpanPermSlice: (%v, %v)", seq, ok)
+		}
+		sawPSLen[len(seq)] = true
+		if len(seq) == 3 && !slices.Equal(seq, []int{4, 1, 3}) {
+			sSorted := slices.Clone(seq)
+			slices.Sort(sSorted)
+			if slices.Equal(sSorted, []int{1, 3, 4}) {
+				sawPSSwap = true
+			} else {
+				sawPSReplace = true
+			}
+		}
+	}
+	if !sawPSLen[2] || !sawPSLen[4] || !sawPSReplace || !sawPSSwap {
+		t.Fatalf("MutateTape SpanPermSlice missed move classes: len=%v replace=%v swap=%v",
+			sawPSLen, sawPSReplace, sawPSSwap)
+	}
+
+	// Direct mutatePermSliceSpan boundary controls:
+	// (a0) Case 0 drop boundary at k == minL + 1 -> minL (PermSliceMeta(5, 1, 3) on [2, 4])
+	//      and k == minL no-drop floor (PermSliceMeta(5, 2, 4) on [2, 4]):
+	psDropNextMeta := PermSliceMeta(5, 1, 3)
+	psDNEv, psDNMe := EncodePermSliceSpan("ps_drop", psDropNextMeta, []int{2, 4}, true)
+	psDNTape := Tape{Events: psDNEv, Meta: psDNMe}
+	var sawDropTo1 [5]bool
+	for range 200 {
+		m, ok := mutatePermSliceSpan(rng, psDNTape, ir.SpanNode{Kind: ir.SpanPermSlice, Tag: "ps_drop", Start: 0, End: len(psDNEv)})
+		if !ok {
+			t.Fatalf("mutatePermSliceSpan(k=2 in [1,3], permN=5) unexpectedly returned ok=false")
+		}
+		nodes, bal := ir.BuildSpanTree(m.Events)
+		if mn, mx, pN, okM := m.MetaAt(nodes[1].Start).PermSliceBounds(); !bal || nodes[1].Tag != "ps_drop" || !okM || mn != 1 || mx != 3 || pN != 5 {
+			t.Fatalf("mutatePermSliceSpan(ps_drop) lost tag or meta: bal=%v node=%+v meta=%+v",
+				bal, nodes[1], m.MetaAt(0))
+		}
+		seq, okDec := DecodePermSliceIndices(m.Events, nodes[1], m.MetaAt(nodes[1].Start))
+		if !okDec {
+			t.Fatalf("mutatePermSliceSpan(ps_drop) invalid decode: %+v", m.Events)
+		}
+		if len(seq) == 1 {
+			sawDropTo1[seq[0]] = true
+		}
+	}
+	if !sawDropTo1[2] || !sawDropTo1[4] {
+		t.Fatalf("mutatePermSliceSpan(k=minL+1) did not drop to both singleton survivors: %v", sawDropTo1)
+	}
+	psAtMinMeta := PermSliceMeta(5, 2, 4)
+	psAMEv, psAMMe := EncodePermSliceSpan("ps_min", psAtMinMeta, []int{2, 4}, true)
+	psAMTape := Tape{Events: psAMEv, Meta: psAMMe}
+	for range 120 {
+		m, ok := mutatePermSliceSpan(rng, psAMTape, ir.SpanNode{Kind: ir.SpanPermSlice, Tag: "ps_min", Start: 0, End: len(psAMEv)})
+		if !ok {
+			continue
+		}
+		nodes, bal := ir.BuildSpanTree(m.Events)
+		if !bal || nodes[1].Tag != "ps_min" {
+			t.Fatalf("mutatePermSliceSpan(k==minL) corrupted span: %+v", m.Events)
+		}
+		seq, okDec := DecodePermSliceIndices(m.Events, nodes[1], m.MetaAt(nodes[1].Start))
+		if !okDec || len(seq) < 2 {
+			t.Fatalf("mutatePermSliceSpan(k==minL) dropped below minL=2: (%v, %v)", seq, okDec)
+		}
+	}
+
+	// (a1) Case 1 insert boundary at k == maxL - 1 -> maxL on unsorted [3, 1] (PermSliceMeta(4, 2, 3),
+	//      unused={0, 2}), plus k == maxL < permN ceiling (PermSliceMeta(5, 2, 2) on [1, 3]) and
+	//      k == 0 == maxL < permN (PermSliceMeta(4, 0, 0) on []) returning ok == false across all arms:
+	psInsMeta := PermSliceMeta(4, 2, 3)
+	psInsEv, psInsMe := EncodePermSliceSpan("ps_ins", psInsMeta, []int{3, 1}, true)
+	psInsTape := Tape{Events: psInsEv, Meta: psInsMe}
+	seenIns3 := make(map[[3]int]bool, 6)
+	for range 300 {
+		m, ok := mutatePermSliceSpan(rng, psInsTape, ir.SpanNode{Kind: ir.SpanPermSlice, Tag: "ps_ins", Start: 0, End: len(psInsEv)})
+		if !ok {
+			continue
+		}
+		nodes, bal := ir.BuildSpanTree(m.Events)
+		if !bal || nodes[1].Tag != "ps_ins" {
+			t.Fatalf("mutatePermSliceSpan(ps_ins) corrupted span: %+v", m.Events)
+		}
+		seq, okDec := DecodePermSliceIndices(m.Events, nodes[1], m.MetaAt(nodes[1].Start))
+		if !okDec {
+			t.Fatalf("mutatePermSliceSpan(ps_ins) invalid decode: %+v", m.Events)
+		}
+		if len(seq) == 3 {
+			seenIns3[[3]int{seq[0], seq[1], seq[2]}] = true
+		}
+	}
+	for _, want3 := range [][3]int{
+		{0, 3, 1}, {3, 0, 1}, {3, 1, 0},
+		{2, 3, 1}, {3, 2, 1}, {3, 1, 2},
+	} {
+		if !seenIns3[want3] {
+			t.Fatalf("mutatePermSliceSpan(k=maxL-1) missed insertion %v (got %v)", want3, seenIns3)
+		}
+	}
+	psAtMaxLtNMeta := PermSliceMeta(4, 2, 2)
+	psMXEv, psMXMe := EncodePermSliceSpan("ps_max", psAtMaxLtNMeta, []int{1, 3}, true)
+	psMXTape := Tape{Events: psMXEv, Meta: psMXMe}
+	sawSwapK2 := false
+	for range 160 {
+		m, ok := mutatePermSliceSpan(rng, psMXTape, ir.SpanNode{Kind: ir.SpanPermSlice, Tag: "ps_max", Start: 0, End: len(psMXEv)})
+		if !ok {
+			continue
+		}
+		nodes, bal := ir.BuildSpanTree(m.Events)
+		if !bal || nodes[1].Tag != "ps_max" {
+			t.Fatalf("mutatePermSliceSpan(ps_max) corrupted span: %+v", m.Events)
+		}
+		seq, okDec := DecodePermSliceIndices(m.Events, nodes[1], m.MetaAt(nodes[1].Start))
+		if !okDec || len(seq) != 2 || slices.Equal(seq, []int{1, 3}) {
+			t.Fatalf("mutatePermSliceSpan(k==maxL==2) produced (%v, %v)", seq, okDec)
+		}
+		if slices.Equal(seq, []int{3, 1}) {
+			sawSwapK2 = true
+		}
+	}
+	if !sawSwapK2 {
+		t.Fatalf("mutatePermSliceSpan(k=2) never swapped [1, 3] -> [3, 1]")
+	}
+	psEmptyFixedMeta := PermSliceMeta(4, 0, 0)
+	psE0Ev, psE0Me := EncodePermSliceSpan("", psEmptyFixedMeta, nil, true)
+	for range 40 {
+		if _, ok := mutatePermSliceSpan(rng, Tape{Events: psE0Ev, Meta: psE0Me}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: len(psE0Ev)}); ok {
+			t.Fatalf("mutatePermSliceSpan(PermSliceMeta(4, 0, 0)) unexpectedly returned ok=true")
+		}
+	}
+
+	// (a2) Case 2 replace boundary at k == permN - 1 on unsorted [2, 0] (PermSliceMeta(3, 2, 2),
+	//      unique unused element 1), plus Case 3 swap-only k == 2 == permN (PermSliceMeta(2, 2, 2)
+	//      on [0, 1] -> [1, 0]) and replace-only k == 1 < permN (PermSliceMeta(4, 1, 1) on [2]):
+	psRepBoundaryMeta := PermSliceMeta(3, 2, 2)
+	psRBEv, psRBMe := EncodePermSliceSpan("ps_rep", psRepBoundaryMeta, []int{2, 0}, true)
+	psRBTape := Tape{Events: psRBEv, Meta: psRBMe}
+	var sawRep10, sawRep21, sawSwap02 bool
+	for range 200 {
+		m, ok := mutatePermSliceSpan(rng, psRBTape, ir.SpanNode{Kind: ir.SpanPermSlice, Tag: "ps_rep", Start: 0, End: len(psRBEv)})
+		if !ok {
+			continue
+		}
+		nodes, bal := ir.BuildSpanTree(m.Events)
+		if !bal || nodes[1].Tag != "ps_rep" {
+			t.Fatalf("mutatePermSliceSpan(ps_rep) corrupted span: %+v", m.Events)
+		}
+		seq, okDec := DecodePermSliceIndices(m.Events, nodes[1], m.MetaAt(nodes[1].Start))
+		if !okDec || len(seq) != 2 {
+			t.Fatalf("mutatePermSliceSpan(k=permN-1) invalid decode: (%v, %v)", seq, okDec)
+		}
+		switch [2]int{seq[0], seq[1]} {
+		case [2]int{1, 0}:
+			sawRep10 = true
+		case [2]int{2, 1}:
+			sawRep21 = true
+		case [2]int{0, 2}:
+			sawSwap02 = true
+		default:
+			t.Fatalf("mutatePermSliceSpan(k=permN-1 on [2,0]) unexpected sequence %v", seq)
+		}
+	}
+	if !sawRep10 || !sawRep21 || !sawSwap02 {
+		t.Fatalf("mutatePermSliceSpan(k=permN-1) missed outcome: rep10=%v rep21=%v swap02=%v",
+			sawRep10, sawRep21, sawSwap02)
+	}
+	psSwap2Meta := PermSliceMeta(2, 2, 2)
+	psS2Ev, psS2Me := EncodePermSliceSpan("ps_sw2", psSwap2Meta, []int{0, 1}, true)
+	psS2Tape := Tape{Events: psS2Ev, Meta: psS2Me}
+	sawOnlySwap2 := false
+	for range 120 {
+		m, ok := mutatePermSliceSpan(rng, psS2Tape, ir.SpanNode{Kind: ir.SpanPermSlice, Tag: "ps_sw2", Start: 0, End: len(psS2Ev)})
+		if !ok {
+			continue
+		}
+		nodes, bal := ir.BuildSpanTree(m.Events)
+		if !bal || nodes[1].Tag != "ps_sw2" {
+			t.Fatalf("mutatePermSliceSpan(ps_sw2) corrupted span: %+v", m.Events)
+		}
+		seq, okDec := DecodePermSliceIndices(m.Events, nodes[1], m.MetaAt(nodes[1].Start))
+		if !okDec || !slices.Equal(seq, []int{1, 0}) {
+			t.Fatalf("mutatePermSliceSpan(PermSliceMeta(2,2,2) on [0,1]) = (%v, %v), want ([1 0], true)", seq, okDec)
+		}
+		sawOnlySwap2 = true
+	}
+	if !sawOnlySwap2 {
+		t.Fatalf("mutatePermSliceSpan(PermSliceMeta(2,2,2)) never swapped [0,1] -> [1,0]")
+	}
+	psK1Meta := PermSliceMeta(4, 1, 1)
+	psK1Ev, psK1Me := EncodePermSliceSpan("ps_k1", psK1Meta, []int{2}, true)
+	psK1Tape := Tape{Events: psK1Ev, Meta: psK1Me}
+	var sawK1Repl [4]bool
+	for range 160 {
+		m, ok := mutatePermSliceSpan(rng, psK1Tape, ir.SpanNode{Kind: ir.SpanPermSlice, Tag: "ps_k1", Start: 0, End: len(psK1Ev)})
+		if !ok {
+			continue
+		}
+		nodes, bal := ir.BuildSpanTree(m.Events)
+		if !bal || nodes[1].Tag != "ps_k1" {
+			t.Fatalf("mutatePermSliceSpan(ps_k1) corrupted span: %+v", m.Events)
+		}
+		seq, okDec := DecodePermSliceIndices(m.Events, nodes[1], m.MetaAt(nodes[1].Start))
+		if !okDec || len(seq) != 1 || seq[0] == 2 {
+			t.Fatalf("mutatePermSliceSpan(k=1 on [2]) = (%v, %v), want distinct singleton", seq, okDec)
+		}
+		sawK1Repl[seq[0]] = true
+	}
+	if !sawK1Repl[0] || !sawK1Repl[1] || !sawK1Repl[3] {
+		t.Fatalf("mutatePermSliceSpan(k=1 on [2]) missed replacement in {0,1,3}: %v", sawK1Repl)
+	}
+
+	// (a) k == permN (PermSliceMeta(3, 3, 3) on [0, 1, 2]): only swap succeeds, covering all 3
+	//     transpositions uniformly (~1/3 each).
+	psFull3Meta := PermSliceMeta(3, 3, 3)
+	psF3Ev, psF3Me := EncodePermSliceSpan("", psFull3Meta, []int{0, 1, 2}, true)
+	psF3Tape := Tape{Events: psF3Ev, Meta: psF3Me}
+	seenSwaps := make(map[[3]int]int, 3)
+	totalSwaps := 0
+	for range 800 {
+		m, ok := mutatePermSliceSpan(rng, psF3Tape, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: len(psF3Ev)})
+		if !ok {
+			continue
+		}
+		nodes, bal := ir.BuildSpanTree(m.Events)
+		if !bal {
+			t.Fatalf("mutatePermSliceSpan(k==permN) unbalanced")
+		}
+		seq, okDec := DecodePermSliceIndices(m.Events, nodes[1], psFull3Meta)
+		if !okDec || len(seq) != 3 {
+			t.Fatalf("mutatePermSliceSpan(k==permN) invalid decode: (%v, %v)", seq, okDec)
+		}
+		arr := [3]int{seq[0], seq[1], seq[2]}
+		if arr == [3]int{0, 1, 2} {
+			t.Fatalf("mutatePermSliceSpan(k==permN) returned ok=true with unchanged sequence")
+		}
+		seenSwaps[arr]++
+		totalSwaps++
+	}
+	for _, wantArr := range [][3]int{{1, 0, 2}, {2, 1, 0}, {0, 2, 1}} {
+		if seenSwaps[wantArr]*4 < totalSwaps {
+			t.Fatalf("mutatePermSliceSpan(k==permN) skewed transposition %v count=%d/%d: %v",
+				wantArr, seenSwaps[wantArr], totalSwaps, seenSwaps)
+		}
+	}
+	// (b) k == 1 == permN (PermSliceMeta(1, 1, 1) on [0]): all 4 arms return ok == false.
+	psSing1Meta := PermSliceMeta(1, 1, 1)
+	psS1Ev, psS1Me := EncodePermSliceSpan("", psSing1Meta, []int{0}, true)
+	for range 30 {
+		if _, ok := mutatePermSliceSpan(rng, Tape{Events: psS1Ev, Meta: psS1Me}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: len(psS1Ev)}); ok {
+			t.Fatalf("mutatePermSliceSpan(permN=1, k=1) unexpectedly returned ok=true")
+		}
+	}
+	// (c) k == 0 on PermSliceMeta(4, 0, 2): drop, replace, and swap return ok == false while insert adds 1 element.
+	psZeroMeta := PermSliceMeta(4, 0, 2)
+	psZEv, psZMe := EncodePermSliceSpan("", psZeroMeta, nil, true)
+	sawZeroInsert := false
+	for range 80 {
+		m, ok := mutatePermSliceSpan(rng, Tape{Events: psZEv, Meta: psZMe}, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: len(psZEv)})
+		if !ok {
+			continue
+		}
+		nodes, _ := ir.BuildSpanTree(m.Events)
+		seq, okDec := DecodePermSliceIndices(m.Events, nodes[1], psZeroMeta)
+		if !okDec || len(seq) != 1 || seq[0] < 0 || seq[0] >= 4 {
+			t.Fatalf("mutatePermSliceSpan(k=0) produced (%v, %v)", seq, okDec)
+		}
+		sawZeroInsert = true
+	}
+	if !sawZeroInsert {
+		t.Fatalf("mutatePermSliceSpan(k=0) never inserted an element")
+	}
+	// (d) Bare SpanPermSlice without Meta: mutatePermSliceSpan returns false, and mutatePrimitiveEvent
+	//     skips pushIdx+1 (possible length header) while perturbing subsequent Lehmer digits.
+	psBareTape := Tape{Events: ir.CloneEvents(psEvs)}
+	if _, ok := mutatePermSliceSpan(rng, psBareTape, ir.SpanNode{Kind: ir.SpanPermSlice, Start: 0, End: len(psEvs)}); ok {
+		t.Fatalf("mutatePermSliceSpan without Meta returned ok=true")
+	}
+	sawBareDigitPerturb := false
+	for range 60 {
+		m := mutatePrimitiveEvent(rng, psBareTape.Clone())
+		if m.Events[1].IntVal != psBareTape.Events[1].IntVal {
+			t.Fatalf("mutatePrimitiveEvent mutated bare SpanPermSlice header Events[1]: %d -> %d",
+				psBareTape.Events[1].IntVal, m.Events[1].IntVal)
+		}
+		if !ir.EqualEvents(m.Events, psBareTape.Events) {
+			sawBareDigitPerturb = true
+		}
+	}
+	if !sawBareDigitPerturb {
+		t.Fatalf("mutatePrimitiveEvent never perturbed trailing digits on bare SpanPermSlice")
+	}
+	// (e) Variable-length vs fixed-length mutatePrimitiveEvent with Meta:
+	//     variable-length never mutates Events[1] (length header), while fixed-length DOES perturb Events[1] (d_0).
+	for range 60 {
+		mv := mutatePrimitiveEvent(rng, psTape.Clone())
+		if mv.Events[1].IntVal != 3 {
+			t.Fatalf("mutatePrimitiveEvent mutated variable SpanPermSlice length header to %d", mv.Events[1].IntVal)
+		}
+	}
+	psFix2Meta := PermSliceMeta(5, 2, 2)
+	psF2Ev, psF2Me := EncodePermSliceSpan("", psFix2Meta, []int{2, 3}, true)
+	psF2Tape := Tape{Events: psF2Ev, Meta: psF2Me}
+	sawD0Mut, sawD1Mut := false, false
+	for range 80 {
+		mf := mutatePrimitiveEvent(rng, psF2Tape.Clone())
+		if mf.Events[1].IntVal < 0 || mf.Events[1].IntVal > 4 || mf.Events[2].IntVal < 0 || mf.Events[2].IntVal > 3 {
+			t.Fatalf("mutatePrimitiveEvent out-of-bounds fixed SpanPermSlice digit: %+v", mf.Events)
+		}
+		if mf.Events[1].IntVal != psF2Tape.Events[1].IntVal {
+			sawD0Mut = true
+		}
+		if mf.Events[2].IntVal != psF2Tape.Events[2].IntVal {
+			sawD1Mut = true
+		}
+	}
+	if !sawD0Mut || !sawD1Mut {
+		t.Fatalf("mutatePrimitiveEvent on fixed SpanPermSlice did not perturb both d_0 and d_1: (%v, %v)", sawD0Mut, sawD1Mut)
+	}
+}
+
+func TestShrinkPermSliceDivergenceAndSelectionSkipContracts(t *testing.T) {
+	// 1. Malformed SpanPermSlice (missing PermSliceMeta or un-decodable body) is skipped safely by
+	//    shrinkOnePermSlice, and open owned SpanPermSlice skips trailing events in shrinkPrimitives.
+	openOwnedPS := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanPermSlice, ""),
+			ir.BoolEvent(true),
+		},
+		Meta: []EventMeta{PermSliceMeta(3, 1, 2), {}},
+	}
+	resOpenSkip := checkedShrinkOpts(t, openOwnedPS, Config{Budget: 20}, shrinkAuditOpts{allowMalformedSeed: true}, func(cand Tape) EvalResult {
+		t.Fatalf("shrinkPrimitives or shrinkOnePermSlice mutated malformed open owned SpanPermSlice: %+v", cand.Events)
+		return EvalResult{}
+	})
+	if len(resOpenSkip.Best.Events) != 2 {
+		t.Fatalf("openOwnedPS unexpectedly mutated")
+	}
+
+	// 2. Adaptive divergence in shrinkPrimitives at i=1 landing inside an enclosing owned
+	//    SpanPermSlice([0..3]) skips d_1 at i=2 via enclosingOwnedSelectionEnd so Trial #2
+	//    immediately shrinks the trailing Int(9) at i=4 to 0 under Budget=2.
+	psFixedEv, psFixedMe := EncodePermSliceSpan("", PermSliceMeta(5, 2, 2), []int{3, 4}, true)
+	divInit := Tape{
+		Events: []ir.Event{ir.IntEvent(10), ir.IntEvent(20), ir.IntEvent(30), ir.IntEvent(40), ir.IntEvent(50)},
+		Meta: []EventMeta{
+			IntMeta(10, 10, 10),
+			IntMeta(0, 20, 0),
+			IntMeta(30, 30, 30),
+			IntMeta(40, 40, 40),
+			IntMeta(50, 50, 50),
+		},
+	}
+	resDivPS := checkedShrinkOpts(t, divInit, Config{Budget: 2}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+		if cand.Events[0].Kind == ir.EvInt && cand.Events[1].IntVal == 0 {
+			evs := append(slices.Clone(psFixedEv), ir.IntEvent(9))
+			metas := append(slices.Clone(psFixedMe), IntMeta(0, 9, 0))
+			return EvalResult{Accepted: true, Recorded: Tape{Events: evs, Meta: metas}}
+		}
+		if cand.Events[0].Kind == ir.EvPushSpan && cand.Events[1].IntVal == 3 && cand.Events[2].IntVal == 3 && cand.Events[len(cand.Events)-1].IntVal == 0 {
+			return EvalResult{Accepted: true, Recorded: cand}
+		}
+		return EvalResult{}
+	})
+	if resDivPS.Best.Events[1].IntVal != 3 || resDivPS.Best.Events[2].IntVal != 3 || resDivPS.Best.Events[len(resDivPS.Best.Events)-1].IntVal != 0 {
+		t.Fatalf("enclosingOwnedSelectionEnd failed to skip past SpanPermSlice under Budget=2: %+v",
+			resDivPS.Best.Events)
+	}
+
+	// Same divergence skip when owned SpanPermSlice starts at p == i == 1 (p == idx boundary),
+	// plus direct enclosingOwnedSelectionEnd boundary assertions at idx == 0 and idx == skipTo.
+	resDivPSAt1 := checkedShrinkOpts(t, divInit, Config{Budget: 2}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+		if len(cand.Events) == 5 && cand.Events[0].Kind == ir.EvInt && cand.Events[1].Kind == ir.EvInt && cand.Events[1].IntVal == 0 {
+			evs := append([]ir.Event{ir.IntEvent(10)}, psFixedEv...)
+			evs = append(evs, ir.IntEvent(9))
+			metas := append([]EventMeta{IntMeta(10, 10, 10)}, psFixedMe...)
+			metas = append(metas, IntMeta(0, 9, 0))
+			return EvalResult{Accepted: true, Recorded: Tape{Events: evs, Meta: metas}}
+		}
+		if len(cand.Events) == 6 && cand.Events[1].Kind == ir.EvPushSpan && cand.Events[2].IntVal == 3 && cand.Events[3].IntVal == 3 && cand.Events[5].IntVal == 0 {
+			return EvalResult{Accepted: true, Recorded: cand}
+		}
+		return EvalResult{}
+	})
+	if resDivPSAt1.Best.Events[2].IntVal != 3 || resDivPSAt1.Best.Events[3].IntVal != 3 || resDivPSAt1.Best.Events[5].IntVal != 0 {
+		t.Fatalf("enclosingOwnedSelectionEnd(p==idx) failed under Budget=2: %+v", resDivPSAt1.Best.Events)
+	}
+	stNonSel := shrinkState{best: Tape{Events: []ir.Event{ir.IntEvent(0)}, Meta: []EventMeta{{}}}}
+	if _, ok := stNonSel.enclosingOwnedSelectionEnd(0); ok {
+		t.Fatalf("enclosingOwnedSelectionEnd(0) returned ok=true on non-selection tape")
+	}
+	stSelEnd := shrinkState{best: Tape{
+		Events: append(slices.Clone(psFixedEv), ir.IntEvent(5)),
+		Meta:   append(slices.Clone(psFixedMe), IntMeta(0, 5, 0)),
+	}}
+	for _, idx := range []int{0, 1, 2, 3} {
+		if endIdx, ok := stSelEnd.enclosingOwnedSelectionEnd(idx); !ok || endIdx != 3 {
+			t.Fatalf("enclosingOwnedSelectionEnd(%d) = (%d, %v), want (3, true)", idx, endIdx, ok)
+		}
+	}
+	if _, ok := stSelEnd.enclosingOwnedSelectionEnd(4); ok {
+		t.Fatalf("enclosingOwnedSelectionEnd(4) after PopSpan returned ok=true")
+	}
+
+	// 3. Diverged Recorded in shrinkOnePermSlice:
+	//    (a) Recorded drops SpanPermSlice completely (!okFind -> seq = nil),
+	//    (b) Recorded strips PermSliceMeta to bare EventMeta{} (!okDec -> seq = nil),
+	//    (c) Recorded narrows minLen dynamically during shrinkSliceLen (!validPermSliceIndices),
+	//    (d) Recorded rewrites SpanPermSlice indices mid-Step-3 binary search (!slices.Equal(seq, sub) -> break).
+	psDropEv, psDropMe := EncodePermSliceSpan("", PermSliceMeta(5, 1, 4), []int{3, 4}, true)
+	dropSeed := Tape{
+		Events: append([]ir.Event{ir.PushSpanEvent(ir.SpanRecursive, "r"), ir.PopSpanEvent()}, psDropEv...),
+		Meta:   append([]EventMeta{RecursiveMeta(1), {}}, psDropMe...),
+	}
+	droppedPS := false
+	resDrop := checkedShrinkOpts(t, dropSeed, Config{Budget: 10}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+		if droppedPS {
+			for _, ev := range cand.Events {
+				if ev.Kind == ir.EvPushSpan && ev.SpanKind == ir.SpanPermSlice {
+					t.Fatalf("shrinkOnePermSlice re-spliced SpanPermSlice after !okFind drop: %+v", cand.Events)
+				}
+			}
+			return EvalResult{}
+		}
+		if len(cand.Events) < len(dropSeed.Events) && !droppedPS {
+			droppedPS = true
+			var flatEv []ir.Event
+			var flatMe []EventMeta
+			for range 8 {
+				flatEv = append(flatEv, ir.IntEvent(9))
+				flatMe = append(flatMe, IntMeta(9, 9, 9))
+			}
+			return EvalResult{
+				Accepted: true,
+				Recorded: Tape{Events: flatEv, Meta: flatMe},
+			}
+		}
+		return EvalResult{}
+	})
+	if len(resDrop.Best.Events) != 8 || resDrop.Best.Events[0].IntVal != 9 {
+		t.Fatalf("shrinkOnePermSlice !okFind divergence got %+v", resDrop.Best.Events)
+	}
+
+	resStripMeta := checkedShrinkOpts(t, Tape{
+		Events: append([]ir.Event{ir.IntEvent(5)}, psDropEv...),
+		Meta:   append([]EventMeta{IntMeta(0, 10, 0)}, psDropMe...),
+	}, Config{Budget: 30}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+		if len(cand.Events) >= 2 && cand.Events[1].Kind == ir.EvPushSpan && cand.MetaAt(1).kind == metaPermSlice && len(cand.Events) < 1+len(psDropEv) {
+			stripped := cand.Clone()
+			stripped.Events[0].IntVal = 1
+			stripped.Meta[1] = EventMeta{}
+			return EvalResult{Accepted: true, Recorded: stripped}
+		}
+		return EvalResult{}
+	})
+	if resStripMeta.Best.Events[0].IntVal != 1 {
+		t.Fatalf("shrinkOnePermSlice !okDec stripped-meta divergence got %+v", resStripMeta.Best.Events)
+	}
+	malSeedEv, malSeedMe := EncodePermSliceSpan("", PermSliceMeta(6, 2, 2), []int{4, 5}, true)
+	resMalBody := checkedShrinkOpts(t, Tape{
+		Events: append([]ir.Event{ir.IntEvent(9)}, malSeedEv...),
+		Meta:   append([]EventMeta{IntMeta(5, 9, 5)}, malSeedMe...),
+	}, Config{Budget: 20}, shrinkAuditOpts{allowMalformedRecorded: true, nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+		if cand.Events[0].IntVal == 5 {
+			t.Fatalf("shrinkOnePermSlice spliced stale seq after !okDec with intact PermSliceMeta: %+v", cand.Events)
+		}
+		if len(cand.Events) == 5 && cand.Events[2].Kind == ir.EvInt && cand.Events[2].IntVal == 0 && cand.Events[3].IntVal == 4 {
+			return EvalResult{
+				Accepted: true,
+				Recorded: Tape{
+					Events: []ir.Event{
+						ir.IntEvent(5),
+						ir.PushSpanEvent(ir.SpanPermSlice, ""),
+						ir.UintEvent(0),
+						ir.UintEvent(0),
+						ir.PopSpanEvent(),
+					},
+					Meta: []EventMeta{IntMeta(5, 9, 5), PermSliceMeta(6, 2, 2), {}, {}, {}},
+				},
+			}
+		}
+		return EvalResult{}
+	})
+	if resMalBody.Best.Events[0].IntVal != 5 || resMalBody.Best.Events[2].Kind != ir.EvUint {
+		t.Fatalf("shrinkOnePermSlice !okDec malformed-body divergence failed: %+v", resMalBody.Best.Events)
+	}
+
+	narrow0 := PermSliceMeta(6, 1, 5)
+	narrow2 := PermSliceMeta(6, 2, 5)
+	narEv, narMe := EncodePermSliceSpan("", narrow0, []int{2, 3, 4, 5}, true)
+	narrowTriggered := false
+	resNarrow := checkedShrinkOpts(t, Tape{Events: narEv, Meta: narMe}, Config{Budget: 80}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+		nodes, _ := ir.BuildSpanTree(cand.Events)
+		seq, ok := DecodePermSliceIndices(cand.Events, nodes[1], cand.MetaAt(0))
+		if !ok {
+			return EvalResult{}
+		}
+		if len(seq) < 2 {
+			if narrowTriggered {
+				t.Fatalf("shrinkOnePermSlice proposed len=%d below narrowed minLen=2", len(seq))
+			}
+			return EvalResult{}
+		}
+		if len(seq) <= 3 {
+			narrowTriggered = true
+			rEv, rMe := EncodePermSliceSpan("", narrow2, seq, true)
+			return EvalResult{Accepted: true, Recorded: Tape{Events: rEv, Meta: rMe}}
+		}
+		return EvalResult{}
+	})
+	if !narrowTriggered {
+		t.Fatalf("shrinkOnePermSlice dynamic minLen narrowing did not trigger")
+	}
+	narNodes, _ := ir.BuildSpanTree(resNarrow.Best.Events)
+	if gotNar, okNar := DecodePermSliceIndices(resNarrow.Best.Events, narNodes[1], resNarrow.Best.MetaAt(0)); !okNar || !slices.Equal(gotNar, []int{0, 1}) {
+		t.Fatalf("shrinkOnePermSlice narrowed final seq = (%v, %v), want ([0 1], true)", gotNar, okNar)
+	}
+
+	// Dynamic minLen narrowing entering Stage 3 ddmin with chunk=2 > len-newMinL=1:
+	// !validPermSliceIndices must return false (not true) so ddmin halves chunk to 1 and drops 2
+	// within the current structural visit under Budget=8 before primitive shrinking burns trials
+	// on the trailing Int(100).
+	narDD0 := PermSliceMeta(6, 1, 6)
+	narDD4 := PermSliceMeta(6, 4, 6)
+	narDDEv, narDDMe := EncodePermSliceSpan("", narDD0, []int{0, 1, 2, 3, 4, 5}, true)
+	narDDSeed := Tape{
+		Events: append(slices.Clone(narDDEv), ir.IntEvent(100)),
+		Meta:   append(slices.Clone(narDDMe), IntMeta(0, 100, 0)),
+	}
+	resNarDD := checkedShrinkOpts(t, narDDSeed, Config{Budget: 8}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+		nodes, _ := ir.BuildSpanTree(cand.Events)
+		seq, ok := DecodePermSliceIndices(cand.Events, nodes[1], cand.MetaAt(0))
+		if !ok || cand.Events[len(cand.Events)-1].IntVal < 37 {
+			return EvalResult{}
+		}
+		for _, req := range []int{0, 1, 3, 4} {
+			if !slices.Contains(seq, req) {
+				return EvalResult{}
+			}
+		}
+		if len(seq) <= 5 {
+			rEv, rMe := EncodePermSliceSpan("", narDD4, seq, true)
+			tail := cand.Events[len(cand.Events)-1]
+			return EvalResult{
+				Accepted: true,
+				Recorded: Tape{
+					Events: append(rEv, tail),
+					Meta:   append(rMe, IntMeta(0, 100, 0)),
+				},
+			}
+		}
+		return EvalResult{Accepted: true, Recorded: cand}
+	})
+	narDDNodes, _ := ir.BuildSpanTree(resNarDD.Best.Events)
+	if gotDD, okDD := DecodePermSliceIndices(resNarDD.Best.Events, narDDNodes[1], resNarDD.Best.MetaAt(0)); !okDD || !slices.Equal(gotDD, []int{0, 1, 3, 4}) {
+		t.Fatalf("shrinkOnePermSlice Stage 3 ddmin narrowed seq = (%v, %v), want ([0 1 3 4], true)", gotDD, okDD)
+	}
+
+	// Prefix-shifting Recorded divergence (sp.Start shifts 2 -> 1 mid-Move-3) and multi-SpanPermSlice
+	// ordinal advancement (ord=0 unchanged, ord=1 diverges mid-Move-3):
+	psShiftMeta := PermSliceMeta(6, 2, 2)
+	psShiftEv, psShiftMe := EncodePermSliceSpan("", psShiftMeta, []int{4, 5}, true)
+	shiftSeed := Tape{
+		Events: append([]ir.Event{ir.IntEvent(9), ir.IntEvent(9)}, psShiftEv...),
+		Meta:   append([]EventMeta{IntMeta(9, 9, 9), IntMeta(9, 9, 9)}, psShiftMe...),
+	}
+	resShift := checkedShrinkOpts(t, shiftSeed, Config{Budget: 4}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+		nodes, _ := ir.BuildSpanTree(cand.Events)
+		if len(nodes) < 2 {
+			return EvalResult{}
+		}
+		seq, ok := DecodePermSliceIndices(cand.Events, nodes[1], psShiftMeta)
+		if !ok || seq[0] < 1 || seq[1] != 5 {
+			return EvalResult{}
+		}
+		rEv, rMe := EncodePermSliceSpan("", psShiftMeta, seq, true)
+		return EvalResult{
+			Accepted: true,
+			Recorded: Tape{
+				Events: append([]ir.Event{ir.IntEvent(9)}, rEv...),
+				Meta:   append([]EventMeta{IntMeta(9, 9, 9)}, rMe...),
+			},
+		}
+	})
+	shiftNodes, _ := ir.BuildSpanTree(resShift.Best.Events)
+	if gotSh, okSh := DecodePermSliceIndices(resShift.Best.Events, shiftNodes[1], psShiftMeta); !okSh || !slices.Equal(gotSh, []int{1, 5}) {
+		t.Fatalf("prefix-shifted SpanPermSlice under Budget=4 = (%v, %v), want ([1 5], true)", gotSh, okSh)
+	}
+
+	ps1Ev, ps1Me := EncodePermSliceSpan("ps1", psShiftMeta, []int{0, 1}, true)
+	ps2Ev, ps2Me := EncodePermSliceSpan("ps2", psShiftMeta, []int{4, 5}, true)
+	twoPSSeed := Tape{
+		Events: append(append(slices.Clone(ps1Ev), ps2Ev...), ir.IntEvent(9)),
+		Meta:   append(append(slices.Clone(ps1Me), ps2Me...), IntMeta(0, 9, 0)),
+	}
+	resTwoPS := checkedShrinkOpts(t, twoPSSeed, Config{Budget: 4}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+		nodes, bal := ir.BuildSpanTree(cand.Events)
+		if !bal || len(nodes) < 3 || nodes[1].Tag != "ps1" || nodes[2].Tag != "ps2" {
+			return EvalResult{}
+		}
+		s1, ok1 := DecodePermSliceIndices(cand.Events, nodes[1], psShiftMeta)
+		s2, ok2 := DecodePermSliceIndices(cand.Events, nodes[2], psShiftMeta)
+		if !ok1 || !ok2 || !slices.Equal(s1, []int{0, 1}) || s2[0] < 1 || s2[1] != 5 {
+			return EvalResult{}
+		}
+		r1Ev, r1Me := EncodePermSliceSpan(nodes[1].Tag, psShiftMeta, s1, true)
+		r2Ev, r2Me := EncodePermSliceSpan(nodes[2].Tag, psShiftMeta, s2, true)
+		return EvalResult{
+			Accepted: true,
+			Recorded: Tape{
+				Events: append(append(r1Ev, r2Ev...), ir.IntEvent(int64(s2[0]))),
+				Meta:   append(append(r1Me, r2Me...), IntMeta(0, 9, 0)),
+			},
+		}
+	})
+	twoNodes, _ := ir.BuildSpanTree(resTwoPS.Best.Events)
+	if twoNodes[1].Tag != "ps1" || twoNodes[2].Tag != "ps2" {
+		t.Fatalf("second SpanPermSlice tags = (%q, %q), want (\"ps1\", \"ps2\")", twoNodes[1].Tag, twoNodes[2].Tag)
+	}
+	if got2, ok2 := DecodePermSliceIndices(resTwoPS.Best.Events, twoNodes[2], psShiftMeta); !ok2 || !slices.Equal(got2, []int{1, 5}) {
+		t.Fatalf("second SpanPermSlice (ord=1) under Budget=4 = (%v, %v), want ([1 5], true)", got2, ok2)
+	}
+
+	tagSubMeta := SubsliceMeta(6, 1, 4)
+	tagSubEv, tagSubMe := EncodeSubsliceSpan("sub_tag", tagSubMeta, []int{1, 4, 5}, true)
+	resTagSub := checkedShrink(t, Tape{Events: tagSubEv, Meta: tagSubMe}, Config{Budget: 30}, func(cand Tape) EvalResult {
+		nodes, bal := ir.BuildSpanTree(cand.Events)
+		if !bal || len(nodes) < 2 {
+			return EvalResult{}
+		}
+		idxs, ok := DecodeSubsliceIndices(cand.Events, nodes[1], tagSubMeta)
+		if !ok || len(idxs) < 2 || idxs[1] < 3 {
+			return EvalResult{}
+		}
+		return EvalResult{Accepted: true}
+	})
+	tagSubNodes, _ := ir.BuildSpanTree(resTagSub.Best.Events)
+	if tagSubNodes[1].Tag != "sub_tag" {
+		t.Fatalf("non-diverged SpanSubslice tag = %q, want \"sub_tag\"", tagSubNodes[1].Tag)
+	}
+	if gotTagSub, okTagSub := DecodeSubsliceIndices(resTagSub.Best.Events, tagSubNodes[1], tagSubMeta); !okTagSub || !slices.Equal(gotTagSub, []int{0, 3}) {
+		t.Fatalf("non-diverged tagged SpanSubslice = (%v, %v), want ([0 3], true)", gotTagSub, okTagSub)
+	}
+
+	rewMeta := PermSliceMeta(12, 2, 2)
+	rewEv, rewMe := EncodePermSliceSpan("", rewMeta, []int{1, 10}, true)
+	rewSeed := Tape{
+		Events: append([]ir.Event{ir.IntEvent(10)}, rewEv...),
+		Meta:   append([]EventMeta{IntMeta(0, 10, 0)}, rewMe...),
+	}
+	rewTriggered := false
+	postRewFreshPass := false
+	resRew := checkedShrinkOpts(t, rewSeed, Config{Budget: 80}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+		if cand.Events[0].Kind != ir.EvInt {
+			return EvalResult{}
+		}
+		nodes, _ := ir.BuildSpanTree(cand.Events)
+		seq, ok := DecodePermSliceIndices(cand.Events, nodes[1], rewMeta)
+		if !ok {
+			return EvalResult{}
+		}
+		if rewTriggered && !postRewFreshPass {
+			if cand.Events[0].IntVal < 5 || seq[0] == 0 {
+				postRewFreshPass = true
+			} else {
+				t.Fatalf("stale post-rewrite slot binary-search probe arrived after rewrite: head=%d seq=%v",
+					cand.Events[0].IntVal, seq)
+			}
+		}
+		if cand.Events[0].IntVal == 10 && seq[0] == 1 && seq[1] > 2 && seq[1] < 10 {
+			rewTriggered = true
+			rEv, rMe := EncodePermSliceSpan("", rewMeta, []int{4, 5}, true)
+			return EvalResult{
+				Accepted: true,
+				Recorded: Tape{
+					Events: append([]ir.Event{ir.IntEvent(5)}, rEv...),
+					Meta:   append([]EventMeta{IntMeta(0, 10, 0)}, rMe...),
+				},
+			}
+		}
+		if cand.Events[0].IntVal == 5 && seq[0] >= 4 && seq[1] >= 5 {
+			return EvalResult{Accepted: true, Recorded: cand}
+		}
+		return EvalResult{}
+	})
+	if !rewTriggered {
+		t.Fatalf("shrinkOnePermSlice mid-binary-search sequence rewrite did not trigger")
+	}
+	rewNodes, _ := ir.BuildSpanTree(resRew.Best.Events)
+	if gotRew, okRew := DecodePermSliceIndices(resRew.Best.Events, rewNodes[1], rewMeta); !okRew || !slices.Equal(gotRew, []int{4, 5}) {
+		t.Fatalf("shrinkOnePermSlice rewritten seq = (%v, %v), want ([4 5], true)", gotRew, okRew)
+	}
+
+	// 4. Multi-sweep adjacent inversion swaps in shrinkOnePermSlice converge across all
+	//    inversions in a single structural pass visit under tight Budget=35 without burning
+	//    intermediate paired-delta and pool-search trials on partially sorted permutations.
+	invMeta := PermSliceMeta(12, 5, 5)
+	invEv, invMe := EncodePermSliceSpan("inv_ps", invMeta, []int{10, 8, 6, 4, 2}, true)
+	resInv := checkedShrink(t, Tape{Events: invEv, Meta: invMe}, Config{Budget: 35}, func(cand Tape) EvalResult {
+		nodes, _ := ir.BuildSpanTree(cand.Events)
+		seq, ok := DecodePermSliceIndices(cand.Events, nodes[1], invMeta)
+		if !ok {
+			return EvalResult{}
+		}
+		for _, v := range seq {
+			if v < 2 || v > 10 || v%2 != 0 {
+				return EvalResult{}
+			}
+		}
+		if slices.Index(seq, 4) < slices.Index(seq, 2) {
+			return EvalResult{Accepted: true}
+		}
+		return EvalResult{}
+	})
+	invNodes, _ := ir.BuildSpanTree(resInv.Best.Events)
+	if invNodes[1].Tag != "inv_ps" {
+		t.Fatalf("non-diverged SpanPermSlice tag = %q, want \"inv_ps\"", invNodes[1].Tag)
+	}
+	if gotInv, okInv := DecodePermSliceIndices(resInv.Best.Events, invNodes[1], invMeta); !okInv || !slices.Equal(gotInv, []int{4, 2, 6, 8, 10}) {
+		t.Fatalf("tight-budget multi-sweep SpanPermSlice inversion shrink = (%v, %v), want ([4 2 6 8 10], true)",
+			gotInv, okInv)
+	}
+}
+
+func TestShrinkPermSliceDigitDomainUnificationContracts(t *testing.T) {
+	ps311 := PermSliceMeta(3, 1, 1)
+
+	// 1. Paired-delta transfers respect [0, permN-1-dIdx] on EventMeta{} digit slots:
+	//    (a) When d0 == 2 is already at its Lehmer ceiling, upward headroom is 0 so x stays 14
+	//        even when ReplayCursor clamps d0 into [0, 2] and accepts (x == 14 || x == 11) && d0 == 2.
+	pairAtCeiling := Tape{
+		Events: []ir.Event{
+			ir.IntEvent(14),
+			ir.PushSpanEvent(ir.SpanPermSlice, ""),
+			ir.IntEvent(2),
+			ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{IntMeta(0, 20, 0), ps311, {}, {}},
+	}
+	resCeil := checkedShrink(t, pairAtCeiling, Config{Budget: 60}, func(cand Tape) EvalResult {
+		c := NewReplayCursor(cand.Events)
+		x := c.Int(0, 20, 0)
+		c.EnterSpan(ir.SpanPermSlice, "")
+		d0 := c.Int(0, 2, 0)
+		c.PopSpan()
+		if (x == 14 || x == 11) && d0 == 2 {
+			return EvalResult{Accepted: true}
+		}
+		return EvalResult{}
+	})
+	ceilNodes, _ := ir.BuildSpanTree(resCeil.Best.Events)
+	if gotSeq, ok := DecodePermSliceIndices(resCeil.Best.Events, ceilNodes[1], ps311); !ok || !slices.Equal(gotSeq, []int{2}) || resCeil.Best.Events[0].IntVal != 14 {
+		t.Fatalf("paired-delta at Lehmer ceiling = (x=%d, seq=%v, ok=%v), want (x=14, seq=[2], ok=true)",
+			resCeil.Best.Events[0].IntVal, gotSeq, ok)
+	}
+
+	//    (b) When d0 == 1 has +1 headroom inside PermSliceMeta(3, 1, 1), paired-delta absorbs +1
+	//        (d0: 1 -> 2) so x shrinks cleanly 14 -> 13 without proposing d0 > 2.
+	pairPlusOne := Tape{
+		Events: []ir.Event{
+			ir.IntEvent(14),
+			ir.PushSpanEvent(ir.SpanPermSlice, ""),
+			ir.IntEvent(1),
+			ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{IntMeta(0, 20, 0), ps311, {}, {}},
+	}
+	resPlusOne := checkedShrink(t, pairPlusOne, Config{Budget: 60}, func(cand Tape) EvalResult {
+		c := NewReplayCursor(cand.Events)
+		x := c.Int(0, 20, 0)
+		c.EnterSpan(ir.SpanPermSlice, "")
+		d0 := c.Int(0, 2, 0)
+		c.PopSpan()
+		if (x == 14 && d0 == 1) || (x == 13 && d0 == 2) || (x == 11 && d0 == 2 && cand.Events[2].IntVal > 2) {
+			return EvalResult{Accepted: true}
+		}
+		return EvalResult{}
+	})
+	plusNodes, _ := ir.BuildSpanTree(resPlusOne.Best.Events)
+	if gotSeq, ok := DecodePermSliceIndices(resPlusOne.Best.Events, plusNodes[1], ps311); !ok || !slices.Equal(gotSeq, []int{2}) || resPlusOne.Best.Events[0].IntVal != 13 {
+		t.Fatalf("paired-delta +1 Lehmer headroom = (x=%d, seq=%v, ok=%v), want (x=13, seq=[2], ok=true)",
+			resPlusOne.Best.Events[0].IntVal, gotSeq, ok)
+	}
+
+	// 2. Coupled equal integers intersect wider per-digit IntMeta with [0, permN-1-dIdx]:
+	//    (a) Wider negative-target IntMeta(-5, 10, -5) clamps coupled target and lower bound to 0.
+	coupledNeg := Tape{
+		Events: []ir.Event{
+			ir.IntEvent(2),
+			ir.PushSpanEvent(ir.SpanPermSlice, ""),
+			ir.IntEvent(2),
+			ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{IntMeta(-5, 10, -5), ps311, IntMeta(-5, 10, -5), {}},
+	}
+	resCNeg := checkedShrink(t, coupledNeg, Config{Budget: 60}, func(cand Tape) EvalResult {
+		c := NewReplayCursor(cand.Events)
+		x := c.Int(-5, 10, -5)
+		c.EnterSpan(ir.SpanPermSlice, "")
+		d0 := c.Int(0, 2, 0)
+		c.PopSpan()
+		if x == d0 {
+			return EvalResult{Accepted: true}
+		}
+		return EvalResult{}
+	})
+	cNegNodes, _ := ir.BuildSpanTree(resCNeg.Best.Events)
+	if gotSeq, ok := DecodePermSliceIndices(resCNeg.Best.Events, cNegNodes[1], ps311); !ok || !slices.Equal(gotSeq, []int{0}) || resCNeg.Best.Events[0].IntVal != 0 {
+		t.Fatalf("coupled negative-target IntMeta = (x=%d, seq=%v, ok=%v), want (x=0, seq=[0], ok=true)",
+			resCNeg.Best.Events[0].IntVal, gotSeq, ok)
+	}
+
+	//    (b) Wider high-target IntMeta(0, 10, 5) clamps digit target to 2, holding (2, 2) at ceiling
+	//        and advancing (1, 1) -> (2, 2) without proposing > 2.
+	coupledHighAt2 := Tape{
+		Events: []ir.Event{
+			ir.IntEvent(2),
+			ir.PushSpanEvent(ir.SpanPermSlice, ""),
+			ir.IntEvent(2),
+			ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{IntMeta(0, 10, 5), ps311, IntMeta(0, 10, 5), {}},
+	}
+	resCHigh2 := checkedShrink(t, coupledHighAt2, Config{Budget: 60}, func(cand Tape) EvalResult {
+		c := NewReplayCursor(cand.Events)
+		x := c.Int(0, 10, 5)
+		c.EnterSpan(ir.SpanPermSlice, "")
+		d0 := c.Int(0, 2, 0)
+		c.PopSpan()
+		if x == d0 || (x == 5 && d0 == 2 && cand.Events[2].IntVal > 2) {
+			return EvalResult{Accepted: true}
+		}
+		return EvalResult{}
+	})
+	if resCHigh2.Best.Events[0].IntVal != 2 || resCHigh2.Best.Events[2].IntVal != 2 {
+		t.Fatalf("coupled high-target at ceiling = (%d, %d), want (2, 2)",
+			resCHigh2.Best.Events[0].IntVal, resCHigh2.Best.Events[2].IntVal)
+	}
+
+	coupledHighAt1 := Tape{
+		Events: []ir.Event{
+			ir.IntEvent(1),
+			ir.PushSpanEvent(ir.SpanPermSlice, ""),
+			ir.IntEvent(1),
+			ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{IntMeta(0, 10, 5), ps311, IntMeta(0, 10, 5), {}},
+	}
+	resCHigh1 := checkedShrink(t, coupledHighAt1, Config{Budget: 1}, func(cand Tape) EvalResult {
+		c := NewReplayCursor(cand.Events)
+		x := c.Int(0, 10, 5)
+		c.EnterSpan(ir.SpanPermSlice, "")
+		d0 := c.Int(0, 2, 0)
+		c.PopSpan()
+		if x == d0 {
+			return EvalResult{Accepted: true}
+		}
+		return EvalResult{}
+	})
+	if resCHigh1.Best.Events[0].IntVal != 2 || resCHigh1.Best.Events[2].IntVal != 2 {
+		t.Fatalf("coupled high-target from 1 under Budget=1 = (%d, %d), want (2, 2)",
+			resCHigh1.Best.Events[0].IntVal, resCHigh1.Best.Events[2].IntVal)
+	}
+
+	//    (c) Narrower intersecting IntMeta bounds (lo > 0, hi < maxD, interior target lo < tg < hi,
+	//        and singleton lo == hi) are preserved, while malformed disjoint IntMeta(mn, mx, tg)
+	//        falls back to [0, maxD] with target clampInt64(tg, 0, maxD) matching intOrderKey.
+	ps411 := PermSliceMeta(4, 1, 1)
+	if mn, mx, tg := intDomain(Tape{
+		Events: []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(2), ir.PopSpanEvent()},
+		Meta:   []EventMeta{ps411, IntMeta(1, 2, 1), {}},
+	}, 1); mn != 1 || mx != 2 || tg != 1 {
+		t.Fatalf("intDomain narrow intersection = (%d, %d, %d), want (1, 2, 1)", mn, mx, tg)
+	}
+	if mn, mx, tg := intDomain(Tape{
+		Events: []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(0), ir.PopSpanEvent()},
+		Meta:   []EventMeta{ps311, IntMeta(0, 5, 1), {}},
+	}, 1); mn != 0 || mx != 2 || tg != 1 {
+		t.Fatalf("intDomain interior target intersection = (%d, %d, %d), want (0, 2, 1)", mn, mx, tg)
+	}
+	if mn, mx, tg := intDomain(Tape{
+		Events: []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(2), ir.PopSpanEvent()},
+		Meta:   []EventMeta{ps311, IntMeta(2, 5, 4), {}},
+	}, 1); mn != 2 || mx != 2 || tg != 2 {
+		t.Fatalf("intDomain singleton boundary intersection = (%d, %d, %d), want (2, 2, 2)", mn, mx, tg)
+	}
+
+	ps511 := PermSliceMeta(5, 1, 1)
+	if mn, mx, tg := intDomain(Tape{
+		Events: []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(3), ir.PopSpanEvent()},
+		Meta:   []EventMeta{ps511, IntMeta(5, 10, 5), {}},
+	}, 1); mn != 0 || mx != 4 || tg != 4 {
+		t.Fatalf("intDomain positive-disjoint = (%d, %d, %d), want (0, 4, 4)", mn, mx, tg)
+	}
+	if mn, mx, tg := intDomain(Tape{
+		Events: []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(3), ir.PopSpanEvent()},
+		Meta:   []EventMeta{ps511, IntMeta(-10, -5, -5), {}},
+	}, 1); mn != 0 || mx != 4 || tg != 0 {
+		t.Fatalf("intDomain negative-disjoint = (%d, %d, %d), want (0, 4, 0)", mn, mx, tg)
+	}
+
+	// Out-of-bounds digit 8 with leading IntMeta(0, 10, 0) and trailing positive-disjoint IntMeta(5, 10, 5)
+	// clamps into [0, 4] via coupled-int (8, 8) -> (4, 4) and then paired-delta shifts (4, 4) -> (0, 0)
+	// toward leading Events[0]'s target 0 without ever proposing an out-of-bounds digit.
+	disjCoupled := Tape{
+		Events: []ir.Event{
+			ir.IntEvent(8),
+			ir.PushSpanEvent(ir.SpanPermSlice, ""),
+			ir.IntEvent(8),
+			ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{IntMeta(0, 10, 0), ps511, IntMeta(5, 10, 5), {}},
+	}
+	resDisj := checkedShrinkOpts(t, disjCoupled, Config{Budget: 60}, shrinkAuditOpts{allowMalformedSeed: true}, func(cand Tape) EvalResult {
+		if cand.Events[2].IntVal < 0 || cand.Events[2].IntVal > 4 {
+			t.Fatalf("disjoint IntMeta coupled candidate proposed out-of-bounds digit %d", cand.Events[2].IntVal)
+		}
+		if cand.Events[0].IntVal == cand.Events[2].IntVal {
+			return EvalResult{Accepted: true}
+		}
+		return EvalResult{}
+	})
+	if resDisj.Best.Events[0].IntVal != 0 || resDisj.Best.Events[2].IntVal != 0 {
+		t.Fatalf("disjoint IntMeta coupled shrink = (%d, %d), want (0, 0)",
+			resDisj.Best.Events[0].IntVal, resDisj.Best.Events[2].IntVal)
+	}
+
+	// SpanPermSlice-first disjoint IntMeta agreement with compareEvents / intOrderKey:
+	// (1) Paired-delta with positive-disjoint IntMeta(5, 10, 5) moves (3, 3) -> (4, 2) under d0 + x == 6.
+	posDisjPair := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanPermSlice, ""),
+			ir.IntEvent(3),
+			ir.PopSpanEvent(),
+			ir.IntEvent(3),
+		},
+		Meta: []EventMeta{ps511, IntMeta(5, 10, 5), {}, IntMeta(0, 10, 0)},
+	}
+	resPosDisjPair := checkedShrinkOpts(t, posDisjPair, Config{Budget: 60}, shrinkAuditOpts{allowMalformedSeed: true}, func(cand Tape) EvalResult {
+		d0, x := cand.Events[1].IntVal, cand.Events[3].IntVal
+		if d0 < 0 || d0 > 4 {
+			t.Fatalf("positive-disjoint paired-delta proposed out-of-bounds digit %d", d0)
+		}
+		return EvalResult{Accepted: d0+x == 6}
+	})
+	if resPosDisjPair.Best.Events[1].IntVal != 4 || resPosDisjPair.Best.Events[3].IntVal != 2 {
+		t.Fatalf("positive-disjoint SpanPermSlice-first paired-delta = (%d, %d), want (4, 2)",
+			resPosDisjPair.Best.Events[1].IntVal, resPosDisjPair.Best.Events[3].IntVal)
+	}
+
+	// (2) Coupled-int with positive-disjoint IntMeta(5, 10, 5) moves (3, 3) -> (4, 4) under d0 == x.
+	posDisjCoupled := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanPermSlice, ""),
+			ir.IntEvent(3),
+			ir.PopSpanEvent(),
+			ir.IntEvent(3),
+		},
+		Meta: []EventMeta{ps511, IntMeta(5, 10, 5), {}, IntMeta(0, 10, 5)},
+	}
+	resPosDisjCoupled := checkedShrinkOpts(t, posDisjCoupled, Config{Budget: 60}, shrinkAuditOpts{allowMalformedSeed: true}, func(cand Tape) EvalResult {
+		d0, x := cand.Events[1].IntVal, cand.Events[3].IntVal
+		if d0 < 0 || d0 > 4 {
+			t.Fatalf("positive-disjoint coupled-int proposed out-of-bounds digit %d", d0)
+		}
+		return EvalResult{Accepted: d0 == x}
+	})
+	if resPosDisjCoupled.Best.Events[1].IntVal != 4 || resPosDisjCoupled.Best.Events[3].IntVal != 4 {
+		t.Fatalf("positive-disjoint SpanPermSlice-first coupled-int = (%d, %d), want (4, 4)",
+			resPosDisjCoupled.Best.Events[1].IntVal, resPosDisjCoupled.Best.Events[3].IntVal)
+	}
+
+	// (3) Negative-disjoint IntMeta(-10, -5, -5) with SpanPermSlice first clamps target to 0,
+	//     moving (3, 3) -> (0, 6) under paired-delta d0 + x == 6 and (3, 3) -> (0, 0) under d0 == x.
+	negDisjPair := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanPermSlice, ""),
+			ir.IntEvent(3),
+			ir.PopSpanEvent(),
+			ir.IntEvent(3),
+		},
+		Meta: []EventMeta{ps511, IntMeta(-10, -5, -5), {}, IntMeta(0, 10, 0)},
+	}
+	resNegDisjPair := checkedShrinkOpts(t, negDisjPair, Config{Budget: 60}, shrinkAuditOpts{allowMalformedSeed: true}, func(cand Tape) EvalResult {
+		d0, x := cand.Events[1].IntVal, cand.Events[3].IntVal
+		if d0 < 0 || d0 > 4 {
+			t.Fatalf("negative-disjoint paired-delta proposed out-of-bounds digit %d", d0)
+		}
+		return EvalResult{Accepted: d0+x == 6}
+	})
+	if resNegDisjPair.Best.Events[1].IntVal != 0 || resNegDisjPair.Best.Events[3].IntVal != 6 {
+		t.Fatalf("negative-disjoint SpanPermSlice-first paired-delta = (%d, %d), want (0, 6)",
+			resNegDisjPair.Best.Events[1].IntVal, resNegDisjPair.Best.Events[3].IntVal)
+	}
+
+	negDisjCoupled := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanPermSlice, ""),
+			ir.IntEvent(3),
+			ir.PopSpanEvent(),
+			ir.IntEvent(3),
+		},
+		Meta: []EventMeta{ps511, IntMeta(-10, -5, -5), {}, IntMeta(-10, 10, -5)},
+	}
+	resNegDisjCoupled := checkedShrinkOpts(t, negDisjCoupled, Config{Budget: 60}, shrinkAuditOpts{allowMalformedSeed: true}, func(cand Tape) EvalResult {
+		d0, x := cand.Events[1].IntVal, cand.Events[3].IntVal
+		if d0 < 0 || d0 > 4 {
+			t.Fatalf("negative-disjoint coupled-int proposed out-of-bounds digit %d", d0)
+		}
+		return EvalResult{Accepted: d0 == x}
+	})
+	if resNegDisjCoupled.Best.Events[1].IntVal != 0 || resNegDisjCoupled.Best.Events[3].IntVal != 0 {
+		t.Fatalf("negative-disjoint SpanPermSlice-first coupled-int = (%d, %d), want (0, 0)",
+			resNegDisjCoupled.Best.Events[1].IntVal, resNegDisjCoupled.Best.Events[3].IntVal)
+	}
+
+	rng := rand.New(rand.NewPCG(0x51a7, 0x9912))
+	disjMutSeed := Tape{
+		Events: []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(7), ir.PopSpanEvent()},
+		Meta:   []EventMeta{ps311, IntMeta(5, 10, 5), {}},
+	}
+	for range 40 {
+		m := MutateTape(rng, disjMutSeed)
+		if m.Events[1].IntVal < 0 || m.Events[1].IntVal > 2 {
+			t.Fatalf("MutateTape on disjoint IntMeta SpanPermSlice produced digit %d outside [0, 2]", m.Events[1].IntVal)
+		}
+	}
+
+	// 3. MutateTape on PermSliceMeta-backed SpanPermSlice with EventMeta{} on digit slots
+	//    (fixed-length and variable-length) plus enclosingPermSliceDigitMax structural boundaries.
+	fixedBareDigits := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanPermSlice, ""),
+			ir.IntEvent(2),
+			ir.IntEvent(1),
+			ir.IntEvent(0),
+			ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{PermSliceMeta(4, 3, 3), {}, {}, {}, {}},
+	}
+	for range 80 {
+		m := MutateTape(rng, fixedBareDigits)
+		nodes, _ := ir.BuildSpanTree(m.Events)
+		if _, ok := DecodePermSliceIndices(m.Events, nodes[1], PermSliceMeta(4, 3, 3)); !ok {
+			t.Fatalf("MutateTape corrupted fixed SpanPermSlice with bare digit Meta: %+v", m.Events)
+		}
+	}
+
+	varBareDigits := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanPermSlice, ""),
+			ir.IntEvent(3),
+			ir.IntEvent(2),
+			ir.IntEvent(1),
+			ir.IntEvent(0),
+			ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{PermSliceMeta(4, 1, 3), {}, {}, {}, {}, {}},
+	}
+	for range 80 {
+		m := MutateTape(rng, varBareDigits)
+		nodes, _ := ir.BuildSpanTree(m.Events)
+		if _, ok := DecodePermSliceIndices(m.Events, nodes[1], PermSliceMeta(4, 1, 3)); !ok {
+			t.Fatalf("MutateTape corrupted variable SpanPermSlice with bare digit Meta: %+v", m.Events)
+		}
+	}
+
+	// Trailing extra EvInt slots past wantDigits (both dIdx == k and dIdx > k) clamp to [0, 0].
+	trailingExtra := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanPermSlice, ""),
+			ir.IntEvent(0),
+			ir.IntEvent(9),
+			ir.IntEvent(7),
+			ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{ps511, IntMeta(0, 0, 0), {}, {}, {}},
+	}
+	if maxD, ok := enclosingPermSliceDigitMax(trailingExtra, 1); !ok || maxD != 4 {
+		t.Fatalf("enclosingPermSliceDigitMax valid d0 = (%d, %v), want (4, true)", maxD, ok)
+	}
+	if maxD, ok := enclosingPermSliceDigitMax(trailingExtra, 2); !ok || maxD != 0 {
+		t.Fatalf("enclosingPermSliceDigitMax trailing dIdx==wantDigits = (%d, %v), want (0, true)", maxD, ok)
+	}
+	if maxD, ok := enclosingPermSliceDigitMax(trailingExtra, 3); !ok || maxD != 0 {
+		t.Fatalf("enclosingPermSliceDigitMax trailing dIdx>wantDigits = (%d, %v), want (0, true)", maxD, ok)
+	}
+	for range 20 {
+		m := mutatePrimitiveEvent(rng, trailingExtra.Clone())
+		if m.Events[2].IntVal != 0 && m.Events[2].IntVal != 9 {
+			t.Fatalf("mutatePrimitiveEvent perturbed trailing extra EvInt outside [0, 0]: %d", m.Events[2].IntVal)
+		}
+	}
+
+	// Full-permutation k == permN (wantDigits == permN-1) and singleton pool permN == 1 (wantDigits == 0).
+	full333 := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanPermSlice, ""),
+			ir.IntEvent(0),
+			ir.IntEvent(0),
+			ir.IntEvent(5),
+			ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{PermSliceMeta(3, 3, 3), {}, {}, {}, {}},
+	}
+	if maxD, ok := enclosingPermSliceDigitMax(full333, 2); !ok || maxD != 1 {
+		t.Fatalf("enclosingPermSliceDigitMax full perm d1 = (%d, %v), want (1, true)", maxD, ok)
+	}
+	if maxD, ok := enclosingPermSliceDigitMax(full333, 3); !ok || maxD != 0 {
+		t.Fatalf("enclosingPermSliceDigitMax full perm extra d2 = (%d, %v), want (0, true)", maxD, ok)
+	}
+	single111 := Tape{
+		Events: []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(3), ir.PopSpanEvent()},
+		Meta:   []EventMeta{PermSliceMeta(1, 1, 1), {}, {}},
+	}
+	if maxD, ok := enclosingPermSliceDigitMax(single111, 1); !ok || maxD != 0 {
+		t.Fatalf("enclosingPermSliceDigitMax permN=1 extra slot = (%d, %v), want (0, true)", maxD, ok)
+	}
+
+	// Standalone bounds, nested child spans, closed preceding spans, non-EvInt prefixes, and
+	// variable-length header boundaries.
+	if _, ok := enclosingPermSliceDigitMax(varBareDigits, -1); ok {
+		t.Fatalf("enclosingPermSliceDigitMax(idx=-1) returned ok=true")
+	}
+	if _, ok := enclosingPermSliceDigitMax(varBareDigits, 0); ok {
+		t.Fatalf("enclosingPermSliceDigitMax(idx=0) returned ok=true")
+	}
+	if _, ok := enclosingPermSliceDigitMax(varBareDigits, len(varBareDigits.Events)); ok {
+		t.Fatalf("enclosingPermSliceDigitMax(idx=len) returned ok=true")
+	}
+	if _, ok := enclosingPermSliceDigitMax(varBareDigits, len(varBareDigits.Events)+5); ok {
+		t.Fatalf("enclosingPermSliceDigitMax(idx>len) returned ok=true")
+	}
+	if _, ok := enclosingPermSliceDigitMax(varBareDigits, 1); ok {
+		t.Fatalf("enclosingPermSliceDigitMax on variable length header returned ok=true")
+	}
+	for _, tc := range []struct {
+		name   string
+		tape   Tape
+		idx    int
+		wantMx int64
+		wantOK bool
+	}{
+		{
+			name: "non-EvInt target inside SpanPermSlice",
+			tape: Tape{
+				Events: []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.BoolEvent(true), ir.PopSpanEvent()},
+				Meta:   []EventMeta{ps311, {}, {}},
+			},
+			idx: 1,
+		},
+		{
+			name: "nested SpanDraw inside SpanPermSlice",
+			tape: Tape{
+				Events: []ir.Event{
+					ir.PushSpanEvent(ir.SpanPermSlice, ""),
+					ir.PushSpanEvent(ir.SpanDraw, "nested"),
+					ir.IntEvent(50),
+					ir.PopSpanEvent(),
+					ir.PopSpanEvent(),
+				},
+				Meta: []EventMeta{ps311, {}, {}, {}, {}},
+			},
+			idx: 2,
+		},
+		{
+			name: "EvInt after closed nested child span inside SpanPermSlice",
+			tape: Tape{
+				Events: []ir.Event{
+					ir.PushSpanEvent(ir.SpanPermSlice, ""),
+					ir.PushSpanEvent(ir.SpanDraw, "nested"),
+					ir.PopSpanEvent(),
+					ir.IntEvent(50),
+					ir.PopSpanEvent(),
+				},
+				Meta: []EventMeta{ps311, {}, {}, {}, {}},
+			},
+			idx: 3,
+		},
+		{
+			name: "EvInt after closed SpanPermSlice sibling",
+			tape: Tape{
+				Events: []ir.Event{
+					ir.PushSpanEvent(ir.SpanPermSlice, ""),
+					ir.IntEvent(1),
+					ir.PopSpanEvent(),
+					ir.IntEvent(50),
+				},
+				Meta: []EventMeta{ps311, {}, {}, {}},
+			},
+			idx: 3,
+		},
+		{
+			name: "non-EvInt primitive prefix inside SpanPermSlice",
+			tape: Tape{
+				Events: []ir.Event{
+					ir.PushSpanEvent(ir.SpanPermSlice, ""),
+					ir.BoolEvent(false),
+					ir.IntEvent(1),
+					ir.PopSpanEvent(),
+				},
+				Meta: []EventMeta{PermSliceMeta(4, 2, 2), {}, {}, {}},
+			},
+			idx: 2,
+		},
+		{
+			name: "SpanPermSlice without PermSliceMeta",
+			tape: Tape{
+				Events: []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(50), ir.PopSpanEvent()},
+				Meta:   []EventMeta{{}, {}, {}},
+			},
+			idx: 1,
+		},
+		{
+			name: "non-SpanPermSlice PushSpan carrying stray PermSliceMeta",
+			tape: Tape{
+				Events: []ir.Event{ir.PushSpanEvent(ir.SpanDraw, ""), ir.IntEvent(50), ir.PopSpanEvent()},
+				Meta:   []EventMeta{ps311, {}, {}},
+			},
+			idx: 1,
+		},
+		{
+			name: "variable length header below minL",
+			tape: Tape{
+				Events: []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(1), ir.IntEvent(0), ir.PopSpanEvent()},
+				Meta:   []EventMeta{PermSliceMeta(4, 2, 3), {}, {}, {}},
+			},
+			idx: 2,
+		},
+		{
+			name: "variable length header equal to minL",
+			tape: Tape{
+				Events: []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(2), ir.IntEvent(0), ir.PopSpanEvent()},
+				Meta:   []EventMeta{PermSliceMeta(4, 2, 3), {}, {}, {}},
+			},
+			idx:    2,
+			wantMx: 3,
+			wantOK: true,
+		},
+		{
+			name: "variable length header equal to maxL",
+			tape: Tape{
+				Events: []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(2), ir.IntEvent(0), ir.PopSpanEvent()},
+				Meta:   []EventMeta{PermSliceMeta(4, 1, 2), {}, {}, {}},
+			},
+			idx:    2,
+			wantMx: 3,
+			wantOK: true,
+		},
+		{
+			name: "variable length header above maxL",
+			tape: Tape{
+				Events: []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(3), ir.IntEvent(0), ir.PopSpanEvent()},
+				Meta:   []EventMeta{PermSliceMeta(4, 1, 2), {}, {}, {}},
+			},
+			idx: 2,
+		},
+	} {
+		gotMx, gotOK := enclosingPermSliceDigitMax(tc.tape, tc.idx)
+		if gotOK != tc.wantOK || gotMx != tc.wantMx {
+			t.Fatalf("%s: enclosingPermSliceDigitMax = (%d, %v), want (%d, %v)",
+				tc.name, gotMx, gotOK, tc.wantMx, tc.wantOK)
+		}
 	}
 }

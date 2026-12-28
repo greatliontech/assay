@@ -148,10 +148,11 @@ func shrinkWithObserver(initial Tape, cfg Config, eval func(Tape) EvalResult, on
 	for st.used < st.budget {
 		st.improved = false
 
-		// 1. Structural size/depth reduction (recursive lifting, collection lengths, subslices).
+		// 1. Structural size/depth reduction (recursive lifting, collection lengths, subslices, perm-slices).
 		st.shrinkRecursiveLifting()
 		st.shrinkCollectionLengths()
 		st.shrinkSubslices()
+		st.shrinkPermSlices()
 
 		// 2. Permutation Lehmer-code O(log k) identity, suffix, and prefix zeroing.
 		st.shrinkPermSpans()
@@ -331,11 +332,55 @@ func (s *shrinkState) proposeScalarGroupKind(group []int, kind ir.EventKind, pro
 
 // --- Metadata accessors with safe fallbacks when Tape.Meta is absent ---
 
-func intDomain(t Tape, idx int) (minV, maxV, tgt int64) {
-	if mn, mx, tg, ok := intMetaBounds(t.MetaAt(idx)); ok {
-		return mn, mx, tg
+// enclosingPermSliceDigitMax reports the structural partial-Lehmer upper bound
+// permN-1-dIdx (or 0 for trailing extra EvInt slots past wantDigits) whenever
+// idx is a direct Lehmer-digit EvInt inside a PermSliceMeta-backed
+// SpanPermSlice.
+func enclosingPermSliceDigitMax(t Tape, idx int) (int64, bool) {
+	if idx <= 0 || idx >= len(t.Events) || t.Events[idx].Kind != ir.EvInt {
+		return 0, false
 	}
-	return math.MinInt64, math.MaxInt64, 0
+	p := idx - 1
+	for p > 0 && t.Events[p].Kind == ir.EvInt {
+		p--
+	}
+	if t.Events[p].Kind != ir.EvPushSpan || t.Events[p].SpanKind != ir.SpanPermSlice {
+		return 0, false
+	}
+	minL, maxL, permN, valid := t.MetaAt(p).PermSliceBounds()
+	if !valid {
+		return 0, false
+	}
+	pos := p + 1
+	k := minL
+	if minL < maxL {
+		if idx == pos || t.Events[pos].IntVal < int64(minL) || t.Events[pos].IntVal > int64(maxL) {
+			return 0, false
+		}
+		k = int(t.Events[pos].IntVal)
+		pos++
+	}
+	dIdx := idx - pos
+	if dIdx >= k {
+		return 0, true
+	}
+	return int64(permN - 1 - dIdx), true
+}
+
+func intDomain(t Tape, idx int) (minV, maxV, tgt int64) {
+	mn, mx, tg, okMeta := intMetaBounds(t.MetaAt(idx))
+	if !okMeta {
+		mn, mx, tg = math.MinInt64, math.MaxInt64, 0
+	}
+	if maxD, okPerm := enclosingPermSliceDigitMax(t, idx); okPerm {
+		lo := max(int64(0), mn)
+		hi := min(maxD, mx)
+		if lo > hi {
+			lo, hi = 0, maxD
+		}
+		return lo, hi, clampInt64(tg, lo, hi)
+	}
+	return mn, mx, tg
 }
 
 func uintDomain(t Tape, idx int) (minV, maxV, tgt uint64) {
@@ -604,6 +649,9 @@ func isStructuralLenEvent(t Tape, i int) bool {
 	case ir.SpanSubslice:
 		_, _, _, ok := t.MetaAt(i - 1).SubsliceBounds()
 		return ok
+	case ir.SpanPermSlice:
+		minL, maxL, _, ok := t.MetaAt(i - 1).PermSliceBounds()
+		return ok && minL < maxL
 	default:
 		return false
 	}
@@ -611,8 +659,8 @@ func isStructuralLenEvent(t Tape, i int) bool {
 
 // classifyPrimitiveIntAt reports in O(1) whether slot idx on live s.best is an
 // EvInt eligible for standalone Pass 4 shrinking (excluding closed
-// SpanCollection and metadata-owned SpanSubslice length headers) and whether it
-// is currently an unclosed Open SpanCollection length header.
+// SpanCollection and metadata-owned SpanSubslice/SpanPermSlice length headers)
+// and whether it is currently an unclosed Open SpanCollection length header.
 func (s *shrinkState) classifyPrimitiveIntAt(idx int) (canShrink, openColLen bool) {
 	if !s.isKind(idx, ir.EvInt) {
 		return false, false
@@ -626,11 +674,24 @@ func (s *shrinkState) classifyPrimitiveIntAt(idx int) (canShrink, openColLen boo
 	return false, false
 }
 
-func (s *shrinkState) ownedSubsliceEndAt(p int) (int, bool) {
-	if s.best.Events[p].Kind != ir.EvPushSpan || s.best.Events[p].SpanKind != ir.SpanSubslice {
-		return 0, false
+func isOwnedSelectionPush(t Tape, p int) bool {
+	if t.Events[p].Kind != ir.EvPushSpan {
+		return false
 	}
-	if _, _, _, ok := s.best.MetaAt(p).SubsliceBounds(); !ok {
+	switch t.Events[p].SpanKind {
+	case ir.SpanSubslice:
+		_, _, _, ok := t.MetaAt(p).SubsliceBounds()
+		return ok
+	case ir.SpanPermSlice:
+		_, _, _, ok := t.MetaAt(p).PermSliceBounds()
+		return ok
+	default:
+		return false
+	}
+}
+
+func (s *shrinkState) ownedSelectionEndAt(p int) (int, bool) {
+	if !isOwnedSelectionPush(s.best, p) {
 		return 0, false
 	}
 	if endIdx := s.getSpanEnds()[p]; endIdx > 0 {
@@ -639,9 +700,9 @@ func (s *shrinkState) ownedSubsliceEndAt(p int) (int, bool) {
 	return len(s.best.Events) - 1, true
 }
 
-func (s *shrinkState) enclosingOwnedSubsliceEnd(idx int) (int, bool) {
+func (s *shrinkState) enclosingOwnedSelectionEnd(idx int) (int, bool) {
 	for p := 0; p <= idx; p++ {
-		if skipTo, ok := s.ownedSubsliceEndAt(p); ok && idx <= skipTo {
+		if skipTo, ok := s.ownedSelectionEndAt(p); ok && idx <= skipTo {
 			return skipTo, true
 		}
 	}

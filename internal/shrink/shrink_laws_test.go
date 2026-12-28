@@ -921,6 +921,186 @@ func TestSubsliceAndLehmerBijectionLaws(t *testing.T) {
 	if got := DecodeLehmer([]int{-5, 99}); !slices.Equal(got, []int{0, 2, 1}) {
 		t.Fatalf("DecodeLehmer clamping = %v, want [0 2 1]", got)
 	}
+
+	// Exhaustive partial-Lehmer bijection check across all 0 <= k <= n <= 6
+	// for EncodePartialLehmer <-> DecodePartialLehmer and EncodePermSliceSpan <-> DecodePermSliceIndices,
+	// including n == 0, n == 1, k == 0, k == n vs k == n-1 both emitting n-1 digits,
+	// out-of-range digit clamping, and compareShrinkTapes strict decrease across all PermSlice moves.
+	if got := DecodePartialLehmer(0, 0, []int{1}); len(got) != 0 || got == nil {
+		t.Fatalf("DecodePartialLehmer(0, 0) = %#v, want empty non-nil slice", got)
+	}
+	if got := DecodePartialLehmer(-2, 1, []int{0}); len(got) != 0 || got == nil {
+		t.Fatalf("DecodePartialLehmer(-2, 1) = %#v, want empty non-nil slice", got)
+	}
+	if got := DecodePartialLehmer(4, 0, []int{2}); len(got) != 0 || got == nil {
+		t.Fatalf("DecodePartialLehmer(4, 0) = %#v, want empty non-nil slice", got)
+	}
+	if got := DecodePartialLehmer(3, -1, []int{1}); len(got) != 0 || got == nil {
+		t.Fatalf("DecodePartialLehmer(3, -1) = %#v, want empty non-nil slice", got)
+	}
+	if got := DecodePartialLehmer(3, 9, []int{2, 1, 99}); !slices.Equal(got, []int{2, 1, 0}) {
+		t.Fatalf("DecodePartialLehmer(3, 9) clamp = %v, want [2 1 0]", got)
+	}
+	if got := DecodePartialLehmer(4, 3, []int{-7, 99}); !slices.Equal(got, []int{0, 3, 1}) {
+		t.Fatalf("DecodePartialLehmer(4, 3, [-7, 99]) = %v, want [0 3 1]", got)
+	}
+	if got := EncodePartialLehmer(0, nil); got != nil {
+		t.Fatalf("EncodePartialLehmer(0, nil) = %v, want nil", got)
+	}
+	if got := EncodePartialLehmer(1, []int{0}); got != nil {
+		t.Fatalf("EncodePartialLehmer(1, [0]) = %v, want nil", got)
+	}
+	if got := EncodePartialLehmer(5, nil); got != nil {
+		t.Fatalf("EncodePartialLehmer(5, nil) = %v, want nil", got)
+	}
+
+	for n := 0; n <= 6; n++ {
+		used := make([]bool, n)
+		cur := make([]int, 0, n)
+		for k := 0; k <= n; k++ {
+			var seqs [][]int
+			var enumK func()
+			enumK = func() {
+				if len(cur) == k {
+					seqs = append(seqs, slices.Clone(cur))
+					return
+				}
+				for v := range n {
+					if !used[v] {
+						used[v] = true
+						cur = append(cur, v)
+						enumK()
+						cur = cur[:len(cur)-1]
+						used[v] = false
+					}
+				}
+			}
+			enumK()
+
+			wantDigits := min(k, max(0, n-1))
+			seenDigitTuples := make(map[[5]int]struct{}, len(seqs))
+			for _, seq := range seqs {
+				d := EncodePartialLehmer(n, seq)
+				if len(d) != wantDigits {
+					t.Fatalf("EncodePartialLehmer(n=%d, seq=%v) len=%d, want %d", n, seq, len(d), wantDigits)
+				}
+				var key [5]int
+				for i, di := range d {
+					if di < 0 || di > n-1-i {
+						t.Fatalf("EncodePartialLehmer(n=%d, seq=%v) digit[%d]=%d outside [0, %d]",
+							n, seq, i, di, n-1-i)
+					}
+					key[i] = di
+				}
+				if _, dup := seenDigitTuples[key]; dup {
+					t.Fatalf("EncodePartialLehmer(n=%d, k=%d) duplicate digit tuple %v for %v", n, k, d, seq)
+				}
+				seenDigitTuples[key] = struct{}{}
+
+				dec := DecodePartialLehmer(n, k, d)
+				if !slices.Equal(dec, seq) {
+					t.Fatalf("PartialLehmer bijection failed n=%d k=%d: seq=%v d=%v dec=%v", n, k, seq, d, dec)
+				}
+				if k == n && n >= 1 {
+					if !slices.Equal(EncodeLehmer(seq), d) || !slices.Equal(DecodeLehmer(d), seq) {
+						t.Fatalf("full Lehmer delegation mismatch on n=%d seq=%v", n, seq)
+					}
+				}
+			}
+
+			if n == 0 {
+				continue
+			}
+			// Span bijection and comparator monotonicity for fixed [k, k] and variable [0, n] bounds.
+			for _, bounds := range [][2]int{{k, k}, {0, n}} {
+				minL, maxL := bounds[0], bounds[1]
+				meta := PermSliceMeta(n, minL, maxL)
+				for _, seq := range seqs {
+					evs, metas := EncodePermSliceSpan("ps", meta, seq, true)
+					if len(evs) != len(metas) || cap(evs) != len(evs) || cap(metas) != len(metas) {
+						t.Fatalf("EncodePermSliceSpan(n=%d [%d,%d] %v) len/cap=(%d/%d, %d/%d)",
+							n, minL, maxL, seq, len(evs), cap(evs), len(metas), cap(metas))
+					}
+					dPos := 1
+					if minL < maxL {
+						if mn, mx, tg, okM := intMetaBounds(metas[1]); !okM || mn != int64(minL) || mx != int64(maxL) || tg != int64(minL) {
+							t.Fatalf("EncodePermSliceSpan length IntMeta = (%d,%d,%d,%v), want (%d,%d,%d,true)",
+								mn, mx, tg, okM, minL, maxL, minL)
+						}
+						dPos = 2
+					}
+					for di := range wantDigits {
+						if mn, mx, tg, okM := intMetaBounds(metas[dPos+di]); !okM || mn != 0 || mx != int64(n-1-di) || tg != 0 {
+							t.Fatalf("EncodePermSliceSpan digit[%d] IntMeta = (%d,%d,%d,%v), want (0,%d,0,true)",
+								di, mn, mx, tg, okM, n-1-di)
+						}
+					}
+					evsBare, metasBare := EncodePermSliceSpan("ps", meta, seq, false)
+					if metasBare != nil || !ir.EqualEvents(evsBare, evs) {
+						t.Fatalf("EncodePermSliceSpan withMeta=false mismatch")
+					}
+					nodes, bal := ir.BuildSpanTree(evs)
+					if !bal || len(nodes) != 2 {
+						t.Fatalf("EncodePermSliceSpan unbalanced for n=%d seq=%v", n, seq)
+					}
+					got, ok := DecodePermSliceIndices(evs, nodes[1], meta)
+					if !ok || !slices.Equal(got, seq) {
+						t.Fatalf("PermSlice span bijection failed n=%d [%d,%d]: want %v, got (%v, %v)",
+							n, minL, maxL, seq, got, ok)
+					}
+
+					// Verify shrink-comparator monotonicity for n <= 4 across length drops, unused pool
+					// replacements, and adjacent inversion swaps (including k = n -> n - 1).
+					if n <= 4 {
+						baseTape := Tape{Events: evs, Meta: metas}
+						if minL < maxL && k > minL {
+							shorterEv, shorterMe := EncodePermSliceSpan("ps", meta, seq[:k-1], true)
+							if cmp := compareShrinkTapes(Tape{Events: shorterEv, Meta: shorterMe}, baseTape); cmp >= 0 {
+								t.Fatalf("PermSlice length drop %v -> %v did not decrease compareShrinkTapes: %d",
+									seq, seq[:k-1], cmp)
+							}
+						}
+						for j := range k {
+							for u := 0; u < seq[j]; u++ {
+								if slices.Contains(seq, u) {
+									continue
+								}
+								repl := slices.Clone(seq)
+								repl[j] = u
+								rEv, rMe := EncodePermSliceSpan("ps", meta, repl, true)
+								if cmp := compareShrinkTapes(Tape{Events: rEv, Meta: rMe}, baseTape); cmp >= 0 {
+									t.Fatalf("PermSlice smaller pool replacement %v -> %v did not decrease compareShrinkTapes: %d",
+										seq, repl, cmp)
+								}
+							}
+							if j+1 < k && seq[j] > seq[j+1] {
+								sw := slices.Clone(seq)
+								sw[j], sw[j+1] = sw[j+1], sw[j]
+								sEv, sMe := EncodePermSliceSpan("ps", meta, sw, true)
+								if cmp := compareShrinkTapes(Tape{Events: sEv, Meta: sMe}, baseTape); cmp >= 0 {
+									t.Fatalf("PermSlice inversion swap %v -> %v did not decrease compareShrinkTapes: %d",
+										seq, sw, cmp)
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Large-permN O(k) allocation law: PermSliceMeta(math.MaxInt, 0, 2) encodes and decodes
+	// in O(k) events and memory without materializing an O(permN) pool slice.
+	largePermMeta := PermSliceMeta(math.MaxInt, 0, 2)
+	lpEvs, lpMetas := EncodePermSliceSpan("", largePermMeta, []int{100_000, 42}, true)
+	if len(lpEvs) != 5 || cap(lpEvs) != 5 || cap(lpMetas) != 5 {
+		t.Fatalf("EncodePermSliceSpan(permN=math.MaxInt, [100000, 42]) len/cap=(%d/%d, %d)",
+			len(lpEvs), cap(lpEvs), cap(lpMetas))
+	}
+	lpNodes, _ := ir.BuildSpanTree(lpEvs)
+	if gotLP, okLP := DecodePermSliceIndices(lpEvs, lpNodes[1], largePermMeta); !okLP || !slices.Equal(gotLP, []int{100_000, 42}) {
+		t.Fatalf("DecodePermSliceIndices(permN=math.MaxInt) = (%v, %v), want ([100000 42], true)", gotLP, okLP)
+	}
 }
 
 func TestShrinkVisitedCacheDeterminismAndIdempotencyLaw(t *testing.T) {

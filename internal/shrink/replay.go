@@ -144,6 +144,32 @@ func parseCanonicalUintTag(tag string) (uint64, bool) {
 	return v, true
 }
 
+// scanChoiceOrBranchTag scans [start, bodyEnd) (skipping non-SpanBranch child
+// spans) for either a direct EvChoice or an unconsumed direct-child SpanBranch
+// carrying a canonical decimal arm tag. When EvChoice is found first, nextPos
+// advances to scan+1. When SpanBranch is found first, nextPos stays at start so
+// the SpanBranch remains unconsumed for the subsequent EnterSpan(SpanBranch, ...),
+// stopping immediately without scanning past a malformed SpanBranch tag.
+func (c *ReplayCursor) scanChoiceOrBranchTag(start, bodyEnd int) (rawIdx uint64, nextPos int, ok bool) {
+	for scan := start; scan < bodyEnd; {
+		ev := c.events[scan]
+		if ev.Kind == ir.EvPushSpan {
+			if ev.SpanKind == ir.SpanBranch {
+				idx, valid := parseCanonicalUintTag(ev.Tag)
+				return idx, start, valid
+			}
+			_, childEnd := c.spanBounds(scan)
+			scan = childEnd
+			continue
+		}
+		if ev.Kind == ir.EvChoice {
+			return ev.UintVal, scan + 1, true
+		}
+		scan++
+	}
+	return 0, start, false
+}
+
 // PeekNextActionOp inspects the next direct SpanAction child inside the active
 // replay frame (typically a Driver's SpanCollection) without advancing the
 // cursor, reading recordedOpIdx from SpanAction's direct EvChoice event when
@@ -158,23 +184,8 @@ func (c *ReplayCursor) PeekNextActionOp() (opIdx uint64, validOp bool, hasAction
 	if !ok {
 		return 0, false, false
 	}
-	for scan := actionPos + 1; scan < bodyEnd; {
-		ev := c.events[scan]
-		if ev.Kind == ir.EvPushSpan {
-			if ev.SpanKind == ir.SpanBranch {
-				idx, valid := parseCanonicalUintTag(ev.Tag)
-				return idx, valid, true
-			}
-			_, childEnd := c.spanBounds(scan)
-			scan = childEnd
-			continue
-		}
-		if ev.Kind == ir.EvChoice {
-			return ev.UintVal, true, true
-		}
-		scan++
-	}
-	return 0, false, true
+	idx, _, valid := c.scanChoiceOrBranchTag(actionPos+1, bodyEnd)
+	return idx, valid, true
 }
 
 // SkipNextActionSpan advances past the next direct SpanAction child inside the
@@ -189,10 +200,8 @@ func (c *ReplayCursor) SkipNextActionSpan() bool {
 }
 
 // nextPrimitive scans forward in the active frame (skipping over child spans
-// without descending into them) for the next primitive event matching kind.
-// When kind == ir.EvChoice, an unconsumed direct-child SpanBranch stops the
-// scan without advancing top.pos so a draw whose EvChoice was omitted at
-// depth >= 16 never steals a subsequent sibling's EvChoice.
+// without descending into them) for the next non-Choice primitive event
+// matching kind.
 func (c *ReplayCursor) nextPrimitive(kind ir.EventKind) (ir.Event, bool) {
 	top := &c.stack[len(c.stack)-1]
 	if !top.active {
@@ -202,9 +211,6 @@ func (c *ReplayCursor) nextPrimitive(kind ir.EventKind) (ir.Event, bool) {
 	for scan < top.bodyEnd {
 		ev := c.events[scan]
 		if ev.Kind == ir.EvPushSpan {
-			if kind == ir.EvChoice && ev.SpanKind == ir.SpanBranch {
-				return ir.Event{}, false
-			}
 			_, spanEnd := c.spanBounds(scan)
 			scan = spanEnd
 			continue
@@ -387,10 +393,23 @@ func countPositiveArms(weights []uint32) (firstPos, count int) {
 	return firstPos, count
 }
 
+func clampChoiceArm(raw uint64, weights []uint32, firstPos int) uint64 {
+	cand := min(raw, uint64(len(weights)-1))
+	if cand <= uint64(firstPos) {
+		return uint64(firstPos)
+	}
+	for weights[cand] == 0 {
+		cand--
+	}
+	return cand
+}
+
 // HintChoice returns the next recorded categorical choice in the active span
-// frame clamped onto the highest index j <= idx with weights[j] > 0 (else the
-// first positive-weight arm) if present, consuming zero events when weights has
-// <= 1 positive arm or when an unconsumed SpanBranch precedes any EvChoice.
+// frame (or recovers idx from an unconsumed direct-child SpanBranch canonical
+// decimal tag without consuming that SpanBranch whenever EvChoice was omitted
+// on the recorded tape) clamped onto the highest index j <= idx with
+// weights[j] > 0 (else the first positive-weight arm), consuming zero events
+// when weights has <= 1 positive arm.
 func (c *ReplayCursor) HintChoice(weights []uint32) (uint64, bool) {
 	firstPos, posArms := countPositiveArms(weights)
 	if posArms <= 1 {
@@ -399,18 +418,16 @@ func (c *ReplayCursor) HintChoice(weights []uint32) (uint64, bool) {
 		}
 		return 0, false
 	}
-	ev, ok := c.nextPrimitive(ir.EvChoice)
+	top := &c.stack[len(c.stack)-1]
+	if !top.active {
+		return 0, false
+	}
+	raw, nextPos, ok := c.scanChoiceOrBranchTag(top.pos, top.bodyEnd)
 	if !ok {
 		return 0, false
 	}
-	cand := min(ev.UintVal, uint64(len(weights)-1))
-	if cand <= uint64(firstPos) {
-		return uint64(firstPos), true
-	}
-	for weights[cand] == 0 {
-		cand--
-	}
-	return cand, true
+	top.pos = nextPos
+	return clampChoiceArm(raw, weights, firstPos), true
 }
 
 // Choice replays a categorical arm choice clamping onto the highest index
