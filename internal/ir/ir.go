@@ -127,8 +127,8 @@ func (k EventKind) String() string {
 type Event struct {
 	Kind     EventKind
 	SpanKind SpanKind
-	Tag      string
 	BoolVal  bool
+	Tag      string
 	IntVal   int64
 	UintVal  uint64
 	BytesVal []byte
@@ -557,15 +557,82 @@ func UintCard(min, max uint64) (uint64, bool) {
 	return span + 1, true
 }
 
-// ChoiceCard returns the count of positive-weight arms in weights.
-func ChoiceCard(weights []uint32) (uint64, bool) {
-	var n uint64
-	for _, w := range weights {
+// Int64ToOrderU64 maps signed int64 values bijectively onto uint64 while
+// preserving total numerical order (MinInt64 -> 0 and MaxInt64 -> MaxUint64).
+func Int64ToOrderU64(v int64) uint64 {
+	return uint64(v) ^ (uint64(1) << 63)
+}
+
+// OrderU64ToInt64 inverts Int64ToOrderU64, mapping order-preserving uint64
+// keys back to signed int64 values.
+func OrderU64ToInt64(u uint64) int64 {
+	return int64(u ^ (uint64(1) << 63))
+}
+
+// PositiveArms scans weights once and returns the index of the lowest
+// positive-weight arm alongside the total count of positive-weight arms,
+// or (-1, 0) when no arm has positive weight.
+func PositiveArms(weights []uint32) (firstPos, count int) {
+	firstPos = -1
+	for i, w := range weights {
 		if w > 0 {
-			n++
+			if firstPos < 0 {
+				firstPos = i
+			}
+			count++
 		}
 	}
-	return n, true
+	return firstPos, count
+}
+
+// ClampChoiceArm clamps raw onto the highest index j <= raw with weights[j] > 0,
+// falling back to the lowest positive-weight index in weights when no positive
+// weight exists at or below raw, or returning (0, false) when weights contains
+// no positive weight.
+func ClampChoiceArm(raw uint64, weights []uint32) (uint64, bool) {
+	if len(weights) == 0 {
+		return 0, false
+	}
+	hi := int(min(raw, uint64(len(weights)-1)))
+	for j := hi; j >= 0; j-- {
+		if weights[j] > 0 {
+			return uint64(j), true
+		}
+	}
+	for j := hi + 1; j < len(weights); j++ {
+		if weights[j] > 0 {
+			return uint64(j), true
+		}
+	}
+	return 0, false
+}
+
+// ParseASCIIUint64 parses a non-empty string of ASCII base-10 digits ('0'..'9')
+// into a uint64, permitting leading zeros while rejecting empty strings, signs,
+// whitespace, non-digits, and values exceeding math.MaxUint64.
+func ParseASCIIUint64(s string) (uint64, bool) {
+	if len(s) == 0 {
+		return 0, false
+	}
+	var v uint64
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch < '0' || ch > '9' {
+			return 0, false
+		}
+		d := uint64(ch - '0')
+		if v > (math.MaxUint64-d)/10 {
+			return 0, false
+		}
+		v = v*10 + d
+	}
+	return v, true
+}
+
+// ChoiceCard returns the count of positive-weight arms in weights.
+func ChoiceCard(weights []uint32) (uint64, bool) {
+	_, count := PositiveArms(weights)
+	return uint64(count), true
 }
 
 // PowCard computes alphaSize^length in exact uint64 arithmetic, returning

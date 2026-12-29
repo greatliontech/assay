@@ -275,22 +275,21 @@ func buildCustomRuneAlphabet(dedup []rune) RuneAlphabet {
 	}
 }
 
-// FromRuneTables builds a RuneAlphabet from the union of tables, rejecting empty
-// tables, any nil table, any Range16/Range32 with Stride == 0, or an empty legal
-// scalar union. Ignores Lo > Hi entries and strips all surrogates (0xD800..0xDFFF)
-// and code points > 0x10FFFF. Shrink target is 'a' if present else smallest rune.
-func FromRuneTables(tables ...*unicode.RangeTable) RuneAlphabet {
+// TryFromRuneTables builds a RuneAlphabet from the union of tables and returns
+// (alpha, "") on success. On invalid input it returns (RuneAlphabet{}, reason)
+// without panicking or allocating an error value.
+func TryFromRuneTables(tables ...*unicode.RangeTable) (RuneAlphabet, string) {
 	if len(tables) == 0 {
-		panic("assay/ir: RuneTable requires at least one RangeTable")
+		return RuneAlphabet{}, "RuneTable requires at least one RangeTable"
 	}
 	hasStrideGT1 := false
 	for _, rt := range tables {
 		if rt == nil {
-			panic("assay/ir: RuneTable received nil RangeTable")
+			return RuneAlphabet{}, "RuneTable received nil RangeTable"
 		}
 		for _, r16 := range rt.R16 {
 			if r16.Stride == 0 {
-				panic("assay/ir: RuneTable received Range16 with Stride == 0")
+				return RuneAlphabet{}, "RuneTable received Range16 with Stride == 0"
 			}
 			if r16.Stride > 1 && r16.Lo <= r16.Hi {
 				hasStrideGT1 = true
@@ -298,7 +297,7 @@ func FromRuneTables(tables ...*unicode.RangeTable) RuneAlphabet {
 		}
 		for _, r32 := range rt.R32 {
 			if r32.Stride == 0 {
-				panic("assay/ir: RuneTable received Range32 with Stride == 0")
+				return RuneAlphabet{}, "RuneTable received Range32 with Stride == 0"
 			}
 			if r32.Stride > 1 && r32.Lo <= r32.Hi {
 				hasStrideGT1 = true
@@ -313,9 +312,21 @@ func FromRuneTables(tables ...*unicode.RangeTable) RuneAlphabet {
 		spans = buildSpansViaIntervals(tables)
 	}
 	if len(spans) == 0 {
-		panic("assay/ir: RuneTable produced empty legal scalar union")
+		return RuneAlphabet{}, "RuneTable produced empty legal scalar union"
 	}
-	return buildIntervalRuneAlphabet(RuneModeTable, spans)
+	return buildIntervalRuneAlphabet(RuneModeTable, spans), ""
+}
+
+// FromRuneTables builds a RuneAlphabet from the union of tables, rejecting empty
+// tables, any nil table, any Range16/Range32 with Stride == 0, or an empty legal
+// scalar union. Ignores Lo > Hi entries and strips all surrogates (0xD800..0xDFFF)
+// and code points > 0x10FFFF. Shrink target is 'a' if present else smallest rune.
+func FromRuneTables(tables ...*unicode.RangeTable) RuneAlphabet {
+	alpha, errMsg := TryFromRuneTables(tables...)
+	if errMsg != "" {
+		panic("assay/ir: " + errMsg)
+	}
+	return alpha
 }
 
 func appendScalarInterval(raw []RuneSpan, lo, hi uint32) []RuneSpan {
@@ -670,11 +681,15 @@ func (a RuneAlphabet) DecodeRunesRank(runeLen int, rank uint64) (string, bool) {
 	return b.String(), true
 }
 
-// AdversarialRunes returns the curated boundary and adversarial Unicode scalar
-// pool used by AdversarialUTF8 sampling (returned by value to avoid package-level
-// mutable slices).
-func AdversarialRunes() []rune {
-	return []rune{
+// AdversarialRuneCount is the number of curated boundary and adversarial
+// Unicode scalar values in the AdversarialUTF8 sampling pool.
+const AdversarialRuneCount = 41
+
+// AdversarialRuneAt returns the idx-th rune (0 <= idx < AdversarialRuneCount)
+// from the curated boundary and adversarial Unicode scalar pool without heap
+// allocation or package-level variable state.
+func AdversarialRuneAt(idx int) rune {
+	return [AdversarialRuneCount]rune{
 		0x0000,   // NUL
 		0x0001,   // SOH
 		0x0007,   // BEL
@@ -716,5 +731,16 @@ func AdversarialRunes() []rune {
 		0x1F469,  // Emoji ZWJ base
 		0xE0001,  // Language tag (Cf)
 		0x10FFFF, // Max Unicode scalar
+	}[idx]
+}
+
+// AdversarialRunes returns the curated boundary and adversarial Unicode scalar
+// pool used by AdversarialUTF8 sampling (returned by value to avoid package-level
+// mutable slices).
+func AdversarialRunes() []rune {
+	out := make([]rune, AdversarialRuneCount)
+	for i := range AdversarialRuneCount {
+		out[i] = AdversarialRuneAt(i)
 	}
+	return out
 }

@@ -1144,3 +1144,259 @@ func (s *probeReceiverSuite) func1(inClosure bool) string {
 		return captureImmediateCallerFunction()
 	}()
 }
+
+func TestPrimitiveOrderChoiceAndUintParseModels(t *testing.T) {
+	// 1. Exact golden order-bijection points for Int64ToOrderU64 and OrderU64ToInt64.
+	orderGoldens := []struct {
+		i int64
+		u uint64
+	}{
+		{math.MinInt64, 0},
+		{math.MinInt64 + 1, 1},
+		{-2, (uint64(1) << 63) - 2},
+		{-1, (uint64(1) << 63) - 1},
+		{0, uint64(1) << 63},
+		{1, (uint64(1) << 63) + 1},
+		{2, (uint64(1) << 63) + 2},
+		{math.MaxInt64 - 1, math.MaxUint64 - 1},
+		{math.MaxInt64, math.MaxUint64},
+	}
+	for _, tc := range orderGoldens {
+		if gotU := Int64ToOrderU64(tc.i); gotU != tc.u {
+			t.Fatalf("Int64ToOrderU64(%d) = 0x%x, want 0x%x", tc.i, gotU, tc.u)
+		}
+		if gotI := OrderU64ToInt64(tc.u); gotI != tc.i {
+			t.Fatalf("OrderU64ToInt64(0x%x) = %d, want %d", tc.u, gotI, tc.i)
+		}
+	}
+
+	// 2. Exact PositiveArms, ChoiceCard, and ClampChoiceArm boundary tables.
+	type clampProbe struct {
+		raw    uint64
+		want   uint64
+		wantOK bool
+	}
+	zeroProbes := []clampProbe{
+		{0, 0, false},
+		{1, 0, false},
+		{2, 0, false},
+		{math.MaxUint64, 0, false},
+	}
+	choiceCases := []struct {
+		name      string
+		weights   []uint32
+		wantFirst int
+		wantCount int
+		probes    []clampProbe
+	}{
+		{name: "nil_weights", weights: nil, wantFirst: -1, wantCount: 0, probes: zeroProbes},
+		{name: "empty_weights", weights: []uint32{}, wantFirst: -1, wantCount: 0, probes: zeroProbes},
+		{name: "single_zero", weights: []uint32{0}, wantFirst: -1, wantCount: 0, probes: zeroProbes},
+		{name: "all_zeros", weights: []uint32{0, 0, 0}, wantFirst: -1, wantCount: 0, probes: zeroProbes},
+		{
+			name:      "single_positive_at_zero",
+			weights:   []uint32{1},
+			wantFirst: 0,
+			wantCount: 1,
+			probes: []clampProbe{
+				{0, 0, true},
+				{1, 0, true},
+				{math.MaxUint64, 0, true},
+			},
+		},
+		{
+			name:      "arm_zero_and_later_positive",
+			weights:   []uint32{1, 0, 2},
+			wantFirst: 0,
+			wantCount: 2,
+			probes: []clampProbe{
+				{0, 0, true},
+				{1, 0, true},
+				{2, 2, true},
+				{math.MaxUint64, 2, true},
+			},
+		},
+		{
+			name:      "dense_positive_from_zero",
+			weights:   []uint32{1, 2},
+			wantFirst: 0,
+			wantCount: 2,
+			probes: []clampProbe{
+				{0, 0, true},
+				{1, 1, true},
+				{2, 1, true},
+				{99, 1, true},
+				{math.MaxUint64, 1, true},
+			},
+		},
+		{
+			name:      "single_positive_interior",
+			weights:   []uint32{0, 1, 0},
+			wantFirst: 1,
+			wantCount: 1,
+			probes: []clampProbe{
+				{0, 1, true},
+				{1, 1, true},
+				{2, 1, true},
+				{50, 1, true},
+				{math.MaxUint64, 1, true},
+			},
+		},
+		{
+			name:      "adjacent_fallback_positive",
+			weights:   []uint32{0, 1, 2},
+			wantFirst: 1,
+			wantCount: 2,
+			probes: []clampProbe{
+				{0, 1, true},
+				{1, 1, true},
+				{2, 2, true},
+				{math.MaxUint64, 2, true},
+			},
+		},
+		{
+			name:      "single_positive_last",
+			weights:   []uint32{0, 0, 1},
+			wantFirst: 2,
+			wantCount: 1,
+			probes: []clampProbe{
+				{0, 2, true},
+				{1, 2, true},
+				{2, 2, true},
+				{3, 2, true},
+				{math.MaxUint64, 2, true},
+			},
+		},
+		{
+			name:      "sparse_positive_backoff",
+			weights:   []uint32{0, 0, 1, 0, 0, 5, 0},
+			wantFirst: 2,
+			wantCount: 2,
+			probes: []clampProbe{
+				{0, 2, true},
+				{1, 2, true},
+				{2, 2, true},
+				{3, 2, true},
+				{4, 2, true},
+				{5, 5, true},
+				{6, 5, true},
+				{7, 5, true},
+				{math.MaxUint64, 5, true},
+			},
+		},
+		{
+			name:      "three_sparse_positive_arms",
+			weights:   []uint32{0, 2, 0, 7, 0, 9},
+			wantFirst: 1,
+			wantCount: 3,
+			probes: []clampProbe{
+				{0, 1, true},
+				{1, 1, true},
+				{2, 1, true},
+				{3, 3, true},
+				{4, 3, true},
+				{5, 5, true},
+				{6, 5, true},
+				{math.MaxUint64, 5, true},
+			},
+		},
+	}
+	for _, tc := range choiceCases {
+		gotFirst, gotCount := PositiveArms(tc.weights)
+		if gotFirst != tc.wantFirst || gotCount != tc.wantCount {
+			t.Fatalf("%s: PositiveArms(%v) = (%d, %d), want (%d, %d)",
+				tc.name, tc.weights, gotFirst, gotCount, tc.wantFirst, tc.wantCount)
+		}
+		gotCard, gotOK := ChoiceCard(tc.weights)
+		if !gotOK || gotCard != uint64(tc.wantCount) {
+			t.Fatalf("%s: ChoiceCard(%v) = (%d, %v), want (%d, true)",
+				tc.name, tc.weights, gotCard, gotOK, tc.wantCount)
+		}
+		for _, p := range tc.probes {
+			if got, ok := ClampChoiceArm(p.raw, tc.weights); ok != p.wantOK || got != p.want {
+				t.Fatalf("%s: ClampChoiceArm(%d, %v) = (%d, %v), want (%d, %v)",
+					tc.name, p.raw, tc.weights, got, ok, p.want, p.wantOK)
+			}
+		}
+	}
+
+	// 3. Exact valid ParseASCIIUint64 boundary table.
+	validUintCases := []struct {
+		in   string
+		want uint64
+	}{
+		{"0", 0},
+		{"00", 0},
+		{"007", 7},
+		{"9", 9},
+		{"10", 10},
+		{"1234567890", 1234567890},
+		{"18446744073709551614", math.MaxUint64 - 1},
+		{"18446744073709551615", math.MaxUint64},
+		{"00018446744073709551615", math.MaxUint64},
+	}
+	for _, tc := range validUintCases {
+		if got, ok := ParseASCIIUint64(tc.in); !ok || got != tc.want {
+			t.Fatalf("ParseASCIIUint64(%q) = (%d, %v), want (%d, true)", tc.in, got, ok, tc.want)
+		}
+	}
+
+	// 4. Constructive TryFromRuneTables models across interval (Stride == 1 with
+	// ignored inverted Stride > 1) and bitset (R16 and R32 Stride > 1, including Lo == Hi) paths.
+	rtInterval, errMsg := TryFromRuneTables(&unicode.RangeTable{
+		R16: []unicode.Range16{
+			{Lo: 'c', Hi: 'a', Stride: 3},
+			{Lo: 'x', Hi: 'z', Stride: 1},
+		},
+		R32: []unicode.Range32{
+			{Lo: 0x10010, Hi: 0x10000, Stride: 3},
+		},
+	})
+	if errMsg != "" {
+		t.Fatalf("TryFromRuneTables(rtInterval) failed: %q", errMsg)
+	}
+	assertRuneSpansOracle(t, "try_rtInterval", rtInterval, RuneModeTable, []RuneSpan{
+		{Lo: 'x', Hi: 'z', Cumul: 0},
+	})
+	if rtInterval.Target() != 'x' {
+		t.Fatalf("rtInterval.Target() = %U, want 'x'", rtInterval.Target())
+	}
+
+	rtBitset16, errMsg := TryFromRuneTables(&unicode.RangeTable{
+		R16: []unicode.Range16{
+			{Lo: 'a', Hi: 'e', Stride: 2},
+			{Lo: 'k', Hi: 'k', Stride: 2},
+		},
+	})
+	if errMsg != "" {
+		t.Fatalf("TryFromRuneTables(rtBitset16) failed: %q", errMsg)
+	}
+	assertRuneSpansOracle(t, "try_rtBitset16", rtBitset16, RuneModeTable, []RuneSpan{
+		{Lo: 'a', Hi: 'a', Cumul: 0},
+		{Lo: 'c', Hi: 'c', Cumul: 1},
+		{Lo: 'e', Hi: 'e', Cumul: 2},
+		{Lo: 'k', Hi: 'k', Cumul: 3},
+	})
+	if rtBitset16.Target() != 'a' {
+		t.Fatalf("rtBitset16.Target() = %U, want 'a'", rtBitset16.Target())
+	}
+
+	rtBitset32, errMsg := TryFromRuneTables(&unicode.RangeTable{
+		R32: []unicode.Range32{
+			{Lo: 0x10000, Hi: 0x10004, Stride: 2},
+			{Lo: 0x10010, Hi: 0x10010, Stride: 2},
+		},
+	})
+	if errMsg != "" {
+		t.Fatalf("TryFromRuneTables(rtBitset32) failed: %q", errMsg)
+	}
+	assertRuneSpansOracle(t, "try_rtBitset32", rtBitset32, RuneModeTable, []RuneSpan{
+		{Lo: 0x10000, Hi: 0x10000, Cumul: 0},
+		{Lo: 0x10002, Hi: 0x10002, Cumul: 1},
+		{Lo: 0x10004, Hi: 0x10004, Cumul: 2},
+		{Lo: 0x10010, Hi: 0x10010, Cumul: 3},
+	})
+	if rtBitset32.Target() != 0x10000 {
+		t.Fatalf("rtBitset32.Target() = %U, want U+10000", rtBitset32.Target())
+	}
+}

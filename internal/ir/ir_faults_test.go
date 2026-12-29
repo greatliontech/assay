@@ -5,9 +5,11 @@ import (
 	"compress/flate"
 	"encoding/base64"
 	"encoding/binary"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 // Closed 1-to-1 per-emitter fault matrix for DecodeToken and wire codec.
@@ -625,6 +627,156 @@ func TestDecodeErrorFormatting(t *testing.T) {
 		}
 		if !strings.HasPrefix(tc.err.Error(), "assay replay: ") {
 			t.Errorf("unexpected prefix: %q", tc.err.Error())
+		}
+	}
+}
+
+func TestTryFromRuneTablesAndParseASCIIUint64FaultMatrix(t *testing.T) {
+	// Paired valid control for TryFromRuneTables.
+	validRT := &unicode.RangeTable{R16: []unicode.Range16{{Lo: 'a', Hi: 'c', Stride: 1}}}
+	if alpha, errMsg := TryFromRuneTables(validRT); errMsg != "" || alpha.Len() != 3 {
+		t.Fatalf("valid TryFromRuneTables control failed: len=%d errMsg=%q", alpha.Len(), errMsg)
+	}
+
+	runeFaults := []struct {
+		name       string
+		tables     []*unicode.RangeTable
+		wantSuffix string
+	}{
+		{
+			name:       "no_tables",
+			tables:     nil,
+			wantSuffix: "RuneTable requires at least one RangeTable",
+		},
+		{
+			name:       "nil_first_table",
+			tables:     []*unicode.RangeTable{nil},
+			wantSuffix: "RuneTable received nil RangeTable",
+		},
+		{
+			name:       "nil_second_table",
+			tables:     []*unicode.RangeTable{validRT, nil},
+			wantSuffix: "RuneTable received nil RangeTable",
+		},
+		{
+			name:       "r16_stride_zero",
+			tables:     []*unicode.RangeTable{{R16: []unicode.Range16{{Lo: 'a', Hi: 'z', Stride: 0}}}},
+			wantSuffix: "RuneTable received Range16 with Stride == 0",
+		},
+		{
+			name:       "r16_inverted_stride_zero",
+			tables:     []*unicode.RangeTable{{R16: []unicode.Range16{{Lo: 'z', Hi: 'a', Stride: 0}}}},
+			wantSuffix: "RuneTable received Range16 with Stride == 0",
+		},
+		{
+			name:       "r32_stride_zero",
+			tables:     []*unicode.RangeTable{{R32: []unicode.Range32{{Lo: 0x10000, Hi: 0x10010, Stride: 0}}}},
+			wantSuffix: "RuneTable received Range32 with Stride == 0",
+		},
+		{
+			name:       "r32_inverted_stride_zero",
+			tables:     []*unicode.RangeTable{{R32: []unicode.Range32{{Lo: 0x10010, Hi: 0x10000, Stride: 0}}}},
+			wantSuffix: "RuneTable received Range32 with Stride == 0",
+		},
+		{
+			name:       "empty_table_struct",
+			tables:     []*unicode.RangeTable{{}},
+			wantSuffix: "RuneTable produced empty legal scalar union",
+		},
+		{
+			name:       "empty_union_surrogates_interval",
+			tables:     []*unicode.RangeTable{{R16: []unicode.Range16{{Lo: 0xD800, Hi: 0xDFFF, Stride: 1}}}},
+			wantSuffix: "RuneTable produced empty legal scalar union",
+		},
+		{
+			name:       "empty_union_above_max_scalar",
+			tables:     []*unicode.RangeTable{{R32: []unicode.Range32{{Lo: 0x110000, Hi: 0x110010, Stride: 1}}}},
+			wantSuffix: "RuneTable produced empty legal scalar union",
+		},
+		{
+			name:       "empty_union_surrogates_bitset",
+			tables:     []*unicode.RangeTable{{R16: []unicode.Range16{{Lo: 0xD801, Hi: 0xE000, Stride: 4}}}},
+			wantSuffix: "RuneTable produced empty legal scalar union",
+		},
+	}
+	for _, tc := range runeFaults {
+		t.Run(tc.name, func(t *testing.T) {
+			alpha, errMsg := TryFromRuneTables(tc.tables...)
+			if errMsg != tc.wantSuffix {
+				t.Fatalf("TryFromRuneTables errMsg = %q, want %q", errMsg, tc.wantSuffix)
+			}
+			if !reflect.DeepEqual(alpha, RuneAlphabet{}) {
+				t.Fatalf("TryFromRuneTables returned non-zero alphabet on error: %+v", alpha)
+			}
+			func() {
+				defer func() {
+					rec := recover()
+					wantPanic := "assay/ir: " + tc.wantSuffix
+					if rec != wantPanic {
+						t.Fatalf("FromRuneTables panic = %v, want %q", rec, wantPanic)
+					}
+				}()
+				_ = FromRuneTables(tc.tables...)
+			}()
+		})
+	}
+
+	// Paired valid control for ParseASCIIUint64.
+	if got, ok := ParseASCIIUint64("18446744073709551615"); !ok || got != ^uint64(0) {
+		t.Fatalf("valid ParseASCIIUint64 control failed: (%d, %v)", got, ok)
+	}
+
+	badUintInputs := []string{
+		"",
+		"/0",
+		"0/",
+		":0",
+		"9:",
+		"+1",
+		"-1",
+		"+0",
+		"-0",
+		" 1",
+		"1 ",
+		"\t1",
+		"\n1",
+		"1_000",
+		"0x10",
+		"1a",
+		"١",
+		"18446744073709551616",
+		"18446744073709551619",
+		"18446744073709551620",
+		"184467440737095516150",
+		"99999999999999999999",
+	}
+	for _, bad := range badUintInputs {
+		if got, ok := ParseASCIIUint64(bad); ok || got != 0 {
+			t.Fatalf("ParseASCIIUint64(%q) = (%d, %v), want (0, false)", bad, got, ok)
+		}
+	}
+
+	// Paired valid controls and empty/all-zero refusal controls for ClampChoiceArm.
+	validClampControls := []struct {
+		raw     uint64
+		weights []uint32
+		want    uint64
+	}{
+		{raw: 0, weights: []uint32{1, 0, 0}, want: 0},
+		{raw: 0, weights: []uint32{0, 0, 1}, want: 2},
+		{raw: 3, weights: []uint32{0, 1, 0, 0, 5}, want: 1},
+		{raw: ^uint64(0), weights: []uint32{0, 1, 0, 0, 5}, want: 4},
+	}
+	for _, vc := range validClampControls {
+		if got, ok := ClampChoiceArm(vc.raw, vc.weights); !ok || got != vc.want {
+			t.Fatalf("valid ClampChoiceArm(%d, %v) = (%d, %v), want (%d, true)", vc.raw, vc.weights, got, ok, vc.want)
+		}
+	}
+	for _, badWeights := range [][]uint32{nil, {}, {0}, {0, 0, 0}} {
+		for _, raw := range []uint64{0, 1, 2, ^uint64(0)} {
+			if got, ok := ClampChoiceArm(raw, badWeights); ok || got != 0 {
+				t.Fatalf("ClampChoiceArm(%d, %v) = (%d, %v), want (0, false)", raw, badWeights, got, ok)
+			}
 		}
 	}
 }

@@ -2,6 +2,9 @@ package ir
 
 import (
 	"math"
+	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode"
@@ -59,9 +62,33 @@ func TestCardinalityExactBoundsAndOverflow(t *testing.T) {
 		t.Fatalf("UintCard(1,MaxUint64)=(%d,%v), want MaxUint64", c, ok)
 	}
 
-	// ChoiceCard
+	// ChoiceCard and ClampChoiceArm deterministic contracts across empty, zero, and 64-bit bounds.
 	if c, ok := ChoiceCard([]uint32{0, 2, 0, 5, 1}); !ok || c != 3 {
 		t.Fatalf("ChoiceCard=(%d,%v), want 3", c, ok)
+	}
+	for _, zeroWeights := range [][]uint32{nil, {}, {0, 0, 0}} {
+		for _, raw := range []uint64{0, 1, 2, uint64(1) << 32, math.MaxUint64} {
+			if arm, ok := ClampChoiceArm(raw, zeroWeights); ok || arm != 0 {
+				t.Fatalf("ClampChoiceArm(%d, %v) = (%d, %v), want (0, false)", raw, zeroWeights, arm, ok)
+			}
+		}
+	}
+	clampContracts := []struct {
+		raw     uint64
+		weights []uint32
+		want    uint64
+	}{
+		{raw: 0, weights: []uint32{1, 0, 0}, want: 0},
+		{raw: 2, weights: []uint32{1, 0, 0}, want: 0},
+		{raw: 0, weights: []uint32{0, 0, 1}, want: 2},
+		{raw: 3, weights: []uint32{0, 2, 0, 0, 5}, want: 1},
+		{raw: uint64(1) << 32, weights: []uint32{0, 2, 0, 0, 5}, want: 4},
+		{raw: math.MaxUint64, weights: []uint32{0, 2, 0, 0, 5}, want: 4},
+	}
+	for _, tc := range clampContracts {
+		if arm, ok := ClampChoiceArm(tc.raw, tc.weights); !ok || arm != tc.want {
+			t.Fatalf("ClampChoiceArm(%d, %v) = (%d, %v), want (%d, true)", tc.raw, tc.weights, arm, ok, tc.want)
+		}
 	}
 
 	// PowCard & SeqCard exact boundaries (including O(1) termination on huge lengths).
@@ -225,6 +252,60 @@ func TestPanicPreconditionsAndDefensiveCloning(t *testing.T) {
 	}
 	if CustomRuneAlphabet("a").Spans() != nil {
 		t.Fatalf("CustomRuneAlphabet.Spans != nil")
+	}
+
+	// Post-call caller-slice mutation checks on TryFromRuneTables across both
+	// the interval path (all non-empty Stride == 1) and the bitset path
+	// (non-empty Stride > 1).
+	rtInterval := &unicode.RangeTable{
+		R16: []unicode.Range16{{Lo: 'a', Hi: 'c', Stride: 1}},
+		R32: []unicode.Range32{{Lo: 0x10000, Hi: 0x10002, Stride: 1}},
+	}
+	tablesInterval := []*unicode.RangeTable{rtInterval}
+	alphaInterval, errMsg := TryFromRuneTables(tablesInterval...)
+	if errMsg != "" {
+		t.Fatalf("TryFromRuneTables(interval) failed: %q", errMsg)
+	}
+	wantIntervalSpans := alphaInterval.Spans()
+	wantIntervalLen := alphaInterval.Len()
+	wantIntervalTarget := alphaInterval.Target()
+	rtInterval.R16[0] = unicode.Range16{Lo: 'x', Hi: 'z', Stride: 0}
+	rtInterval.R32[0] = unicode.Range32{Lo: 0x20000, Hi: 0x20005, Stride: 0}
+	tablesInterval[0] = nil
+	if alphaInterval.Len() != wantIntervalLen || alphaInterval.Target() != wantIntervalTarget ||
+		!slices.Equal(alphaInterval.Spans(), wantIntervalSpans) ||
+		!alphaInterval.Contains('a') || !alphaInterval.Contains('c') ||
+		!alphaInterval.Contains(0x10000) || !alphaInterval.Contains(0x10002) ||
+		alphaInterval.Contains('x') || alphaInterval.Contains(0x20000) ||
+		alphaInterval.At(0) != 'a' || alphaInterval.At(wantIntervalLen-1) != 0x10002 {
+		t.Fatalf("TryFromRuneTables(interval) aliased caller tables or range slices")
+	}
+
+	rtBitset := &unicode.RangeTable{
+		R16: []unicode.Range16{{Lo: 'a', Hi: 'e', Stride: 2}},
+		R32: []unicode.Range32{
+			{Lo: 0x10000, Hi: 0x10004, Stride: 2},
+			{Lo: 0x10100, Hi: 0x10100, Stride: 1},
+		},
+	}
+	tablesBitset := []*unicode.RangeTable{rtBitset}
+	alphaBitset, errMsg := TryFromRuneTables(tablesBitset...)
+	if errMsg != "" {
+		t.Fatalf("TryFromRuneTables(bitset) failed: %q", errMsg)
+	}
+	wantBitsetSpans := alphaBitset.Spans()
+	wantBitsetLen := alphaBitset.Len()
+	wantBitsetTarget := alphaBitset.Target()
+	rtBitset.R16[0] = unicode.Range16{Lo: 'x', Hi: 'z', Stride: 0}
+	rtBitset.R32[0] = unicode.Range32{Lo: 0x20000, Hi: 0x20005, Stride: 0}
+	tablesBitset[0] = nil
+	if alphaBitset.Len() != wantBitsetLen || alphaBitset.Target() != wantBitsetTarget ||
+		!slices.Equal(alphaBitset.Spans(), wantBitsetSpans) ||
+		!alphaBitset.Contains('a') || alphaBitset.Contains('b') || !alphaBitset.Contains('c') ||
+		!alphaBitset.Contains(0x10000) || alphaBitset.Contains(0x10001) || !alphaBitset.Contains(0x10002) ||
+		alphaBitset.Contains('x') || alphaBitset.Contains(0x20000) ||
+		alphaBitset.At(0) != 'a' || alphaBitset.At(wantBitsetLen-1) != 0x10100 {
+		t.Fatalf("TryFromRuneTables(bitset) aliased caller tables or range slices")
 	}
 }
 
@@ -585,5 +666,92 @@ func TestSpanTreeLinearScaling(t *testing.T) {
 				t.Fatalf("RuneAlphabet(mode=%d).IndexOf(0x%x) = (%d, %v), want (0, false)", alpha.Mode, badRune, idx, ok)
 			}
 		}
+	}
+}
+
+func TestEventPackedSizeAndAdversarialRunePoolContracts(t *testing.T) {
+	// Event packs Kind (1B), SpanKind (1B), and BoolVal (1B) into a single word
+	// before Tag, keeping sizeof(Event) at 80 bytes on 64-bit and 48 bytes on 32-bit.
+	wantEventBytes := uintptr(80)
+	if strconv.IntSize == 32 {
+		wantEventBytes = 48
+	}
+	if got := reflect.TypeFor[Event]().Size(); got != wantEventBytes {
+		t.Fatalf("reflect.TypeFor[Event]().Size() = %d, want %d", got, wantEventBytes)
+	}
+
+	if AdversarialRuneCount != 41 {
+		t.Fatalf("AdversarialRuneCount = %d, want 41", AdversarialRuneCount)
+	}
+	wantPool := [41]rune{
+		0x0000,
+		0x0001,
+		0x0007,
+		0x0008,
+		0x0009,
+		0x000A,
+		0x000D,
+		0x001B,
+		0x001F,
+		0x007F,
+		0x0080,
+		0x0085,
+		0x009F,
+		0x00A0,
+		0x00AD,
+		0x0300,
+		0x0301,
+		0x034F,
+		0x061C,
+		0x200B,
+		0x200C,
+		0x200D,
+		0x200E,
+		0x200F,
+		0x2028,
+		0x2029,
+		0x202A,
+		0x202D,
+		0x202E,
+		0x2066,
+		0x2069,
+		0xFE0F,
+		0xFEFF,
+		0xFFFD,
+		0xFFFE,
+		0xFFFF,
+		0x10000,
+		0x1F600,
+		0x1F469,
+		0xE0001,
+		0x10FFFF,
+	}
+	for i, want := range wantPool {
+		if got := AdversarialRuneAt(i); got != want {
+			t.Fatalf("AdversarialRuneAt(%d) = %U, want %U", i, got, want)
+		}
+	}
+	if gotSlice := AdversarialRunes(); !slices.Equal(gotSlice, wantPool[:]) {
+		t.Fatalf("AdversarialRunes() = %v, want %v", gotSlice, wantPool[:])
+	}
+
+	var sink rune
+	if allocs := testing.AllocsPerRun(100, func() {
+		for i := range AdversarialRuneCount {
+			sink ^= AdversarialRuneAt(i)
+		}
+	}); allocs != 0 {
+		t.Fatalf("AdversarialRuneAt allocated %.2f objects/run (sink=%U), want 0", allocs, sink)
+	}
+
+	for _, badIdx := range []int{-1, AdversarialRuneCount} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Fatalf("AdversarialRuneAt(%d) did not panic out of bounds", badIdx)
+				}
+			}()
+			_ = AdversarialRuneAt(badIdx)
+		}()
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"slices"
+	"strconv"
 	"testing"
 	"unicode"
 )
@@ -145,4 +146,146 @@ func FuzzDecodeToken(f *testing.F) {
 		// Every accepted token must pass the full canonical wire, span-tree, and summary auditor.
 		_ = checkedTokenCodec(t, tok)
 	})
+}
+
+func TestPrimitiveHelperCrossAPILaws(t *testing.T) {
+	rng := rand.New(rand.NewPCG(0x51a9e6a1, 0x0f1e2d3c))
+
+	// 1. Int64ToOrderU64 and OrderU64ToInt64 form a strict order-preserving bijection.
+	intSamples := []int64{
+		math.MinInt64,
+		math.MinInt64 + 1,
+		-1 << 32,
+		-2,
+		-1,
+		0,
+		1,
+		2,
+		1 << 32,
+		math.MaxInt64 - 1,
+		math.MaxInt64,
+	}
+	for range 256 {
+		intSamples = append(intSamples, int64(rng.Uint64()))
+	}
+	for i, a := range intSamples {
+		ua := Int64ToOrderU64(a)
+		if got := OrderU64ToInt64(ua); got != a {
+			t.Fatalf("OrderU64ToInt64(Int64ToOrderU64(%d)) = %d", a, got)
+		}
+		for _, b := range intSamples[i:] {
+			ub := Int64ToOrderU64(b)
+			if (a < b) != (ua < ub) || (a == b) != (ua == ub) || (a > b) != (ua > ub) {
+				t.Fatalf("order violation for (%d, %d): mapped to (%d, %d)", a, b, ua, ub)
+			}
+		}
+	}
+	for range 256 {
+		u := rng.Uint64()
+		if got := Int64ToOrderU64(OrderU64ToInt64(u)); got != u {
+			t.Fatalf("Int64ToOrderU64(OrderU64ToInt64(%d)) = %d", u, got)
+		}
+	}
+
+	// 2. PositiveArms, ChoiceCard, and ClampChoiceArm cross-API consistency laws.
+	for trial := range 200 {
+		n := rng.IntN(12)
+		var weights []uint32
+		if n > 0 || trial%2 == 1 {
+			weights = make([]uint32, n)
+			for i := range weights {
+				if rng.IntN(3) == 0 {
+					weights[i] = uint32(1 + rng.IntN(100))
+				}
+			}
+		}
+		firstPos, count := PositiveArms(weights)
+		card, ok := ChoiceCard(weights)
+		if !ok || card != uint64(count) {
+			t.Fatalf("trial %d: ChoiceCard(%v) = (%d, %v), want (%d, true)", trial, weights, card, ok, count)
+		}
+		rawProbes := make([]uint64, 0, len(weights)+5)
+		for raw := uint64(0); raw <= uint64(len(weights)+2); raw++ {
+			rawProbes = append(rawProbes, raw)
+		}
+		rawProbes = append(rawProbes, uint64(1)<<32, math.MaxUint64)
+		if count == 0 {
+			if firstPos != -1 {
+				t.Fatalf("trial %d: PositiveArms(%v) firstPos = %d, want -1", trial, weights, firstPos)
+			}
+			for _, raw := range rawProbes {
+				if clamped, clampOK := ClampChoiceArm(raw, weights); clampOK || clamped != 0 {
+					t.Fatalf("trial %d: ClampChoiceArm(%d, %v) = (%d, %v), want (0, false)", trial, raw, weights, clamped, clampOK)
+				}
+			}
+			continue
+		}
+		if firstPos < 0 || firstPos >= len(weights) || weights[firstPos] == 0 {
+			t.Fatalf("trial %d: invalid firstPos %d for weights %v", trial, firstPos, weights)
+		}
+		for j := 0; j < firstPos; j++ {
+			if weights[j] != 0 {
+				t.Fatalf("trial %d: earlier positive arm %d before firstPos %d in %v", trial, j, firstPos, weights)
+			}
+		}
+		for _, raw := range rawProbes {
+			clamped, clampOK := ClampChoiceArm(raw, weights)
+			if !clampOK || clamped >= uint64(len(weights)) || weights[clamped] == 0 {
+				t.Fatalf("trial %d: ClampChoiceArm(%d, %v) = (%d, %v) (invalid arm)", trial, raw, weights, clamped, clampOK)
+			}
+			cand := min(raw, uint64(len(weights)-1))
+			if cand <= uint64(firstPos) {
+				if clamped != uint64(firstPos) {
+					t.Fatalf("trial %d: ClampChoiceArm(%d, %v) = (%d, true), want firstPos %d", trial, raw, weights, clamped, firstPos)
+				}
+			} else {
+				if clamped > cand {
+					t.Fatalf("trial %d: ClampChoiceArm(%d, %v) = (%d, true) > cand %d", trial, raw, weights, clamped, cand)
+				}
+				for j := clamped + 1; j <= cand; j++ {
+					if weights[j] != 0 {
+						t.Fatalf("trial %d: skipped positive arm %d in (%d, %d] for %v", trial, j, clamped, cand, weights)
+					}
+				}
+			}
+		}
+	}
+
+	// 3. ParseASCIIUint64 round-trip law with and without leading zeros.
+	uSamples := []uint64{0, 1, 9, 10, math.MaxUint32, 1 << 63, math.MaxUint64 - 1, math.MaxUint64}
+	for range 256 {
+		uSamples = append(uSamples, rng.Uint64())
+	}
+	for _, u := range uSamples {
+		dec := strconv.FormatUint(u, 10)
+		if got, ok := ParseASCIIUint64(dec); !ok || got != u {
+			t.Fatalf("ParseASCIIUint64(%q) = (%d, %v), want (%d, true)", dec, got, ok, u)
+		}
+		padded := "000" + dec
+		if got, ok := ParseASCIIUint64(padded); !ok || got != u {
+			t.Fatalf("ParseASCIIUint64(%q) = (%d, %v), want (%d, true)", padded, got, ok, u)
+		}
+	}
+
+	// 4. TryFromRuneTables agrees with FromRuneTables on valid tables, and
+	// AdversarialRuneAt matches AdversarialRunes across 0..AdversarialRuneCount-1.
+	rt := &unicode.RangeTable{
+		R16: []unicode.Range16{{Lo: 'a', Hi: 'f', Stride: 2}},
+		R32: []unicode.Range32{{Lo: 0x10000, Hi: 0x10004, Stride: 2}},
+	}
+	tryAlpha, errMsg := TryFromRuneTables(rt)
+	fromAlpha := FromRuneTables(rt)
+	if errMsg != "" || tryAlpha.Mode != fromAlpha.Mode || tryAlpha.Len() != fromAlpha.Len() ||
+		tryAlpha.Target() != fromAlpha.Target() || !slices.Equal(tryAlpha.Spans(), fromAlpha.Spans()) {
+		t.Fatalf("TryFromRuneTables vs FromRuneTables mismatch: errMsg=%q try=%+v from=%+v", errMsg, tryAlpha, fromAlpha)
+	}
+	advSlice := AdversarialRunes()
+	if len(advSlice) != AdversarialRuneCount {
+		t.Fatalf("len(AdversarialRunes()) = %d, want %d", len(advSlice), AdversarialRuneCount)
+	}
+	for i := range AdversarialRuneCount {
+		if got := AdversarialRuneAt(i); got != advSlice[i] {
+			t.Fatalf("AdversarialRuneAt(%d) = %U, want %U", i, got, advSlice[i])
+		}
+	}
 }
