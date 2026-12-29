@@ -186,6 +186,66 @@ func TestInternalHelperTotalityAndEdgeContracts(t *testing.T) {
 		t.Fatalf("recordHelperFromPCs(nil) recorded helper: %v", atEmpty.helpers)
 	}
 
+	// Verify walkStackFramesFrom exact skip offset parity across < 64 fast path and >= 64 overflow path.
+	var probeWalk func(depth, skip int) (firstFn string, sawRoot bool)
+	probeWalk = func(depth, skip int) (firstFn string, sawRoot bool) {
+		if depth > 0 {
+			return probeWalk(depth-1, skip)
+		}
+		walkStackFramesFrom(skip, func(fr runtime.Frame) bool {
+			if firstFn == "" {
+				firstFn = fr.Function
+			}
+			if strings.HasSuffix(fr.Function, ".TestInternalHelperTotalityAndEdgeContracts") {
+				sawRoot = true
+			}
+			return true
+		})
+		return firstFn, sawRoot
+	}
+	shallowFirst, shallowRoot := probeWalk(0, 2)
+	deepFirst, deepRoot := probeWalk(80, 2)
+	if shallowFirst == "" || shallowFirst != deepFirst || !shallowRoot || !deepRoot {
+		t.Fatalf("walkStackFramesFrom(2) shallow=(%q,%v) deep=(%q,%v)", shallowFirst, shallowRoot, deepFirst, deepRoot)
+	}
+	shallowSkip3, _ := probeWalk(1, 3)
+	deepSkip3, _ := probeWalk(80, 3)
+	if shallowSkip3 != shallowFirst || deepSkip3 != shallowFirst {
+		t.Fatalf("walkStackFramesFrom(3) shallow=%q deep=%q, want %q", shallowSkip3, deepSkip3, shallowFirst)
+	}
+
+	// Verify trialAnchorTower exact quad round-trip across trial and deferred anchors.
+	const wantTrialAnchor = uint64(0xdeadbeefcafebabe)
+	var gotTrialOrigin layerOrigin
+	runWithTrialAnchor(wantTrialAnchor, func() {
+		_, gotTrialOrigin = captureLayerOrigin("")
+	})
+	if gotTrialOrigin.ctorTrialAnchor != wantTrialAnchor {
+		t.Fatalf("runWithTrialAnchor decoded 0x%x, want 0x%x", gotTrialOrigin.ctorTrialAnchor, wantTrialAnchor)
+	}
+	var gotZeroDef layerOrigin
+	runWithDeferredAnchor(0, 0x1234, func() {
+		_, gotZeroDef = captureLayerOrigin("")
+	})
+	if gotZeroDef.ctorTrialAnchor != 0 {
+		t.Fatalf("runWithDeferredAnchor(0, ...) decoded 0x%x, want 0", gotZeroDef.ctorTrialAnchor)
+	}
+	const wantDefAnchor = uint64(0xfeedface12345678)
+	var gotNoHashDef layerOrigin
+	runWithDeferredAnchor(wantDefAnchor, 0, func() {
+		_, gotNoHashDef = captureLayerOrigin("")
+	})
+	if gotNoHashDef.ctorTrialAnchor != wantDefAnchor || strings.Contains(gotNoHashDef.ctorTrialStack, "|def#0x") {
+		t.Fatalf("runWithDeferredAnchor(anchor, 0) = %+v", gotNoHashDef)
+	}
+	var gotHashedDef layerOrigin
+	runWithDeferredAnchor(wantDefAnchor, 0x9abcdef012345678, func() {
+		_, gotHashedDef = captureLayerOrigin("")
+	})
+	if gotHashedDef.ctorTrialAnchor != wantDefAnchor || !strings.HasSuffix(gotHashedDef.ctorTrialStack, "|def#0x9abcdef012345678") {
+		t.Fatalf("runWithDeferredAnchor(anchor, hash) = %+v", gotHashedDef)
+	}
+
 	// Capture live stack PCs and mark EVERY external function on stack in helpers map to exercise all-helper fallback!
 	var pcs [32]uintptr
 	n := runtime.Callers(1, pcs[:])
@@ -7496,9 +7556,8 @@ func TestPolyBypass1E(t *testing.T) {
 		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
 func TestMethodValTrialSeamBypass(t *testing.T) {
 	MakeFuzz(func(at *T) {
-		var bNorm, cAb bool
 		fn := at.runTrialLifecycle
-		fn(func(*T) {}, &bNorm, &cAb)
+		fn(func(*T) {})
 	})(t, nil)
 }
 `)

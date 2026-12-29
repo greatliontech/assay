@@ -162,12 +162,8 @@ func (f *fuzzDecoder) chooseInt(minV, maxV, target int64) int64 {
 	if minV >= maxV {
 		return minV
 	}
-	const signBit = uint64(1) << 63
-	lo := uint64(minV) ^ signBit
-	hi := uint64(maxV) ^ signBit
-	tgt := uint64(target) ^ signBit
-	u := f.chooseU64Payload(lo, hi, tgt)
-	return int64(u ^ signBit)
+	u := f.chooseU64Payload(ir.Int64ToOrderU64(minV), ir.Int64ToOrderU64(maxV), ir.Int64ToOrderU64(target))
+	return ir.OrderU64ToInt64(u)
 }
 
 func (f *fuzzDecoder) chooseBytes(minBytes, maxBytes int, alpha ir.ByteAlphabet) []byte {

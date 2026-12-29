@@ -513,9 +513,8 @@ func (t *T) chooseIntWithMeta(minV, maxV, target int64, dist choicetree.NumDist,
 		v = t.adaptive.Int(minV, maxV, target)
 	case modeStrictReplay:
 		if t.strict.inContinuation() {
-			const sign = uint64(1) << 63
-			u := choicetree.SampleU64(t.rng, uint64(minV)^sign, uint64(maxV)^sign, uint64(target)^sign, dist)
-			v = int64(u ^ sign)
+			u := choicetree.SampleU64(t.rng, ir.Int64ToOrderU64(minV), ir.Int64ToOrderU64(maxV), ir.Int64ToOrderU64(target), dist)
+			v = ir.OrderU64ToInt64(u)
 		} else {
 			ev := t.consumeStrictEvent(ir.EvInt)
 			if ev.IntVal < minV || ev.IntVal > maxV {
@@ -654,21 +653,17 @@ func (t *T) chooseFloat64(flags ir.FloatFlags, minRank, maxRank uint64, dist cho
 	return v
 }
 
+func (t *T) walkChooseChoice(weights []uint32, mask []bool, recDepth int) (uint64, error) {
+	t.choiceScratch = append(t.choiceScratch[:0], weights...)
+	return t.walk.ChooseChoice(t.choiceScratch, mask, recDepth)
+}
+
 func (t *T) chooseChoice(weights []uint32, swarmInstID *byte, isRecursiveBranch bool) uint64 {
 	return t.chooseChoiceWithSwarm(weights, weights, swarmInstID, false, isRecursiveBranch)
 }
 
 func (t *T) chooseChoiceWithSwarm(weights, swarmWeights []uint32, swarmInstID *byte, forceSwarm, isRecursiveBranch bool) uint64 {
-	posArms := 0
-	firstPos := -1
-	for i, w := range weights {
-		if w > 0 {
-			if firstPos < 0 {
-				firstPos = i
-			}
-			posArms++
-		}
-	}
+	firstPos, posArms := ir.PositiveArms(weights)
 	if posArms == 0 {
 		panic("assay: Choice requires at least one positive weight")
 	}
@@ -688,11 +683,11 @@ func (t *T) chooseChoiceWithSwarm(weights, swarmWeights []uint32, swarmInstID *b
 	case modeAuto:
 		mask := t.getOrDrawSwarmMaskFor(swarmInstID, swarmWeights, forceSwarm)
 		var err error
-		chosen, err = t.walk.ChooseChoice(weights, mask, recDepth)
+		chosen, err = t.walkChooseChoice(weights, mask, recDepth)
 		t.handleWalkErr(err)
 	case modeMustExhaust:
 		var err error
-		chosen, err = t.walk.ChooseChoice(weights, nil, recDepth)
+		chosen, err = t.walkChooseChoice(weights, nil, recDepth)
 		t.handleWalkErr(err)
 	case modeAdaptiveReplay:
 		chosen, _ = t.adaptive.Choice(weights)
@@ -715,9 +710,11 @@ func (t *T) chooseChoiceWithSwarm(weights, swarmWeights []uint32, swarmInstID *b
 }
 
 func (t *T) chooseBytes(minBytes, maxBytes int, dist choicetree.LenDist, alpha *ir.ByteAlphabet) []byte {
-	a := ir.FullByteAlphabet()
+	var a ir.ByteAlphabet
 	if alpha != nil {
 		a = *alpha
+	} else {
+		a = ir.FullByteAlphabet()
 	}
 	if minBytes == maxBytes && (minBytes == 0 || a.Len() == 1) {
 		out := make([]byte, minBytes)
@@ -761,14 +758,16 @@ func (t *T) chooseBytes(minBytes, maxBytes int, dist choicetree.LenDist, alpha *
 	case modeMakeFuzz:
 		return t.fuzz.chooseBytes(minBytes, maxBytes, a)
 	}
-	t.recordEvent(ir.BytesEvent(out), shrink.BytesMeta(minBytes, maxBytes, &a))
+	t.recordEvent(ir.Event{Kind: ir.EvBytes, BytesVal: out}, shrink.BytesMeta(minBytes, maxBytes, alpha))
 	return out
 }
 
 func (t *T) chooseRunes(minRunes, maxRunes int, dist choicetree.LenDist, alpha *ir.RuneAlphabet) string {
-	a := ir.UTF8Alphabet()
+	var a ir.RuneAlphabet
 	if alpha != nil {
 		a = *alpha
+	} else {
+		a = ir.UTF8Alphabet()
 	}
 	if minRunes == maxRunes && (minRunes == 0 || a.Len() == 1) {
 		if minRunes == 0 {
@@ -809,14 +808,16 @@ func (t *T) chooseRunes(minRunes, maxRunes int, dist choicetree.LenDist, alpha *
 	case modeMakeFuzz:
 		return t.fuzz.chooseRunes(minRunes, maxRunes, a)
 	}
-	t.recordEvent(ir.RunesEvent(s), shrink.RunesMeta(minRunes, maxRunes, &a))
+	t.recordEvent(ir.RunesEvent(s), shrink.RunesMeta(minRunes, maxRunes, alpha))
 	return s
 }
 
 func (t *T) chooseRune(alpha *ir.RuneAlphabet) rune {
-	a := ir.UTF8Alphabet()
+	var a ir.RuneAlphabet
 	if alpha != nil {
 		a = *alpha
+	} else {
+		a = ir.UTF8Alphabet()
 	}
 	if a.Len() == 1 {
 		return a.Target()
@@ -846,7 +847,7 @@ func (t *T) chooseRune(alpha *ir.RuneAlphabet) rune {
 	case modeMakeFuzz:
 		return t.fuzz.chooseRune(a)
 	}
-	t.recordEvent(ir.RunesEvent(string(r)), shrink.RunesMeta(1, 1, &a))
+	t.recordEvent(ir.RunesEvent(string(r)), shrink.RunesMeta(1, 1, alpha))
 	return r
 }
 

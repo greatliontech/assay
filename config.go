@@ -203,60 +203,83 @@ func runDeferredAnchorBoundary(fn func()) {
 	fn()
 }
 
-//go:noinline
-func runDeferredStackSep(fn func()) {
-	fn()
+const trialAnchorSepDigit uint8 = 4
+
+type trialAnchorTower struct {
+	fn      func()
+	n       int
+	isTrial bool
+	digits  [72]uint8
 }
 
-//go:noinline
-func runTrialAnchorQ0(val uint64, proRem int, pro uint64, fn func()) {
-	pushTrialAnchorQuads(val, proRem, pro, fn)
-}
-
-//go:noinline
-func runTrialAnchorQ1(val uint64, proRem int, pro uint64, fn func()) {
-	pushTrialAnchorQuads(val, proRem, pro, fn)
-}
-
-//go:noinline
-func runTrialAnchorQ2(val uint64, proRem int, pro uint64, fn func()) {
-	pushTrialAnchorQuads(val, proRem, pro, fn)
-}
-
-//go:noinline
-func runTrialAnchorQ3(val uint64, proRem int, pro uint64, fn func()) {
-	pushTrialAnchorQuads(val, proRem, pro, fn)
-}
-
-func pushTrialAnchorQuads(val uint64, proRem int, pro uint64, fn func()) {
-	var digit uint64
-	if val != 0 {
-		digit = val & 3
+func (tw *trialAnchorTower) pushQuads(val uint64) {
+	for val != 0 {
+		tw.digits[tw.n] = uint8(val & 3)
+		tw.n++
 		val >>= 2
-	} else if proRem > 0 {
-		digit = pro & 3
-		pro >>= 2
-		proRem--
-	} else {
-		fn()
+	}
+}
+
+func (tw *trialAnchorTower) step(i int) {
+	if i == tw.n {
+		if tw.isTrial {
+			runTrialAnchorBoundary(tw.fn)
+			return
+		}
+		runDeferredAnchorBoundary(tw.fn)
 		return
 	}
-	switch digit {
+	switch tw.digits[i] {
 	case 0:
-		runTrialAnchorQ0(val, proRem, pro, fn)
+		runTrialAnchorQ0(i+1, tw)
 	case 1:
-		runTrialAnchorQ1(val, proRem, pro, fn)
+		runTrialAnchorQ1(i+1, tw)
 	case 2:
-		runTrialAnchorQ2(val, proRem, pro, fn)
+		runTrialAnchorQ2(i+1, tw)
+	case 3:
+		runTrialAnchorQ3(i+1, tw)
 	default:
-		runTrialAnchorQ3(val, proRem, pro, fn)
+		runDeferredStackSep(i+1, tw)
 	}
+}
+
+//go:noinline
+func runDeferredStackSep(i int, tw *trialAnchorTower) {
+	tw.step(i)
+}
+
+//go:noinline
+func runTrialAnchorQ0(i int, tw *trialAnchorTower) {
+	tw.step(i)
+}
+
+//go:noinline
+func runTrialAnchorQ1(i int, tw *trialAnchorTower) {
+	tw.step(i)
+}
+
+//go:noinline
+func runTrialAnchorQ2(i int, tw *trialAnchorTower) {
+	tw.step(i)
+}
+
+//go:noinline
+func runTrialAnchorQ3(i int, tw *trialAnchorTower) {
+	tw.step(i)
 }
 
 func runWithTrialAnchor(anchor uint64, fn func()) {
-	pushTrialAnchorQuads(anchor, 4, 0xe4, func() {
-		runTrialAnchorBoundary(fn)
-	})
+	tw := trialAnchorTower{
+		fn:      fn,
+		isTrial: true,
+	}
+	tw.pushQuads(anchor)
+	tw.digits[tw.n] = 0
+	tw.digits[tw.n+1] = 1
+	tw.digits[tw.n+2] = 2
+	tw.digits[tw.n+3] = 3
+	tw.n += 4
+	tw.step(0)
 }
 
 func runWithDeferredAnchor(anchor, stackHash uint64, fn func()) {
@@ -264,24 +287,20 @@ func runWithDeferredAnchor(anchor, stackHash uint64, fn func()) {
 		runDeferredAnchorBoundary(fn)
 		return
 	}
-	pushTrialAnchorQuads(anchor, 0, 0, func() {
-		runDeferredStackSep(func() {
-			pushTrialAnchorQuads(stackHash, 0, 0, func() {
-				runDeferredAnchorBoundary(fn)
-			})
-		})
-	})
+	tw := trialAnchorTower{
+		fn: fn,
+	}
+	tw.pushQuads(anchor)
+	tw.digits[tw.n] = trialAnchorSepDigit
+	tw.n++
+	tw.pushQuads(stackHash)
+	tw.step(0)
 }
 
-func collectCallerPCs(skip int, stackBuf *[64]uintptr) []uintptr {
-	n := runtime.Callers(skip, stackBuf[:])
-	if n < len(stackBuf) {
-		return stackBuf[:n]
-	}
-	size := len(stackBuf) * 2
+func collectOverflowCallerPCs(skip, size int) []uintptr {
 	for {
 		buf := make([]uintptr, size)
-		n = runtime.Callers(skip, buf)
+		n := runtime.Callers(skip, buf)
 		if n < len(buf) {
 			return buf[:n]
 		}
@@ -289,9 +308,16 @@ func collectCallerPCs(skip int, stackBuf *[64]uintptr) []uintptr {
 	}
 }
 
-func walkStackFrames(visit func(runtime.Frame) bool) {
+func walkStackFramesFrom(skip int, visit func(runtime.Frame) bool) {
 	var stackBuf [64]uintptr
-	pcs := collectCallerPCs(3, &stackBuf)
+	var pcs []uintptr
+	n := runtime.Callers(skip, stackBuf[:])
+	if n < len(stackBuf) {
+		pcs = make([]uintptr, n)
+		copy(pcs, stackBuf[:n])
+	} else {
+		pcs = collectOverflowCallerPCs(skip+1, len(stackBuf)*2)
+	}
 	frames := runtime.CallersFrames(pcs)
 	for {
 		fr, more := frames.Next()
@@ -304,23 +330,9 @@ func walkStackFrames(visit func(runtime.Frame) bool) {
 	}
 }
 
-func collectExpandedFrames(skip int) []runtime.Frame {
-	var stackBuf [64]uintptr
-	pcs := collectCallerPCs(skip+1, &stackBuf)
-	out := make([]runtime.Frame, 0, len(pcs))
-	frames := runtime.CallersFrames(pcs)
-	for {
-		fr, more := frames.Next()
-		out = append(out, fr)
-		if !more {
-			return out
-		}
-	}
-}
-
 func isOnTrialGoroutine() bool {
 	found := false
-	walkStackFrames(func(fr runtime.Frame) bool {
+	walkStackFramesFrom(2, func(fr runtime.Frame) bool {
 		if fr.Function == trialGoroutineEntryFunc {
 			found = true
 			return false
@@ -347,7 +359,7 @@ func captureLayerOrigin(discardKind string) (disc discardOrigin, origin layerOri
 		}
 		curVal = (curVal << 2) | d
 	}
-	walkStackFrames(func(fr runtime.Frame) bool {
+	walkStackFramesFrom(2, func(fr runtime.Frame) bool {
 		if readingQuads {
 			switch fr.Function {
 			case trialAnchorQ0Func:
@@ -409,7 +421,7 @@ func captureLayerOrigin(discardKind string) (disc discardOrigin, origin layerOri
 
 func captureTrialInvokeStack() string {
 	var stackBuilder strings.Builder
-	walkStackFrames(func(fr runtime.Frame) bool {
+	walkStackFramesFrom(2, func(fr runtime.Frame) bool {
 		if fr.Function == trialAnchorBoundaryFunc {
 			return false
 		}
@@ -495,27 +507,8 @@ func drawRandomSeed() uint64 {
 	return binary.LittleEndian.Uint64(buf[:])
 }
 
-func parseStrictASCIIU64(s string) (uint64, bool) {
-	if len(s) == 0 {
-		return 0, false
-	}
-	var v uint64
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < '0' || ch > '9' {
-			return 0, false
-		}
-		d := uint64(ch - '0')
-		if v > (math.MaxUint64-d)/10 {
-			return 0, false
-		}
-		v = v*10 + d
-	}
-	return v, true
-}
-
 func parseStrictASCIIInt(s string, minVal int) (int, bool) {
-	u, ok := parseStrictASCIIU64(s)
+	u, ok := ir.ParseASCIIUint64(s)
 	if !ok || u > uint64(math.MaxInt) {
 		return 0, false
 	}
@@ -568,7 +561,7 @@ func resolveRunConfig(raw runConfig, id runIdentity, ignoreReplayEnv bool) (reso
 			hasEnvSeed = true
 			envSeedRandom = true
 		} else {
-			u, valid := parseStrictASCIIU64(val)
+			u, valid := ir.ParseASCIIUint64(val)
 			if !valid {
 				return resolvedConfig{}, "invalid ASSAY_SEED=" + strconv.Quote(val) + ": expected \"random\" or unsigned base-10 uint64"
 			}

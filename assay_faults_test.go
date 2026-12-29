@@ -433,7 +433,7 @@ func TestEntrypointAndOptionPanicPreconditions(t *testing.T) {
 		}, WithChecks(5), WithShrinkTrials(0), WithEnv(nil))
 		spyPanicCleanDisc.requireFail(t, spyFailProperty, "panic: primary-panic-before-cleanup-discard")
 
-		// Deep recursive call stack (> 128 frames) exercises collectCallerPCs geometric doubling
+		// Deep recursive call stack (> 128 frames) exercises collectOverflowCallerPCs geometric doubling
 		// (64 -> 128 -> 256) and preserves trialAnchorBoundary resolution at the base of the stack:
 		var runAtDepth func(at *T, depth int)
 		runAtDepth = func(at *T, depth int) {

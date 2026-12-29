@@ -413,7 +413,7 @@ bindings {
   backend: "go"
   symbol: "github.com/greatliontech/assay.Driver.executeSequence"
   role: BINDING_ROLE_IMPLEMENTS
-  shape_hash: "5ef5ac8100091cea58be6b160df087f72907540ed831bc90d3ca6b2981f79dc7"
+  shape_hash: "216d4c1cc0f97c9843e08916e4066520140a0946cd383f32314d3fba43995770"
   clause_label: "generation-masking"
 }
 
@@ -424,7 +424,7 @@ bindings {
   backend: "go"
   symbol: "github.com/greatliontech/assay.Driver.finishChosenStep"
   role: BINDING_ROLE_IMPLEMENTS
-  shape_hash: "765c4118e33c8229a6cd17b88a158fa135adcc3e933df475010ea185459c098f"
+  shape_hash: "94aaea767eea20d99271d9c5be9dab25e8e3dde56130403f3526ccf4590a0e06"
   clause_label: "generation-masking"
 }
 
@@ -435,7 +435,7 @@ bindings {
   backend: "go"
   symbol: "github.com/greatliontech/assay.Driver.executeAdaptiveSteps"
   role: BINDING_ROLE_IMPLEMENTS
-  shape_hash: "e5d3d1980714cb786d8b0bb10a53aebf008cb163cccbebc2c5c7e94f0da842cb"
+  shape_hash: "6d320b8a79ead51a828464a3be2cc287da0581858f5a1b72d63c2fc865842c47"
   clause_label: "shrink-pre-drop"
 }
 
@@ -763,7 +763,7 @@ bindings {
   backend: "go"
   symbol: "github.com/greatliontech/assay.Driver.executeSequence"
   role: BINDING_ROLE_IMPLEMENTS
-  shape_hash: "5ef5ac8100091cea58be6b160df087f72907540ed831bc90d3ca6b2981f79dc7"
+  shape_hash: "216d4c1cc0f97c9843e08916e4066520140a0946cd383f32314d3fba43995770"
 }
 
 bindings {

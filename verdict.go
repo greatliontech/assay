@@ -144,25 +144,29 @@ const (
 //   - sawUnexpectedGoexit: whether any runtime.Goexit frame inside the caller's
 //     scope was invoked by a frame other than (*T).exitIntentional.
 func inspectScopeUnwind(unwoundDepths *[]int, scopeFunc string) (topIsPanic, sawUnexpectedGoexit bool) {
-	frames := collectExpandedFrames(3)
+	funcs := make([]string, 0, 32)
+	walkStackFramesFrom(3, func(fr runtime.Frame) bool {
+		funcs = append(funcs, fr.Function)
+		return true
+	})
 	seenUnwinder := false
-	for i, fr := range frames {
-		if fr.Function == "runtime.gopanic" {
+	for i, fn := range funcs {
+		if fn == "runtime.gopanic" {
 			if !seenUnwinder {
 				seenUnwinder = true
 				topIsPanic = true
 			}
 			continue
 		}
-		if fr.Function == "runtime.Goexit" {
+		if fn == "runtime.Goexit" {
 			seenUnwinder = true
-			if i+1 < len(frames) && frames[i+1].Function != exitIntentionalFunc {
+			if i+1 < len(funcs) && funcs[i+1] != exitIntentionalFunc {
 				sawUnexpectedGoexit = true
 			}
 			continue
 		}
-		if fr.Function == scopeFunc {
-			depth := len(frames) - i
+		if fn == scopeFunc {
+			depth := len(funcs) - i
 			if unwoundDepths != nil {
 				if slices.Contains(*unwoundDepths, depth) {
 					continue

@@ -281,50 +281,11 @@ func Alphabet(chars string) RuneOption {
 // Panics on empty tables, any nil table, any Stride == 0 entry, or an empty
 // legal scalar union.
 func RuneTable(tables ...*unicode.RangeTable) RuneOption {
-	if len(tables) == 0 {
-		panic("assay: RuneTable requires at least one RangeTable")
+	alpha, errMsg := ir.TryFromRuneTables(tables...)
+	if errMsg != "" {
+		panic("assay: " + errMsg)
 	}
-	hasLegalScalar := false
-	for _, rt := range tables {
-		if rt == nil {
-			panic("assay: RuneTable received nil RangeTable")
-		}
-		for _, r16 := range rt.R16 {
-			if r16.Stride == 0 {
-				panic("assay: RuneTable received Range16 with Stride == 0")
-			}
-			if rangeContainsValidScalar(uint32(r16.Lo), uint32(r16.Hi), uint32(r16.Stride)) {
-				hasLegalScalar = true
-			}
-		}
-		for _, r32 := range rt.R32 {
-			if r32.Stride == 0 {
-				panic("assay: RuneTable received Range32 with Stride == 0")
-			}
-			if rangeContainsValidScalar(r32.Lo, r32.Hi, r32.Stride) {
-				hasLegalScalar = true
-			}
-		}
-	}
-	if !hasLegalScalar {
-		panic("assay: RuneTable produced empty legal scalar union")
-	}
-	return runeAlphaOpt{alpha: ir.FromRuneTables(tables...)}
-}
-
-func rangeContainsValidScalar(lo, hi, stride uint32) bool {
-	if lo > hi {
-		return false
-	}
-	if lo <= 0xD7FF {
-		return true
-	}
-	firstAfter := uint64(lo)
-	if lo < 0xE000 {
-		steps := (uint64(0xE000-lo) + uint64(stride) - 1) / uint64(stride)
-		firstAfter = uint64(lo) + steps*uint64(stride)
-	}
-	return firstAfter <= uint64(hi) && firstAfter <= uint64(unicode.MaxRune)
+	return runeAlphaOpt{alpha: alpha}
 }
 
 func resolveLenOptions(caller string, opts []LenOption) choicetree.LenDist {

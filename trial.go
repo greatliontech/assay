@@ -110,9 +110,14 @@ type T struct {
 	drawCalls      int
 	recSpanDepth   int
 	spanKindStack  []ir.SpanKind
+	spanKindBuf    [16]ir.SpanKind
+	choiceScratch  []uint32
+	choiceBuf      [16]uint32
 	captureDraws   bool
 	capturedDraws  []capturedDraw
 	shrinkRejected bool
+	bodyNormal     bool
+	cleanupAborted bool
 
 	// Per-trial state-machine driver accounting and nested unwind frame tracking.
 	driverPhases       []rawDriverPhase
@@ -698,14 +703,13 @@ func (t *T) enterUnwindScope(scopeFunc string) {
 	if len(t.unwoundScopeDepths) == 0 {
 		return
 	}
-	frames := collectExpandedFrames(3)
 	curDepth := 0
-	for i, fr := range frames {
-		if fr.Function == scopeFunc {
-			curDepth = len(frames) - i
-			break
+	walkStackFramesFrom(3, func(fr runtime.Frame) bool {
+		if curDepth > 0 || fr.Function == scopeFunc {
+			curDepth++
 		}
-	}
+		return true
+	})
 	dst := t.unwoundScopeDepths[:0]
 	for _, d := range t.unwoundScopeDepths {
 		if d < curDepth {
@@ -797,7 +801,7 @@ func (t *T) runOneStep(fn func()) (completedNormally bool) {
 	return completedNormally
 }
 
-func (t *T) drainCleanupsRecursive(cleanupAborted *bool) {
+func (t *T) drainCleanupsRecursive() {
 	fn, ok := t.popCleanup()
 	if !ok {
 		return
@@ -805,9 +809,9 @@ func (t *T) drainCleanupsRecursive(cleanupAborted *bool) {
 	stepNormal := false
 	defer func() {
 		if !stepNormal {
-			*cleanupAborted = true
+			t.cleanupAborted = true
 		}
-		t.drainCleanupsRecursive(cleanupAborted)
+		t.drainCleanupsRecursive()
 	}()
 	stepNormal = t.runOneStep(fn)
 }
@@ -859,11 +863,12 @@ func (env *runnerEnv) runOneTrial(spec trialSpec, prop func(*T)) trialResult {
 	if spec.trackPhases {
 		anchorID = deriveTrialAnchor(env.runNonce, env.nextTrialSeq.Add(1))
 	}
-	initTape := shrink.Tape{
-		Events: make([]ir.Event, 0, 16),
-	}
-	if spec.recordMeta {
-		initTape.Meta = make([]shrink.EventMeta, 0, 16)
+	var initTape shrink.Tape
+	if spec.mode != modeMakeFuzz {
+		initTape.Events = make([]ir.Event, 0, 16)
+		if spec.recordMeta {
+			initTape.Meta = make([]shrink.EventMeta, 0, 16)
+		}
 	}
 	at := &T{
 		env:           env,
@@ -884,37 +889,37 @@ func (env *runnerEnv) runOneTrial(spec trialSpec, prop func(*T)) trialResult {
 		swarmEnabled:  spec.swarmEnabled,
 		captureDraws:  spec.captureDraws,
 	}
+	at.spanKindStack = at.spanKindBuf[:0]
+	at.choiceScratch = at.choiceBuf[:0]
 	at.active.Store(true)
 	defer at.active.Store(false)
 
-	var bodyNormal bool
-	var cleanupAborted bool
 	done := make(chan struct{})
-	go at.runTrialGoroutine(prop, done, &bodyNormal, &cleanupAborted)
+	go at.runTrialGoroutine(prop, done)
 	<-done
 
-	return at.finalizeTrial(bodyNormal && !cleanupAborted)
+	return at.finalizeTrial(at.bodyNormal && !at.cleanupAborted)
 }
 
-func (t *T) runTrialLifecycle(prop func(*T), bodyNormal, cleanupAborted *bool) {
+func (t *T) runTrialLifecycle(prop func(*T)) {
 	defer func() {
 		t.cancelContextForCleanup()
-		t.drainCleanupsRecursive(cleanupAborted)
+		t.drainCleanupsRecursive()
 	}()
-	*bodyNormal = t.runOneStep(func() {
+	t.bodyNormal = t.runOneStep(func() {
 		prop(t)
 	})
 }
 
-func (t *T) runTrialGoroutine(prop func(*T), done chan<- struct{}, bodyNormal, cleanupAborted *bool) {
+func (t *T) runTrialGoroutine(prop func(*T), done chan<- struct{}) {
 	defer close(done)
 	if t.trialAnchor != 0 {
 		runWithTrialAnchor(t.trialAnchor, func() {
-			t.runTrialLifecycle(prop, bodyNormal, cleanupAborted)
+			t.runTrialLifecycle(prop)
 		})
 		return
 	}
-	t.runTrialLifecycle(prop, bodyNormal, cleanupAborted)
+	t.runTrialLifecycle(prop)
 }
 
 func (t *T) finalizeTrial(completedNormally bool) trialResult {

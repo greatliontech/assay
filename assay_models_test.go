@@ -4578,60 +4578,74 @@ func TestFilterRollbackPreservationDiscardTaintAndDriverSeamModels(t *testing.T)
 			t.Fatalf("popped unwoundScopeDepths was not pruned; Filter skipped itself and leaked:\n%s", msgPrunePopped)
 		}
 
-		// Nested Filter inside defer of raw-Goexit outer Filter: inner Filter's Discard MUST roll back
-		// inner telemetry while outer Filter MUST skip inner's dead filterRetry frame, detect outer's
-		// raw runtime.Goexit(), and preserve outer's failing-attempt diagnostics and telemetry!
-		spyNestedTwoFilters := newSpyTB(t, "TestNestedFilterInnerDiscardInsideOuterGoexitDeferPreservesOuter")
-		stNestedTwoFilters := Check(spyNestedTwoFilters, func(at *T) {
-			v := Range(0, 10).Draw(at, "v")
-			if v < 6 {
-				return
+		// Nested Filter inside defer of raw-Goexit outer Filter, both standalone and paired with an
+		// earlier-registered sibling passing-Filter defer executing 2nd in LIFO order on top of
+		// inner's unpopped Goexit frame (curDepth > d in enterUnwindScope): inner Filter's Discard
+		// MUST roll back inner telemetry while outer Filter MUST retain and skip inner's dead
+		// filterRetry frame, detect outer's raw runtime.Goexit(), and preserve outer's failing-attempt
+		// diagnostics and telemetry!
+		for _, withSiblingPassDefer := range []bool{false, true} {
+			name := "TestNestedFilterInnerDiscardInsideOuterGoexitDeferPreservesOuter"
+			if withSiblingPassDefer {
+				name += "_WithTrailingSiblingPassDefer"
 			}
-			_ = Custom(func(outer *T) int {
-				outer.Log("outer-filter-preserved-log")
-				outer.Verdict("outer-filter-preserved-verdict")
-				outer.Event("outer_filter_preserved_lbl")
-				outer.Target("outer_filter_preserved_tgt", 42)
-				outer.OnFailure(func() string { return "OUTER_FILTER_PRESERVED_ONFAIL" })
-				m, s := 0, 0
-				deferTickDrv.Run(outer, &m, &s)
-				defer func() {
-					_ = Custom(func(inner *T) int {
-						inner.Log("inner-filter-rolled-back-log")
-						inner.Verdict("inner-filter-rolled-back-verdict")
-						inner.Event("inner_filter_rolled_back_lbl")
-						inner.Target("inner_filter_rolled_back_tgt", 99)
-						inner.OnFailure(func() string { return "INNER_FILTER_ROLLED_BACK_ONFAIL" })
-						inner.Discard("inner-filter-disc")
-						return 0
-					}).Filter(func(int) bool { return true }).Draw(outer, "inner_f")
-				}()
-				runtime.Goexit()
-				return 1
-			}).Filter(func(int) bool { return true }).Draw(at, "outer_f")
-		}, WithChecks(20), WithSeed(89), WithEnv(nil))
-		msgNestedTwoFilters := spyNestedTwoFilters.requireFail(t, spyFailProperty,
-			"unexpected runtime.Goexit()",
-			"draw v = 6",
-			"outer-filter-preserved-log",
-			"OUTER_FILTER_PRESERVED_ONFAIL",
-			"DeferTick.Call()",
-		)
-		if strings.Contains(msgNestedTwoFilters, "inner-filter-rolled-back-log") ||
-			strings.Contains(msgNestedTwoFilters, "INNER_FILTER_ROLLED_BACK_ONFAIL") {
-			t.Fatalf("nested inner Filter Discard leaked rolled-back diagnostics:\n%s", msgNestedTwoFilters)
-		}
-		if stNestedTwoFilters.Labels["outer_filter_preserved_lbl"] != 1 || stNestedTwoFilters.Labels["inner_filter_rolled_back_lbl"] != 0 {
-			t.Fatalf("nested Filter Labels = %v, want outer_filter_preserved_lbl:1 only", stNestedTwoFilters.Labels)
-		}
-		if stNestedTwoFilters.Targets["outer_filter_preserved_tgt"] != 42 {
-			t.Fatalf("nested Filter Targets = %v, want outer_filter_preserved_tgt:42", stNestedTwoFilters.Targets)
-		}
-		if _, leaked := stNestedTwoFilters.Targets["inner_filter_rolled_back_tgt"]; leaked {
-			t.Fatalf("nested Filter leaked inner_filter_rolled_back_tgt: %v", stNestedTwoFilters.Targets)
-		}
-		if stNestedTwoFilters.Driver.Executed["DeferTick"] != 1 {
-			t.Fatalf("nested Filter Driver = %+v, want DeferTick:1", stNestedTwoFilters.Driver)
+			spyNestedTwoFilters := newSpyTB(t, name)
+			stNestedTwoFilters := Check(spyNestedTwoFilters, func(at *T) {
+				v := Range(0, 10).Draw(at, "v")
+				if v < 6 {
+					return
+				}
+				_ = Custom(func(outer *T) int {
+					outer.Log("outer-filter-preserved-log")
+					outer.Verdict("outer-filter-preserved-verdict")
+					outer.Event("outer_filter_preserved_lbl")
+					outer.Target("outer_filter_preserved_tgt", 42)
+					outer.OnFailure(func() string { return "OUTER_FILTER_PRESERVED_ONFAIL" })
+					m, s := 0, 0
+					deferTickDrv.Run(outer, &m, &s)
+					if withSiblingPassDefer {
+						defer func() {
+							_ = Just(1).Filter(func(int) bool { return true }).Draw(outer, "sibling_pass_f")
+						}()
+					}
+					defer func() {
+						_ = Custom(func(inner *T) int {
+							inner.Log("inner-filter-rolled-back-log")
+							inner.Verdict("inner-filter-rolled-back-verdict")
+							inner.Event("inner_filter_rolled_back_lbl")
+							inner.Target("inner_filter_rolled_back_tgt", 99)
+							inner.OnFailure(func() string { return "INNER_FILTER_ROLLED_BACK_ONFAIL" })
+							inner.Discard("inner-filter-disc")
+							return 0
+						}).Filter(func(int) bool { return true }).Draw(outer, "inner_f")
+					}()
+					runtime.Goexit()
+					return 1
+				}).Filter(func(int) bool { return true }).Draw(at, "outer_f")
+			}, WithChecks(20), WithSeed(89), WithEnv(nil))
+			msgNestedTwoFilters := spyNestedTwoFilters.requireFail(t, spyFailProperty,
+				"unexpected runtime.Goexit()",
+				"draw v = 6",
+				"outer-filter-preserved-log",
+				"OUTER_FILTER_PRESERVED_ONFAIL",
+				"DeferTick.Call()",
+			)
+			if strings.Contains(msgNestedTwoFilters, "inner-filter-rolled-back-log") ||
+				strings.Contains(msgNestedTwoFilters, "INNER_FILTER_ROLLED_BACK_ONFAIL") {
+				t.Fatalf("nested inner Filter Discard (sibling=%v) leaked rolled-back diagnostics:\n%s", withSiblingPassDefer, msgNestedTwoFilters)
+			}
+			if stNestedTwoFilters.Labels["outer_filter_preserved_lbl"] != 1 || stNestedTwoFilters.Labels["inner_filter_rolled_back_lbl"] != 0 {
+				t.Fatalf("nested Filter (sibling=%v) Labels = %v, want outer_filter_preserved_lbl:1 only", withSiblingPassDefer, stNestedTwoFilters.Labels)
+			}
+			if stNestedTwoFilters.Targets["outer_filter_preserved_tgt"] != 42 {
+				t.Fatalf("nested Filter (sibling=%v) Targets = %v, want outer_filter_preserved_tgt:42", withSiblingPassDefer, stNestedTwoFilters.Targets)
+			}
+			if _, leaked := stNestedTwoFilters.Targets["inner_filter_rolled_back_tgt"]; leaked {
+				t.Fatalf("nested Filter (sibling=%v) leaked inner_filter_rolled_back_tgt: %v", withSiblingPassDefer, stNestedTwoFilters.Targets)
+			}
+			if stNestedTwoFilters.Driver.Executed["DeferTick"] != 1 {
+				t.Fatalf("nested Filter (sibling=%v) Driver = %+v, want DeferTick:1", withSiblingPassDefer, stNestedTwoFilters.Driver)
+			}
 		}
 
 		// (b) Inner-attempt Discard unwinding into panicking, Error-reporting, or Fatal-reporting defer,

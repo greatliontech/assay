@@ -762,11 +762,11 @@ func (drv *Driver[M, S]) evalEligibility(t *T, m *M, eligWeights []uint32) (elig
 func (drv *Driver[M, S]) finishChosenStep(
 	t *T,
 	m *M,
+	s S,
 	phaseIdx, opIdx int,
-	ownChecks bool,
+	plan *Plan[M, S],
 	checkScratch []func(*T, S),
 	onChosenStep func(drawnStep[M, S]),
-	onStep func(bound boundStep[S], postChecks []func(*T, S)),
 ) {
 	op := drv.ops[opIdx]
 	t.pushSpan(ir.SpanBranch, drv.opTags[opIdx], shrink.EventMeta{})
@@ -778,25 +778,35 @@ func (drv *Driver[M, S]) finishChosenStep(
 		onChosenStep(drawn)
 	}
 	bound := drawn.bindModel(m)
-	var dst []func(*T, S)
-	if !ownChecks {
-		dst = checkScratch[:0]
+	if plan != nil {
+		postChecks := drv.snapshotInvariantsInto(nil, m)
+		t.noteDriverStepExecuted(phaseIdx, op.opName())
+		plan.steps = append(plan.steps, Step[M, S]{
+			bound:      bound,
+			postChecks: postChecks,
+		})
+		return
 	}
-	postChecks := drv.snapshotInvariantsInto(dst, m)
+	postChecks := drv.snapshotInvariantsInto(checkScratch[:0], m)
 	t.noteDriverStepExecuted(phaseIdx, op.opName())
-	onStep(bound, postChecks)
+	runWithExecutorTB(t, func(et *T) {
+		bound.execStep(et, s)
+		for _, chk := range postChecks {
+			chk(et, s)
+		}
+	})
 }
 
 func (drv *Driver[M, S]) executeAdaptiveSteps(
 	t *T,
 	m *M,
+	s S,
 	phaseIdx, minSteps, maxSteps int,
-	eligWeights []uint32,
-	ownChecks bool,
-	checkScratch []func(*T, S),
+	plan *Plan[M, S],
 	onChosenStep func(drawnStep[M, S]),
-	onStep func(bound boundStep[S], postChecks []func(*T, S)),
 ) {
+	eligWeights := make([]uint32, len(drv.ops))
+	var checkScratch [4]func(*T, S)
 	lenEventIdx := -1
 	n := minSteps
 	if minSteps < maxSteps {
@@ -823,7 +833,7 @@ func (drv *Driver[M, S]) executeAdaptiveSteps(
 				if eligCount > 1 {
 					t.recordChoiceEvent(uint64(firstIdx), eligWeights)
 				}
-				drv.finishChosenStep(t, m, phaseIdx, firstIdx, ownChecks, checkScratch, onChosenStep, onStep)
+				drv.finishChosenStep(t, m, s, phaseIdx, firstIdx, plan, checkScratch[:], onChosenStep)
 				(*executed)++
 			}
 			return
@@ -851,7 +861,7 @@ func (drv *Driver[M, S]) executeAdaptiveSteps(
 			if eligCount > 1 {
 				t.recordChoiceEvent(recOpIdx, eligWeights)
 			}
-			drv.finishChosenStep(t, m, phaseIdx, int(recOpIdx), ownChecks, checkScratch, onChosenStep, onStep)
+			drv.finishChosenStep(t, m, s, phaseIdx, int(recOpIdx), plan, checkScratch[:], onChosenStep)
 			(*executed)++
 			haveElig = false
 		}
@@ -870,24 +880,38 @@ func (drv *Driver[M, S]) executeAdaptiveSteps(
 func (drv *Driver[M, S]) executeSequence(
 	t *T,
 	m *M,
+	s S,
 	layers []driverLayerID,
-	ownChecks bool,
-	onInit func([]func(*T, S)),
+	plan *Plan[M, S],
 	onChosenStep func(drawnStep[M, S]),
-	onStep func(bound boundStep[S], postChecks []func(*T, S)),
 ) {
 	if t.mode == modeMustExhaust && drv.cfg.swarm {
 		t.failContract("Driver configured with WithSwarm() cannot be used under MustExhaust")
 		return
 	}
 	var checkBuf [4]func(*T, S)
-	var initDst []func(*T, S)
-	if !ownChecks {
-		initDst = checkBuf[:0]
-	}
 	phaseIdx := t.noteDriverPhase("", layers, drv.cfg.maxSteps)
-	onInit(drv.snapshotInvariantsInto(initDst, m))
+	if plan != nil {
+		plan.initChecks = drv.snapshotInvariantsInto(nil, m)
+	} else {
+		initChecks := drv.snapshotInvariantsInto(checkBuf[:0], m)
+		runWithExecutorTB(t, func(et *T) {
+			for _, chk := range initChecks {
+				chk(et, s)
+			}
+		})
+	}
 	if drv.cfg.maxSteps == 0 {
+		return
+	}
+
+	minSteps := drv.cfg.minSteps
+	maxSteps := drv.cfg.maxSteps
+	t.pushSpan(ir.SpanCollection, "", shrink.EventMeta{})
+
+	if t.mode == modeAdaptiveReplay {
+		drv.executeAdaptiveSteps(t, m, s, phaseIdx, minSteps, maxSteps, plan, onChosenStep)
+		t.popSpan()
 		return
 	}
 
@@ -897,16 +921,6 @@ func (drv *Driver[M, S]) executeSequence(
 		eligWeights = eligBuf[:len(drv.ops)]
 	} else {
 		eligWeights = make([]uint32, len(drv.ops))
-	}
-
-	minSteps := drv.cfg.minSteps
-	maxSteps := drv.cfg.maxSteps
-	t.pushSpan(ir.SpanCollection, "", shrink.EventMeta{})
-
-	if t.mode == modeAdaptiveReplay {
-		drv.executeAdaptiveSteps(t, m, phaseIdx, minSteps, maxSteps, eligWeights, ownChecks, checkBuf[:], onChosenStep, onStep)
-		t.popSpan()
-		return
 	}
 
 	lenEventIdx := -1
@@ -935,7 +949,7 @@ func (drv *Driver[M, S]) executeSequence(
 		}
 		t.pushSpan(ir.SpanAction, "", shrink.EventMeta{})
 		opIdx := int(t.chooseChoiceWithSwarm(eligWeights, drv.staticWeights, drv.instID, drv.cfg.swarm, false))
-		drv.finishChosenStep(t, m, phaseIdx, opIdx, ownChecks, checkBuf[:], onChosenStep, onStep)
+		drv.finishChosenStep(t, m, s, phaseIdx, opIdx, plan, checkBuf[:], onChosenStep)
 	}
 
 	t.popSpan()
@@ -990,24 +1004,7 @@ func (drv *Driver[M, S]) runWithLayers(t *T, m *M, s S, layers []driverLayerID) 
 		})
 	}
 
-	drv.executeSequence(t, m, layers, false,
-		func(initChecks []func(*T, S)) {
-			runWithExecutorTB(t, func(et *T) {
-				for _, chk := range initChecks {
-					chk(et, s)
-				}
-			})
-		},
-		onChosenStep,
-		func(bound boundStep[S], postChecks []func(*T, S)) {
-			runWithExecutorTB(t, func(et *T) {
-				bound.execStep(et, s)
-				for _, chk := range postChecks {
-					chk(et, s)
-				}
-			})
-		},
-	)
+	drv.executeSequence(t, m, s, layers, nil, onChosenStep)
 }
 
 // Property returns a Check property initializing a fresh model and SUT per
@@ -1063,19 +1060,9 @@ func (drv *Driver[M, S]) GenPlan(newModel func() M) *Gen[Plan[M, S]] {
 	}
 	return newGen(func(t *T) Plan[M, S] {
 		m := newModel()
+		var zeroS S
 		var plan Plan[M, S]
-		drv.executeSequence(t, &m, planLayers, true,
-			func(initChecks []func(*T, S)) {
-				plan.initChecks = initChecks
-			},
-			nil,
-			func(bound boundStep[S], postChecks []func(*T, S)) {
-				plan.steps = append(plan.steps, Step[M, S]{
-					bound:      bound,
-					postChecks: postChecks,
-				})
-			},
-		)
+		drv.executeSequence(t, &m, zeroS, planLayers, &plan, nil)
 		return plan
 	})
 }
