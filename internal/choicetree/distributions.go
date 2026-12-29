@@ -25,16 +25,6 @@ const (
 	DistUniform
 )
 
-// int64ToU64 maps signed int64 order-preservingly into uint64.
-func int64ToU64(v int64) uint64 {
-	return uint64(v) ^ (uint64(1) << 63)
-}
-
-// u64ToInt64 is the exact inverse of int64ToU64.
-func u64ToInt64(u uint64) int64 {
-	return int64(u ^ (uint64(1) << 63))
-}
-
 func appendUniqueU64(dst []uint64, v, lo, hi uint64) []uint64 {
 	if v < lo || v > hi {
 		return dst
@@ -57,9 +47,9 @@ func IntBoundaryTable(minV, maxV, target int64) []uint64 {
 }
 
 func appendIntBoundaries(out []uint64, minV, maxV, target int64) []uint64 {
-	lo := int64ToU64(minV)
-	hi := int64ToU64(maxV)
-	out = appendUniqueU64(out, int64ToU64(target), lo, hi)
+	lo := ir.Int64ToOrderU64(minV)
+	hi := ir.Int64ToOrderU64(maxV)
+	out = appendUniqueU64(out, ir.Int64ToOrderU64(target), lo, hi)
 	out = appendUniqueU64(out, lo, lo, hi)
 	out = appendUniqueU64(out, hi, lo, hi)
 	for _, c := range [...]int64{
@@ -68,7 +58,7 @@ func appendIntBoundaries(out []uint64, minV, maxV, target int64) []uint64 {
 		math.MaxInt16, math.MinInt16,
 		math.MaxInt32, math.MinInt32,
 	} {
-		out = appendUniqueU64(out, int64ToU64(c), lo, hi)
+		out = appendUniqueU64(out, ir.Int64ToOrderU64(c), lo, hi)
 	}
 	mid := lo + (hi-lo)/2
 	out = appendUniqueU64(out, mid, lo, hi)
@@ -374,8 +364,7 @@ func SampleRune(rng *rand.Rand, alpha ir.RuneAlphabet) rune {
 	switch alpha.Mode {
 	case ir.RuneModeAdversarialUTF8:
 		if rng.IntN(10) < 7 {
-			pool := ir.AdversarialRunes()
-			return pool[rng.IntN(len(pool))]
+			return ir.AdversarialRuneAt(rng.IntN(ir.AdversarialRuneCount))
 		}
 		return alpha.At(rng.Uint64N(alpha.Len()))
 	case ir.RuneModeUTF8:
@@ -389,8 +378,7 @@ func SampleRune(rng *rand.Rand, alpha ir.RuneAlphabet) rune {
 			return rune(0x0080 + rng.IntN(0x0800-0x0080))
 		case roll < 80:
 			// Curated Unicode boundaries / controls / Cf / Mn / 4-byte scalars
-			pool := ir.AdversarialRunes()
-			return pool[rng.IntN(len(pool))]
+			return ir.AdversarialRuneAt(rng.IntN(ir.AdversarialRuneCount))
 		default:
 			// Full uniform 1,112,064 scalar space
 			return alpha.At(rng.Uint64N(alpha.Len()))

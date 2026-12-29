@@ -264,16 +264,7 @@ func (w *WalkCursor) ChooseBool(p float64) (bool, error) {
 // automatically serve as fallback if all Swarm-enabled arms at this node are
 // already exhausted. Single positive-weight domains emit zero ChoiceTree steps.
 func (w *WalkCursor) ChooseChoice(baseWeights []uint32, swarmEnabled []bool, recDepth int) (uint64, error) {
-	posArms := 0
-	firstPos := -1
-	for i, wt := range baseWeights {
-		if wt > 0 {
-			if firstPos < 0 {
-				firstPos = i
-			}
-			posArms++
-		}
-	}
+	firstPos, posArms := ir.PositiveArms(baseWeights)
 	if posArms == 0 {
 		return 0, ErrDomainExhausted
 	}
@@ -281,20 +272,12 @@ func (w *WalkCursor) ChooseChoice(baseWeights []uint32, swarmEnabled []bool, rec
 		return uint64(firstPos), nil
 	}
 	w.nodeDepth++
-	domHi := uint64(len(baseWeights) - 1)
 
 	var chosen uint64
 	picked := false
 	if w.hasActiveHint() {
 		if hc, ok := w.hint.HintChoice(baseWeights); ok {
-			cand := min(hc, domHi)
-			if cand <= uint64(firstPos) {
-				cand = uint64(firstPos)
-			} else {
-				for baseWeights[cand] == 0 {
-					cand--
-				}
-			}
+			cand, _ := ir.ClampChoiceArm(hc, baseWeights)
 			if !w.isKeyExhausted(ChoiceKey(cand), false) {
 				chosen = cand
 				picked = true
@@ -372,7 +355,7 @@ func (w *WalkCursor) ChooseChoice(baseWeights []uint32, swarmEnabled []bool, rec
 	w.advance(prefixStep{
 		key:     ChoiceKey(chosen),
 		domLo:   0,
-		domHi:   domHi,
+		domHi:   uint64(len(baseWeights) - 1),
 		zeroOff: zeroOff,
 		zeroLen: zeroLen,
 		finite:  true,
@@ -525,16 +508,16 @@ func (w *WalkCursor) ChooseInt(minV, maxV, target int64, dist NumDist) (int64, e
 	var hasHint bool
 	if w.hasActiveHint() {
 		if hv, ok := w.hint.HintInt(minV, maxV); ok {
-			hintU = int64ToU64(hv)
+			hintU = ir.Int64ToOrderU64(hv)
 			hasHint = true
 		}
 	}
-	lo := int64ToU64(minV)
-	hi := int64ToU64(maxV)
+	lo := ir.Int64ToOrderU64(minV)
+	hi := ir.Int64ToOrderU64(maxV)
 	var sampleFn func(*rand.Rand) uint64
 	var bounds []uint64
 	if dist == DistBiased {
-		tU := int64ToU64(target)
+		tU := ir.Int64ToOrderU64(target)
 		sampleFn = func(r *rand.Rand) uint64 { return SampleBiasedU64(r, lo, hi, tU) }
 		if w.inBoundaryPhase() {
 			bounds = appendIntBoundaries(w.boundBuf[:0], minV, maxV, target)
@@ -544,7 +527,7 @@ func (w *WalkCursor) ChooseInt(minV, maxV, target int64, dist NumDist) (int64, e
 	if err != nil {
 		return 0, err
 	}
-	return u64ToInt64(u), nil
+	return ir.OrderU64ToInt64(u), nil
 }
 
 // ChooseUint draws an unexhausted unsigned uint64 in [minV, maxV].

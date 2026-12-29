@@ -249,18 +249,18 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 	// Exact ordered membership of IntBoundaryTable and UintBoundaryTable (including mid).
 	ib := IntBoundaryTable(math.MinInt64, math.MaxInt64, 0)
 	wantIB := []uint64{
-		int64ToU64(0),
-		int64ToU64(math.MinInt64), int64ToU64(math.MaxInt64),
-		int64ToU64(1), int64ToU64(-1), int64ToU64(2), int64ToU64(-2),
-		int64ToU64(math.MaxInt8), int64ToU64(math.MinInt8),
-		int64ToU64(math.MaxInt16), int64ToU64(math.MinInt16),
-		int64ToU64(math.MaxInt32), int64ToU64(math.MinInt32),
+		ir.Int64ToOrderU64(0),
+		ir.Int64ToOrderU64(math.MinInt64), ir.Int64ToOrderU64(math.MaxInt64),
+		ir.Int64ToOrderU64(1), ir.Int64ToOrderU64(-1), ir.Int64ToOrderU64(2), ir.Int64ToOrderU64(-2),
+		ir.Int64ToOrderU64(math.MaxInt8), ir.Int64ToOrderU64(math.MinInt8),
+		ir.Int64ToOrderU64(math.MaxInt16), ir.Int64ToOrderU64(math.MinInt16),
+		ir.Int64ToOrderU64(math.MaxInt32), ir.Int64ToOrderU64(math.MinInt32),
 	}
 	if !slices.Equal(ib, wantIB) {
 		t.Fatalf("IntBoundaryTable full range = %v, want %v", ib, wantIB)
 	}
 	ibMid := IntBoundaryTable(100, 300, 100)
-	wantIBMid := []uint64{int64ToU64(100), int64ToU64(300), int64ToU64(math.MaxInt8), int64ToU64(200)}
+	wantIBMid := []uint64{ir.Int64ToOrderU64(100), ir.Int64ToOrderU64(300), ir.Int64ToOrderU64(math.MaxInt8), ir.Int64ToOrderU64(200)}
 	if !slices.Equal(ibMid, wantIBMid) {
 		t.Fatalf("IntBoundaryTable(100,300,100) = %v, want %v", ibMid, wantIBMid)
 	}
@@ -1384,5 +1384,45 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 	bTab := LenBoundaryTable(10, 20, LenBoundary)
 	if !slices.Equal(bTab, []uint64{10, 20, 11, 19, 15}) {
 		t.Fatalf("LenBoundaryTable(10, 20, LenBoundary) = %v, want [10 20 11 19 15]", bTab)
+	}
+
+	// SampleRune across AdversarialUTF8Alphabet and UTF8Alphabet executes with zero heap allocations
+	// and reaches every entry in [0, ir.AdversarialRuneCount).
+	advAlpha := ir.AdversarialUTF8Alphabet()
+	utf8Alpha := ir.UTF8Alphabet()
+	rngRuneAlloc := rand.New(rand.NewPCG(7, 13))
+	var runeSink rune
+	if allocs := testing.AllocsPerRun(100, func() {
+		for range 16 {
+			runeSink ^= SampleRune(rngRuneAlloc, advAlpha)
+			runeSink ^= SampleRune(rngRuneAlloc, utf8Alpha)
+		}
+	}); allocs != 0 {
+		t.Fatalf("SampleRune(AdversarialUTF8/UTF8) allocated %.2f objects/run (sink=%U), want 0", allocs, runeSink)
+	}
+
+	advIndex := make(map[rune]int, ir.AdversarialRuneCount)
+	for i := range ir.AdversarialRuneCount {
+		advIndex[ir.AdversarialRuneAt(i)] = i
+	}
+	var seenAdvMode, seenUTF8Mode [ir.AdversarialRuneCount]bool
+	seenAdvCount, seenUTF8Count := 0, 0
+	for range 1500 {
+		if idx, ok := advIndex[SampleRune(rngRuneAlloc, advAlpha)]; ok && !seenAdvMode[idx] {
+			seenAdvMode[idx] = true
+			seenAdvCount++
+		}
+	}
+	for range 5000 {
+		if idx, ok := advIndex[SampleRune(rngRuneAlloc, utf8Alpha)]; ok && !seenUTF8Mode[idx] {
+			seenUTF8Mode[idx] = true
+			seenUTF8Count++
+		}
+	}
+	if seenAdvCount != ir.AdversarialRuneCount {
+		t.Fatalf("SampleRune(AdversarialUTF8) reached %d/%d adversarial runes", seenAdvCount, ir.AdversarialRuneCount)
+	}
+	if seenUTF8Count != ir.AdversarialRuneCount {
+		t.Fatalf("SampleRune(UTF8) reached %d/%d adversarial runes", seenUTF8Count, ir.AdversarialRuneCount)
 	}
 }

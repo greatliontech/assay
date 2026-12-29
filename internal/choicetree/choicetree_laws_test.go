@@ -4,6 +4,8 @@ import (
 	"math"
 	"math/rand/v2"
 	"testing"
+
+	"github.com/greatliontech/assay/internal/ir"
 )
 
 // Universal structural and algebraic laws for IntervalSet and Patricia ChoiceTree.
@@ -151,12 +153,12 @@ func TestPatriciaNodeBoundAndZeroDuplicatesLaw(t *testing.T) {
 func TestInt64OrderPreservingBijectionLaw(t *testing.T) {
 	vals := []int64{math.MinInt64, math.MinInt64 + 1, -1000, -2, -1, 0, 1, 2, 1000, math.MaxInt64 - 1, math.MaxInt64}
 	for i, v := range vals {
-		u := int64ToU64(v)
-		if back := u64ToInt64(u); back != v {
+		u := ir.Int64ToOrderU64(v)
+		if back := ir.OrderU64ToInt64(u); back != v {
 			t.Fatalf("round-trip failed for %d: got %d", v, back)
 		}
-		if i > 0 && !(int64ToU64(vals[i-1]) < u) {
-			t.Fatalf("order violation: %d (%x) !< %d (%x)", vals[i-1], int64ToU64(vals[i-1]), v, u)
+		if i > 0 && !(ir.Int64ToOrderU64(vals[i-1]) < u) {
+			t.Fatalf("order violation: %d (%x) !< %d (%x)", vals[i-1], ir.Int64ToOrderU64(vals[i-1]), v, u)
 		}
 	}
 }
