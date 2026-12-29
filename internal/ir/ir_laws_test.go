@@ -288,4 +288,104 @@ func TestPrimitiveHelperCrossAPILaws(t *testing.T) {
 			t.Fatalf("AdversarialRuneAt(%d) = %U, want %U", i, got, advSlice[i])
 		}
 	}
+
+	// 5. StripClosureSuffix and EnclosingFuncHash universal idempotence and
+	// multi-segment inlined-closure resolution laws across corpus and random symbols.
+	assertSymbolIdempotence := func(sym string) {
+		stripped := StripClosureSuffix(sym)
+		if twice := StripClosureSuffix(stripped); twice != stripped {
+			t.Fatalf("StripClosureSuffix not idempotent on %q: once=%q twice=%q", sym, stripped, twice)
+		}
+		h1 := EnclosingFuncHash(sym)
+		h2 := EnclosingFuncHash(stripped)
+		if h1 != h2 || h1 != HashIdentity(stripped) {
+			t.Fatalf("EnclosingFuncHash mismatch on %q (stripped %q): h1=%x h2=%x want=%x",
+				sym, stripped, h1, h2, HashIdentity(stripped))
+		}
+	}
+
+	corpusSymbols := []string{
+		"",
+		"pkg.",
+		"pkg.func1",
+		"main.TestMain.func1",
+		"example.com/p.glob..func1",
+		"example.com/p.glob.-range1",
+		"example.com/p.glob.",
+		"example.com/p.TestA.glob..func1",
+		"example.com/p.(*Suite).func1",
+		"example.com/p.(*Suite).func1.2",
+		"example.com/p.(*Suite).Method-fm.func1",
+		"example.com/p.TestFoo.func1.h1.h2.1",
+		"example.com/p.(*Suite).TestFoo.func1.inlinedHelper.1",
+		"example.com/p.TestFoo.func1.(*Helper[int]).func1.1",
+		"example.com/p.TestFoo.func1.genHelper[other.com/q.Type].1",
+		"example.com/p.GenFn[...]/[...].func1",
+		"example.com/p.(*Box[struct{ X int \"a\\\")b\" }]).TestA.func1",
+		"example.com/p.().TestA.func1",
+		"example.com/p.(*Suite).(bad).func1",
+		"example.com/p.Gen[unclosed.func1",
+		"example.com/p.TestA.func1-notrange",
+		"example.com/p.-range1",
+		"example.com/p.)bad.func1",
+	}
+	for _, sym := range corpusSymbols {
+		assertSymbolIdempotence(sym)
+	}
+
+	pkgs := []string{"p", "main", "example.com/a/b", "gopkg.in/yaml%2ev3"}
+	outerSyms := []string{
+		"TestOuter",
+		"glob.",
+		"(*Suite).TestOuter",
+		"(*Box[a/b]).Run",
+		"GenOuter[other.com/q.Type]",
+		"Elided[...]/[...]",
+	}
+	midSyms := []string{
+		"helperA",
+		"(*Helper[int]).func1",
+		"(*Suite).Method-fm",
+		"genMid[struct{ X int \"a)b\" }]",
+		"midElided[...]/[...]",
+	}
+	suffixAtoms := []string{"", ".func1", ".func0", ".1", ".29", "-range1", ".deferwrap2", ".gowrap3"}
+	for range 512 {
+		pkg := pkgs[rng.IntN(len(pkgs))]
+		outer := outerSyms[rng.IntN(len(outerSyms))]
+		outerSuf := suffixAtoms[rng.IntN(len(suffixAtoms))]
+		if outer == "glob." && outerSuf == "" {
+			outerSuf = ".func1"
+		}
+		chain := pkg + "." + outer + outerSuf
+		depth := rng.IntN(4)
+		wantInner := outer
+		for range depth {
+			mid := midSyms[rng.IntN(len(midSyms))]
+			midSuf := suffixAtoms[rng.IntN(len(suffixAtoms))]
+			chain += "." + mid + midSuf
+			wantInner = mid
+		}
+		finalSuf := suffixAtoms[1+rng.IntN(len(suffixAtoms)-1)]
+		composed := chain + finalSuf
+		want := pkg + "." + wantInner
+		if got := StripClosureSuffix(composed); got != want {
+			t.Fatalf("StripClosureSuffix(%q) = %q, want %q", composed, got, want)
+		}
+		assertSymbolIdempotence(composed)
+	}
+
+	fragments := []string{
+		"p", "a/b", ".", "..", "/", ":", "-", "(", ")", "[", "]", "/[",
+		`"a)b"`, `"a\"b"`, "glob.", "func", "func1", ".func2", ".1",
+		"-range1", "-fm", ".deferwrap1", ".gowrap1", "(*S)", "Gen[T]",
+	}
+	for range 512 {
+		parts := 1 + rng.IntN(10)
+		var b []byte
+		for range parts {
+			b = append(b, fragments[rng.IntN(len(fragments))]...)
+		}
+		assertSymbolIdempotence(string(b))
+	}
 }

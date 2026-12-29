@@ -942,7 +942,7 @@ func TestStripClosureSuffixAndRunFlagModels(t *testing.T) {
 		{"example.com/p.TestA.gowrap9", "example.com/p.TestA"},
 		{"example.com/p.TestA.func1-range2.deferwrap3.gowrap4.5", "example.com/p.TestA"},
 		// Receiver methods (preserving method names matching closure keywords!), %2e-escaped dotted import paths,
-		// init.0 blocks, and Go 1.25 generic shape/elision names.
+		// init.0 blocks, and generic shape/elision names.
 		{"example.com/p.(*Suite).TestA.func1", "example.com/p.(*Suite).TestA"},
 		{"example.com/p.(*Suite).TestA.1", "example.com/p.(*Suite).TestA"},
 		{"example.com/p.(*Suite).F.func1", "example.com/p.(*Suite).F"},
@@ -1006,10 +1006,44 @@ func TestStripClosureSuffixAndRunFlagModels(t *testing.T) {
 		{".func1.func2", ".func1.func2"},
 		{"a/.func1.func2", "a/.func1.func2"},
 		{"pkg..func1", "pkg..func1"},
+		// Inlined function, method, and generic closure chains plus parser boundary guards.
+		{"github.com/greatliontech/assay/internal/ir.TestStripClosureSuffixAndRunFlagModels.inlinedClosureProbeHelper.func3", "github.com/greatliontech/assay/internal/ir.inlinedClosureProbeHelper"},
+		{"github.com/greatliontech/assay/internal/ir.TestStripClosureSuffixAndRunFlagModels.func1.inlinedClosureProbeHelper.1", "github.com/greatliontech/assay/internal/ir.inlinedClosureProbeHelper"},
+		{"example.com/p.TestFoo.func1.h1.h2.1", "example.com/p.h2"},
+		{"example.com/p.(*Suite).TestFoo.func1.inlinedHelper.1", "example.com/p.inlinedHelper"},
+		{"example.com/p.TestFoo.func1.(*Helper[int]).func1.1", "example.com/p.(*Helper[int]).func1"},
+		{"example.com/p.TestFoo.func1.genHelper[other.com/q.Type].1", "example.com/p.genHelper[other.com/q.Type]"},
+		{"example.com/p.TestFoo-range1.inlinedHelper.func2", "example.com/p.inlinedHelper"},
+		{"example.com/p.(*Suite).Method-fm.func1", "example.com/p.(*Suite).Method-fm"},
+		{"example.com/p.(T).TestA.func1", "example.com/p.(T).TestA"},
+		{"example.com/p.glob.-range1", "example.com/p.glob."},
+		{"example.com/p.glob.func1", "example.com/p.glob"},
+		{"example.com/p.Outer.func1x.func2", "example.com/p.func1x"},
+		{"example.com/p.TestA-range1x.func1", "example.com/p.TestA-range1x"},
+		{"example.com/p.TestA.glob..func1", "example.com/p.TestA.glob..func1"},
+		{"example.com/p.().TestA.func1", "example.com/p.().TestA.func1"},
+		{"example.com/p.(*Suite).(bad).func1", "example.com/p.(*Suite).(bad).func1"},
+		{"example.com/p.(*Suite).", "example.com/p.(*Suite)."},
+		{"example.com/p.(*Suite)", "example.com/p.(*Suite)"},
+		{"pkg.", "pkg."},
+		{"example.com/p.Gen[unclosed.func1", "example.com/p.Gen[unclosed.func1"},
+		{"example.com/p.GenFn[...]/[unclosed.func1", "example.com/p.GenFn[...]/[unclosed.func1"},
+		{"p.GenFn[...]/[unclosed.func1", "p.GenFn[...]/[unclosed.func1"},
+		{"example.com/p.Fn(unclosed.func1", "example.com/p.Fn(unclosed.func1"},
+		{"example.com/p.TestA.func1-notrange", "example.com/p.TestA.func1-notrange"},
+		{"example.com/p.-range1", "example.com/p.-range1"},
+		{"example.com/p.)bad.func1", "example.com/p.)bad.func1"},
+		{"example.com/p.]bad.func1", "example.com/p.]bad.func1"},
+		{"example.com/p.Gen[int].bad/sym.func1", "example.com/p.Gen[int].bad/sym.func1"},
+		{"example.com/p.bad:sym.func1", "example.com/p.bad:sym.func1"},
 	}
 	for _, tc := range closureCases {
-		if got := StripClosureSuffix(tc.in); got != tc.want {
+		got := StripClosureSuffix(tc.in)
+		if got != tc.want {
 			t.Fatalf("StripClosureSuffix(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+		if twice := StripClosureSuffix(got); twice != got {
+			t.Fatalf("StripClosureSuffix(%q) not idempotent: %q", got, twice)
 		}
 		if gotHash, wantHash := EnclosingFuncHash(tc.in), HashIdentity(tc.want); gotHash != wantHash {
 			t.Fatalf("EnclosingFuncHash(%q) = %x, want %x", tc.in, gotHash, wantHash)
@@ -1078,9 +1112,9 @@ func TestStripClosureSuffixAndRunFlagModels(t *testing.T) {
 		}
 	}
 
-	// End-to-end real Go 1.25 runtime.CallersFrames verification across direct calls,
-	// top-level closures, inlined-into-closure helpers (which emit standalone .<digits>
-	// without .func!), range-over-func bodies, and pointer-receiver methods named func1.
+	// End-to-end live runtime.CallersFrames verification across direct calls,
+	// non-inlined helpers, inlined helpers called directly and inside outer
+	// closures, range-over-func bodies, and pointer-receiver methods named func1.
 	wantHelper := "github.com/greatliontech/assay/internal/ir.inlinedClosureProbeHelper"
 	directClosureFrame := inlinedClosureProbeHelper()
 	var inlinedIntoOuterClosureFrame string
@@ -1100,6 +1134,25 @@ func TestStripClosureSuffixAndRunFlagModels(t *testing.T) {
 			directClosureFrame, inlinedIntoOuterClosureFrame)
 	}
 
+	wantNoinlineHelper := "github.com/greatliontech/assay/internal/ir.noinlineClosureProbeHelper"
+	directNoinlineFrame := noinlineClosureProbeHelper()
+	var outerClosureNoinlineFrame string
+	func() {
+		outerClosureNoinlineFrame = noinlineClosureProbeHelper()
+	}()
+	if StripClosureSuffix(directNoinlineFrame) != wantNoinlineHelper {
+		t.Fatalf("direct noinline helper closure frame %q stripped to %q, want %q",
+			directNoinlineFrame, StripClosureSuffix(directNoinlineFrame), wantNoinlineHelper)
+	}
+	if StripClosureSuffix(outerClosureNoinlineFrame) != wantNoinlineHelper {
+		t.Fatalf("outer-closure noinline helper frame %q stripped to %q, want %q",
+			outerClosureNoinlineFrame, StripClosureSuffix(outerClosureNoinlineFrame), wantNoinlineHelper)
+	}
+	if EnclosingFuncHash(directNoinlineFrame) != EnclosingFuncHash(outerClosureNoinlineFrame) {
+		t.Fatalf("EnclosingFuncHash differed between direct (%q) and outer-closure (%q) noinline helper",
+			directNoinlineFrame, outerClosureNoinlineFrame)
+	}
+
 	var ps probeReceiverSuite
 	wantRecvFunc1 := "github.com/greatliontech/assay/internal/ir.(*probeReceiverSuite).func1"
 	if got := StripClosureSuffix(ps.func1(false)); got != wantRecvFunc1 {
@@ -1107,6 +1160,18 @@ func TestStripClosureSuffixAndRunFlagModels(t *testing.T) {
 	}
 	if got := StripClosureSuffix(ps.func1(true)); got != wantRecvFunc1 {
 		t.Fatalf("closure inside pointer-receiver method func1 frame %q stripped to %q, want %q", ps.func1(true), got, wantRecvFunc1)
+	}
+	var inlinedRecvClosureFrame string
+	func() {
+		inlinedRecvClosureFrame = ps.func1(true)
+	}()
+	if got := StripClosureSuffix(inlinedRecvClosureFrame); got != wantRecvFunc1 {
+		t.Fatalf("inlined receiver-method closure frame %q stripped to %q, want %q",
+			inlinedRecvClosureFrame, got, wantRecvFunc1)
+	}
+	if EnclosingFuncHash(inlinedRecvClosureFrame) != HashIdentity(wantRecvFunc1) {
+		t.Fatalf("EnclosingFuncHash(%q) = %x, want %x",
+			inlinedRecvClosureFrame, EnclosingFuncHash(inlinedRecvClosureFrame), HashIdentity(wantRecvFunc1))
 	}
 
 	var rangeBodyFrame string
@@ -1129,6 +1194,13 @@ func captureImmediateCallerFunction() string {
 }
 
 func inlinedClosureProbeHelper() string {
+	return func() string {
+		return captureImmediateCallerFunction()
+	}()
+}
+
+//go:noinline
+func noinlineClosureProbeHelper() string {
 	return func() string {
 		return captureImmediateCallerFunction()
 	}()

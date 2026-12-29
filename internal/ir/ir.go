@@ -334,86 +334,169 @@ func HashIdentity(s string) uint64 {
 	return binary.LittleEndian.Uint64(sum[:8])
 }
 
-// StripClosureSuffix strips trailing Go compiler closure and wrapper suffixes
-// (.func<digits>, .<digits>, -range<digits>, .deferwrap<digits>, .gowrap<digits>)
-// from a runtime Frame.Function name in O(N) time while preserving at least the
-// <pkg>.<symbol> prefix.
+// StripClosureSuffix resolves a runtime Frame.Function name to its innermost
+// enclosing <pkg>.<symbol> in O(N) time by stripping trailing Go compiler
+// closure and wrapper suffixes (.func<digits>, .<digits>, -range<digits>,
+// .deferwrap<digits>, .gowrap<digits>) together with any outer caller symbol
+// and closure segments prepended onto closures inside inlined functions.
 func StripClosureSuffix(funcName string) string {
-	cur := funcName
-	minLen := 0
+	pkgDot := findPkgSymbolDot(funcName)
+	if pkgDot == -1 {
+		return funcName
+	}
+	firstSegStart := pkgDot + 1
+	pos := firstSegStart
+	lastStart := 0
+	lastEnd := 0
+	lastHadSuffix := false
 	for {
-		next, ok := peelOneClosureSegment(cur)
+		segStart := pos
+		symEnd, ok := scanFuncSymbol(funcName, segStart, segStart == firstSegStart)
 		if !ok {
-			return cur
+			return funcName
 		}
-		if minLen == 0 {
-			minLen = minPkgSymbolPrefixLen(funcName)
+		afterPos, hadSuffix := skipClosureSuffixes(funcName, symEnd)
+		lastStart = segStart
+		lastEnd = symEnd
+		lastHadSuffix = hadSuffix
+		if afterPos == len(funcName) {
+			break
 		}
-		if len(next) < minLen {
-			return cur
+		if funcName[afterPos] != '.' {
+			return funcName
+		}
+		pos = afterPos + 1
+	}
+	if !lastHadSuffix {
+		return funcName
+	}
+	if lastStart == firstSegStart {
+		return funcName[:lastEnd]
+	}
+	return funcName[:firstSegStart] + funcName[lastStart:lastEnd]
+}
+
+// findPkgSymbolDot returns the byte index of the '.' separating <pkg> from the
+// first symbol after the final '/' in the package import path, or -1 if absent.
+// In Go runtime symbol names, '[' and '(' only appear inside receiver or
+// generic type-parameter syntax after <pkg>., so stopping at '[' or '('
+// prevents generic type arguments, quoted struct tags, and runtime "[...]/[...]"
+// elisions from resetting firstDot.
+func findPkgSymbolDot(s string) int {
+	segStart := 0
+	firstDot := -1
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '[', '(':
+			return firstDot
+		case '/':
+			segStart = i + 1
+			firstDot = -1
+		case '.':
+			if firstDot == -1 && i != segStart {
+				firstDot = i
+			}
+		}
+	}
+	return firstDot
+}
+
+func scanFuncSymbol(s string, pos int, allowGlob bool) (int, bool) {
+	if pos >= len(s) {
+		return 0, false
+	}
+	if s[pos] == '(' {
+		closeIdx := matchPairedDelimiter(s, pos, '(', ')')
+		if closeIdx <= pos+1 || closeIdx+1 >= len(s) || s[closeIdx+1] != '.' {
+			return 0, false
+		}
+		return scanSymbolIdent(s, closeIdx+2)
+	}
+	if allowGlob && (strings.HasPrefix(s[pos:], "glob..") || strings.HasPrefix(s[pos:], "glob.-")) {
+		return pos + len("glob."), true
+	}
+	return scanSymbolIdent(s, pos)
+}
+
+func scanSymbolIdent(s string, start int) (int, bool) {
+	pos := start
+	for pos < len(s) {
+		switch s[pos] {
+		case '[':
+			closeIdx := matchPairedDelimiter(s, pos, '[', ']')
+			if closeIdx == -1 {
+				return 0, false
+			}
+			pos = closeIdx + 1
+			if strings.HasPrefix(s[pos:], "/[") {
+				closeIdx2 := matchPairedDelimiter(s, pos+1, '[', ']')
+				if closeIdx2 == -1 {
+					return 0, false
+				}
+				pos = closeIdx2 + 1
+			}
+		case '(':
+			if pos == start {
+				return 0, false
+			}
+			closeIdx := matchPairedDelimiter(s, pos, '(', ')')
+			if closeIdx == -1 {
+				return 0, false
+			}
+			pos = closeIdx + 1
+		case '.', ')', ']', '/', ':':
+			return pos, pos != start
+		case '-':
+			if hasClosureSuffixAt(s, pos) != 0 {
+				return pos, pos != start
+			}
+			pos++
+		default:
+			pos++
+		}
+	}
+	return pos, pos != start
+}
+
+func skipClosureSuffixes(s string, pos int) (int, bool) {
+	cur := pos
+	for {
+		next := hasClosureSuffixAt(s, cur)
+		if next == 0 {
+			return cur, cur != pos
 		}
 		cur = next
 	}
 }
 
-func peelOneClosureSegment(s string) (string, bool) {
-	dStart := len(s)
-	for dStart > 0 && s[dStart-1] >= '0' && s[dStart-1] <= '9' {
-		dStart--
-	}
-	if dStart == len(s) {
-		return "", false
-	}
-	head := s[:dStart]
+func hasClosureSuffixAt(s string, pos int) int {
+	tail := s[pos:]
+	kwLen := 0
 	for _, kw := range [...]string{".func", "-range", ".deferwrap", ".gowrap", "."} {
-		if strings.HasSuffix(head, kw) {
-			return head[:len(head)-len(kw)], true
+		if strings.HasPrefix(tail, kw) {
+			kwLen = len(kw)
+			break
 		}
 	}
-	return "", false
+	if kwLen == 0 {
+		return 0
+	}
+	dStart := pos + kwLen
+	dEnd := dStart
+	for dEnd < len(s) && s[dEnd] >= '0' && s[dEnd] <= '9' {
+		dEnd++
+	}
+	if dEnd == dStart {
+		return 0
+	}
+	if dEnd == len(s) || s[dEnd] == '.' || s[dEnd] == '-' {
+		return dEnd
+	}
+	return 0
 }
 
-// minPkgSymbolPrefixLen returns the minimum prefix length required to retain a
-// non-empty <pkg>.<symbol> (or <pkg>.(<Recv>).<Method> for parenthesized
-// receiver methods) after the last '/', or len(s) + 1 (>= 1) if s lacks one.
-// In Go runtime symbol names, '[' and '(' only appear inside <symbol> receiver
-// or generic type-parameter syntax after <pkg>., so stopping the package scan
-// at '[' or '(' prevents generic type arguments, quoted struct tags, and
-// runtime "[...]/[...]" elisions from resetting firstDot.
-func minPkgSymbolPrefixLen(s string) int {
-	segStart := 0
-	firstDot := -1
-	stopIdx := len(s)
-loop:
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '[', '(':
-			stopIdx = i
-			break loop
-		case '/':
-			segStart = i + 1
-			firstDot = -1
-		case '.':
-			if firstDot < 0 && i > segStart {
-				firstDot = i
-			}
-		}
-	}
-	if firstDot < 0 {
-		return len(s) + 1
-	}
-	if stopIdx == firstDot+1 && s[stopIdx] == '(' {
-		closeIdx := matchClosingParen(s, stopIdx)
-		if closeIdx < 0 || closeIdx+1 >= len(s) || s[closeIdx+1] != '.' {
-			return len(s) + 1
-		}
-		return closeIdx + 3
-	}
-	return firstDot + 2
-}
-
-func matchClosingParen(s string, openIdx int) int {
-	parens := 0
+func matchPairedDelimiter(s string, openIdx int, openCh, closeCh byte) int {
+	depth := 0
 	inQuote := false
 	for j := openIdx; j < len(s); j++ {
 		c := s[j]
@@ -430,11 +513,11 @@ func matchClosingParen(s string, openIdx int) int {
 		switch c {
 		case '"':
 			inQuote = true
-		case '(':
-			parens++
-		case ')':
-			parens--
-			if parens == 0 {
+		case openCh:
+			depth++
+		case closeCh:
+			depth--
+			if depth == 0 {
 				return j
 			}
 		}
@@ -442,8 +525,8 @@ func matchClosingParen(s string, openIdx int) int {
 	return -1
 }
 
-// EnclosingFuncHash returns the target hash for callerFunc after stripping
-// trailing Go compiler closure and wrapper suffixes.
+// EnclosingFuncHash returns the target hash for callerFunc after resolving its
+// innermost enclosing <pkg>.<symbol> via StripClosureSuffix.
 func EnclosingFuncHash(callerFunc string) uint64 {
 	return HashIdentity(StripClosureSuffix(callerFunc))
 }

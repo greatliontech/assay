@@ -641,7 +641,7 @@ func TestSpanTreeLinearScaling(t *testing.T) {
 		t.Fatalf("scaling wire round-trip failed: len=%d", len(dec.Events))
 	}
 
-	// Deep closure/wrapper suffix chains (K = 10,000 segments) must strip in O(N) time.
+	// Deep closure/wrapper suffix chains and deep inlined-caller chains must strip in O(N) time.
 	deepChain := "example.com/pkg.Sym" + strings.Repeat(".func1", 5000) + strings.Repeat(".0", 5000)
 	if got := StripClosureSuffix(deepChain); got != "example.com/pkg.Sym" {
 		t.Fatalf("StripClosureSuffix(deepChain) = %q, want %q", got, "example.com/pkg.Sym")
@@ -650,9 +650,21 @@ func TestSpanTreeLinearScaling(t *testing.T) {
 	if got := StripClosureSuffix(deepDotDigits); got != "example.com/pkg.Sym" {
 		t.Fatalf("StripClosureSuffix(deepDotDigits) = %q, want %q", got, "example.com/pkg.Sym")
 	}
-	// White-box totality check on minPkgSymbolPrefixLen when '(' closes at end of string.
-	if got := minPkgSymbolPrefixLen("p.(*Suite)"); got != len("p.(*Suite)")+1 {
-		t.Fatalf("minPkgSymbolPrefixLen(\"p.(*Suite)\") = %d, want %d", got, len("p.(*Suite)")+1)
+	deepInlined := "example.com/pkg.Outer" + strings.Repeat(".mid", 5000) + ".Inner.func1"
+	if got := StripClosureSuffix(deepInlined); got != "example.com/pkg.Inner" {
+		t.Fatalf("StripClosureSuffix(deepInlined) = %q, want %q", got, "example.com/pkg.Inner")
+	}
+	if got := StripClosureSuffix("p.(*Suite)"); got != "p.(*Suite)" {
+		t.Fatalf("StripClosureSuffix(\"p.(*Suite)\") = %q, want %q", got, "p.(*Suite)")
+	}
+	var stripSink string
+	const singleSegLong = "github.com/greatliontech/assay/internal/ir.TestSingleSegmentFastPath.func1.2"
+	const singleSegWant = "github.com/greatliontech/assay/internal/ir.TestSingleSegmentFastPath"
+	if allocs := testing.AllocsPerRun(100, func() {
+		stripSink = StripClosureSuffix(singleSegLong)
+	}); allocs != 0 || stripSink != singleSegWant {
+		t.Fatalf("StripClosureSuffix single-segment fast path allocs = %.2f (got %q), want 0 (%q)",
+			allocs, stripSink, singleSegWant)
 	}
 
 	// Non-scalar rune rejection across RuneAlphabet.Contains and RuneAlphabet.IndexOf
