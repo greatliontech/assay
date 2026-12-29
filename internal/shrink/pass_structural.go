@@ -66,8 +66,8 @@ func (s *shrinkState) shrinkCollectionOrder() {
 	})
 }
 
-func (s *shrinkState) extractCollectionElems(nodes []ir.SpanNode, col ir.SpanNode) []ir.SpanNode {
-	var elems []ir.SpanNode
+func extractCollectionElems(nodes []ir.SpanNode, col ir.SpanNode) []ir.SpanNode {
+	elems := make([]ir.SpanNode, 0, len(col.Children))
 	for _, chIdx := range col.Children {
 		ch := nodes[chIdx]
 		if ch.Kind == ir.SpanElement || ch.Kind == ir.SpanAction {
@@ -82,7 +82,7 @@ func (s *shrinkState) resyncCollectionElems(ord int) []ir.SpanNode {
 	if !ok {
 		return nil
 	}
-	return s.extractCollectionElems(nodes, nodes[found])
+	return extractCollectionElems(nodes, nodes[found])
 }
 
 func (s *shrinkState) shrinkOneCollectionLength(nodes []ir.SpanNode, col ir.SpanNode, ord int) {
@@ -97,7 +97,7 @@ func (s *shrinkState) shrinkOneCollectionLength(nodes []ir.SpanNode, col ir.Span
 		lenIdx = bodyStart
 	}
 
-	elems := s.extractCollectionElems(nodes, col)
+	elems := extractCollectionElems(nodes, col)
 	n := len(elems)
 	if n == 0 {
 		return
@@ -195,7 +195,7 @@ func (s *shrinkState) shrinkOneCollectionLength(nodes []ir.SpanNode, col ir.Span
 			if bodyStart < bodyEnd && s.best.Events[bodyStart].Kind == ir.EvInt {
 				lenIdx = bodyStart
 			}
-			elems = s.extractCollectionElems(nodes2, col)
+			elems = extractCollectionElems(nodes2, col)
 			mn, mx = 0, 0
 			minLen = len(elems)
 			if lenIdx >= 0 {
@@ -209,7 +209,7 @@ func (s *shrinkState) shrinkOneCollectionLength(nodes []ir.SpanNode, col ir.Span
 }
 
 func (s *shrinkState) shrinkOneCollectionOrder(nodes []ir.SpanNode, col ir.SpanNode, ord int) {
-	elems := s.extractCollectionElems(nodes, col)
+	elems := extractCollectionElems(nodes, col)
 	if len(elems) < 2 {
 		return
 	}
@@ -587,8 +587,9 @@ func DecodePartialLehmer(n, k int, digits []int) []int {
 		return []int{}
 	}
 	k = min(k, n)
-	seq := make([]int, k)
-	taken := make([]int, 0, k)
+	buf := make([]int, k, 2*k)
+	seq := buf[:k:k]
+	taken := buf[k : k : 2*k]
 	for i := range k {
 		d := 0
 		if i < len(digits) {

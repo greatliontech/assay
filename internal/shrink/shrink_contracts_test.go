@@ -1583,6 +1583,58 @@ func TestShrinkAdaptiveRecordedDivergenceContracts(t *testing.T) {
 			t.Fatalf("Open->Closed collection transition failed: closed=%v len=%d", closedNow, resOpenToClosed.Best.Events[1].IntVal)
 		}
 
+		// Diverged Recorded resync in shrinkOneCollectionLength must repopulate elems via extractCollectionElems
+		// so Stage 2 prefix binary search continues shrinking 8 -> 4 -> 2 within Budget=3.
+		divCol8 := buildSliceTape(0, 8, []int64{1, 2, 3, 4, 5, 6, 7, 8}, 0, 10)
+		resDivCol8 := checkedShrinkOpts(t, divCol8, Config{Budget: 3}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+			nodes, bal := ir.BuildSpanTree(cand.Events)
+			if !bal || len(nodes) < 2 || len(nodes[1].Children) < 2 {
+				return EvalResult{}
+			}
+			rec := cand.Clone()
+			if len(nodes[1].Children) == 4 {
+				lastEl := nodes[nodes[1].Children[3]]
+				rec.Events[lastEl.Start+1].IntVal = 0
+			}
+			return EvalResult{Accepted: true, Recorded: rec}
+		})
+		if resDivCol8.Best.Events[1].IntVal != 2 {
+			t.Fatalf("diverged shrinkOneCollectionLength failed to continue 8->4->2 in Budget=3: len=%d",
+				resDivCol8.Best.Events[1].IntVal)
+		}
+
+		// resyncCollectionElems in shrinkOneCollectionOrder must keep deduplicating subsequent elements
+		// (i=0, j=1 then i=0, j=2) within the same Pass 5A sweep without burning another Pass 4 sweep.
+		sing5 := IntMeta(5, 5, 5)
+		dedupResyncSeed := Tape{
+			Events: []ir.Event{
+				ir.BoolEvent(true),
+				ir.PushSpanEvent(ir.SpanCollection, ""),
+				ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(5), ir.PopSpanEvent(),
+				ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(5), ir.IntEvent(5), ir.PopSpanEvent(),
+				ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(5), ir.IntEvent(5), ir.PopSpanEvent(),
+				ir.PopSpanEvent(),
+			},
+			Meta: []EventMeta{
+				{},
+				{},
+				{}, sing5, {},
+				{}, sing5, sing5, {},
+				{}, sing5, sing5, {},
+				{},
+			},
+		}
+		resDedupResync := checkedShrink(t, dedupResyncSeed, Config{Budget: 3}, func(cand Tape) EvalResult {
+			if cand.Events[0].BoolVal || len(cand.Events) == 12 {
+				return EvalResult{Accepted: true, Recorded: cand}
+			}
+			return EvalResult{}
+		})
+		if len(resDedupResync.Best.Events) != 12 {
+			t.Fatalf("resyncCollectionElems failed to complete 2 dedups in Budget=3: got %d events, want 12",
+				len(resDedupResync.Best.Events))
+		}
+
 		// Single-draw shrinkBytesAt & shrinkRunesAt Step 2 mid-BS collapse (pos >= len(b)/len(rs)).
 		resSBCollapse := checkedShrinkOpts(t, Tape{
 			Events: []ir.Event{ir.BytesEvent([]byte("zz"))},
@@ -3262,9 +3314,34 @@ func TestTargetMutateTapeAllPrimitivesAndSpans(t *testing.T) {
 		t.Fatalf("mutateRecursiveSpan lifting open descendant into open ancestor = (%v, len=%d), want (true, 2)", okLift, len(mLiftOpen.Events))
 	}
 
-	// Edge perturbations: singleton bounds, full 64-bit uint64 span, empty bytes/runes, span-only & unbalanced tapes.
+	// Edge perturbations: singleton bounds, signed negative and zero-crossing bounds, full 64-bit uint64 span,
+	// empty bytes/runes, span-only & unbalanced tapes.
 	if got := perturbInt64(rng, 5, 5, 5); got != 5 {
 		t.Fatalf("perturbInt64 singleton = %d", got)
+	}
+	var sawPosInt, sawNegInt int
+	var nearZeroInt int
+	for range 60 {
+		g := perturbInt64(rng, 0, -1000, 1000)
+		if g < -1000 || g > 1000 {
+			t.Fatalf("perturbInt64(0, [-1000, 1000]) = %d out of range", g)
+		}
+		if g > 0 {
+			sawPosInt++
+		} else if g < 0 {
+			sawNegInt++
+		}
+		if g >= -64 && g <= 64 {
+			nearZeroInt++
+		}
+		gn := perturbInt64(rng, -50, -100, -10)
+		if gn < -100 || gn > -10 {
+			t.Fatalf("perturbInt64(-50, [-100, -10]) = %d out of range", gn)
+		}
+	}
+	if sawPosInt == 0 || sawNegInt == 0 || nearZeroInt < 25 {
+		t.Fatalf("perturbInt64(0, [-1000, 1000]) distribution broken: pos=%d neg=%d nearZero=%d",
+			sawPosInt, sawNegInt, nearZeroInt)
 	}
 	if got := perturbUint64(rng, 5, 5, 5); got != 5 {
 		t.Fatalf("perturbUint64 singleton = %d", got)
@@ -4646,5 +4723,31 @@ func TestShrinkPermSliceDigitDomainUnificationContracts(t *testing.T) {
 			t.Fatalf("%s: enclosingPermSliceDigitMax = (%d, %v), want (%d, %v)",
 				tc.name, gotMx, gotOK, tc.wantMx, tc.wantOK)
 		}
+	}
+
+	// Single-allocation DecodePartialLehmer and pre-sized extractCollectionElems contracts.
+	lehmerDigits := []int{3, 1, 2, 0}
+	var lehmerOut []int
+	if allocs := testing.AllocsPerRun(100, func() {
+		lehmerOut = DecodePartialLehmer(100_000, 4, lehmerDigits)
+	}); allocs != 1 {
+		t.Fatalf("DecodePartialLehmer(100_000, 4, %v) allocated %.2f objects/run, want 1", lehmerDigits, allocs)
+	}
+	if !slices.Equal(lehmerOut, []int{3, 1, 4, 0}) || cap(lehmerOut) != 4 {
+		t.Fatalf("DecodePartialLehmer(100_000, 4, %v) = %v (cap=%d), want [3 1 4 0] (cap=4)",
+			lehmerDigits, lehmerOut, cap(lehmerOut))
+	}
+
+	colAllocTape := buildSliceTape(0, 8, []int64{1, 2, 3, 4, 5, 6, 7, 8}, 0, 10)
+	colAllocNodes, _ := ir.BuildSpanTree(colAllocTape.Events)
+	var colElemsOut []ir.SpanNode
+	if allocs := testing.AllocsPerRun(100, func() {
+		colElemsOut = extractCollectionElems(colAllocNodes, colAllocNodes[1])
+	}); allocs != 1 {
+		t.Fatalf("extractCollectionElems(8 elems) allocated %.2f objects/run, want 1", allocs)
+	}
+	if len(colElemsOut) != 8 || cap(colElemsOut) != len(colAllocNodes[1].Children) {
+		t.Fatalf("extractCollectionElems(8 elems) len=%d cap=%d, want len=8 cap=%d",
+			len(colElemsOut), cap(colElemsOut), len(colAllocNodes[1].Children))
 	}
 }

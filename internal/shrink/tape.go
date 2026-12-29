@@ -763,7 +763,7 @@ func intOrderKey(v int64, m EventMeta) (dist uint64, side int) {
 	if v < tgt {
 		side = 1
 	}
-	return absDiffU64(int64ToU64(v), int64ToU64(tgt)), side
+	return absDiffU64(ir.Int64ToOrderU64(v), ir.Int64ToOrderU64(tgt)), side
 }
 
 func uintOrderKey(v uint64, m EventMeta) (dist uint64, side int) {
@@ -860,12 +860,4 @@ func clampUint64(v, minV, maxV uint64) uint64 {
 		return maxV
 	}
 	return v
-}
-
-func int64ToU64(v int64) uint64 {
-	return uint64(v) ^ (uint64(1) << 63)
-}
-
-func u64ToInt64(u uint64) int64 {
-	return int64(u ^ (uint64(1) << 63))
 }

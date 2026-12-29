@@ -120,28 +120,10 @@ func (c *ReplayCursor) PopSpan() {
 }
 
 func parseCanonicalUintTag(tag string) (uint64, bool) {
-	if len(tag) == 0 {
+	if len(tag) > 1 && tag[0] == '0' {
 		return 0, false
 	}
-	if tag == "0" {
-		return 0, true
-	}
-	if tag[0] == '0' {
-		return 0, false
-	}
-	var v uint64
-	for i := 0; i < len(tag); i++ {
-		ch := tag[i]
-		if ch < '0' || ch > '9' {
-			return 0, false
-		}
-		d := uint64(ch - '0')
-		if v > (math.MaxUint64-d)/10 {
-			return 0, false
-		}
-		v = v*10 + d
-	}
-	return v, true
+	return ir.ParseASCIIUint64(tag)
 }
 
 // scanChoiceOrBranchTag scans [start, bodyEnd) (skipping non-SpanBranch child
@@ -380,30 +362,6 @@ func eventBitsToClampedRank(bits uint8, flags ir.FloatFlags, rawBits uint64, min
 	return clampUint64(r, minRank, maxRank)
 }
 
-func countPositiveArms(weights []uint32) (firstPos, count int) {
-	firstPos = -1
-	for i, w := range weights {
-		if w > 0 {
-			if firstPos < 0 {
-				firstPos = i
-			}
-			count++
-		}
-	}
-	return firstPos, count
-}
-
-func clampChoiceArm(raw uint64, weights []uint32, firstPos int) uint64 {
-	cand := min(raw, uint64(len(weights)-1))
-	if cand <= uint64(firstPos) {
-		return uint64(firstPos)
-	}
-	for weights[cand] == 0 {
-		cand--
-	}
-	return cand
-}
-
 // HintChoice returns the next recorded categorical choice in the active span
 // frame (or recovers idx from an unconsumed direct-child SpanBranch canonical
 // decimal tag without consuming that SpanBranch whenever EvChoice was omitted
@@ -411,7 +369,7 @@ func clampChoiceArm(raw uint64, weights []uint32, firstPos int) uint64 {
 // weights[j] > 0 (else the first positive-weight arm), consuming zero events
 // when weights has <= 1 positive arm.
 func (c *ReplayCursor) HintChoice(weights []uint32) (uint64, bool) {
-	firstPos, posArms := countPositiveArms(weights)
+	firstPos, posArms := ir.PositiveArms(weights)
 	if posArms <= 1 {
 		if posArms == 1 {
 			return uint64(firstPos), false
@@ -427,7 +385,8 @@ func (c *ReplayCursor) HintChoice(weights []uint32) (uint64, bool) {
 		return 0, false
 	}
 	top.pos = nextPos
-	return clampChoiceArm(raw, weights, firstPos), true
+	clamped, _ := ir.ClampChoiceArm(raw, weights)
+	return clamped, true
 }
 
 // Choice replays a categorical arm choice clamping onto the highest index
@@ -435,7 +394,7 @@ func (c *ReplayCursor) HintChoice(weights []uint32) (uint64, bool) {
 // (0, false) if weights contains no positive arm, and consumes zero events when
 // exactly one arm has positive weight.
 func (c *ReplayCursor) Choice(weights []uint32) (uint64, bool) {
-	firstPos, posArms := countPositiveArms(weights)
+	firstPos, posArms := ir.PositiveArms(weights)
 	if posArms == 0 {
 		return 0, false
 	}

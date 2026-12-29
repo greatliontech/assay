@@ -373,13 +373,7 @@ func mutateCollectionSpan(rng *rand.Rand, t Tape, nodes []ir.SpanNode, col ir.Sp
 	if t.Events[bodyStart].Kind == ir.EvInt {
 		lenIdx = bodyStart
 	}
-	var elems []ir.SpanNode
-	for _, chIdx := range col.Children {
-		ch := nodes[chIdx]
-		if ch.Kind == ir.SpanElement || ch.Kind == ir.SpanAction {
-			elems = append(elems, ch)
-		}
-	}
+	elems := extractCollectionElems(nodes, col)
 	n := len(elems)
 	if n == 0 {
 		return t, false
@@ -640,7 +634,7 @@ func perturbInt64(rng *rand.Rand, val, minV, maxV int64) int64 {
 	if maxV <= minV {
 		return minV
 	}
-	return u64ToInt64(perturbUint64(rng, int64ToU64(val), int64ToU64(minV), int64ToU64(maxV)))
+	return ir.OrderU64ToInt64(perturbUint64(rng, ir.Int64ToOrderU64(val), ir.Int64ToOrderU64(minV), ir.Int64ToOrderU64(maxV)))
 }
 
 func perturbUint64(rng *rand.Rand, val, minV, maxV uint64) uint64 {

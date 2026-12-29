@@ -546,7 +546,7 @@ func (s *shrinkState) readOrderedU64(idx int, kind ir.EventKind) (val, mn, mx, t
 	}
 	if kind == ir.EvInt {
 		aMn, aMx, aTgt := intDomain(s.best, idx)
-		return int64ToU64(s.best.Events[idx].IntVal), int64ToU64(aMn), int64ToU64(aMx), int64ToU64(aTgt), true
+		return ir.Int64ToOrderU64(s.best.Events[idx].IntVal), ir.Int64ToOrderU64(aMn), ir.Int64ToOrderU64(aMx), ir.Int64ToOrderU64(aTgt), true
 	}
 	uMn, uMx, uTgt := uintDomain(s.best, idx)
 	return s.best.Events[idx].UintVal, uMn, uMx, uTgt, true
@@ -611,8 +611,8 @@ func (s *shrinkState) shrinkPairDelta(ia, ib int, kind ir.EventKind, signB int64
 		}
 		cand := s.best.Clone()
 		if kind == ir.EvInt {
-			cand.Events[ia].IntVal = u64ToInt64(newA)
-			cand.Events[ib].IntVal = u64ToInt64(newB)
+			cand.Events[ia].IntVal = ir.OrderU64ToInt64(newA)
+			cand.Events[ib].IntVal = ir.OrderU64ToInt64(newB)
 		} else {
 			cand.Events[ia].UintVal = newA
 			cand.Events[ib].UintVal = newB
