@@ -587,6 +587,17 @@ bindings {
   content_hash: "d33313f2d8859b632e495a8705e4b8859cb5dab83eeb241c1eddb9e07ddcef69"
   source_hash: "d95b3b650da4a79d7e97a7ad2e20fbfb09051be2e424d2dc2b29aa6f7c9d2aa1"
   backend: "go"
+  symbol: "github.com/greatliontech/assay.Driver.hasOpNamed"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "de7c5f64b07652810a297dbe47f9c8802fb20461ae812b1a4909740047e48305"
+  clause_label: "replay"
+}
+
+bindings {
+  requirement_id: "REQ-state-modes"
+  content_hash: "d33313f2d8859b632e495a8705e4b8859cb5dab83eeb241c1eddb9e07ddcef69"
+  source_hash: "d95b3b650da4a79d7e97a7ad2e20fbfb09051be2e424d2dc2b29aa6f7c9d2aa1"
+  backend: "go"
   symbol: "github.com/greatliontech/assay.TestDriverFourModeParityAndSpanFramingLaws"
   role: BINDING_ROLE_TESTS
   shape_hash: "b889eed47de002202af1f9211057526bdafdbd3b888054f32f6d82034fe21776"

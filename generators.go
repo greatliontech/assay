@@ -50,8 +50,8 @@ type StringOption interface {
 }
 
 // LenOption configures length distributions on Bytes, String, Slice, DepSlice,
-// UniqueSlice, UniqueSliceBy, MapOf, Subslice, and NewDriver. LenOption is a
-// sealed interface.
+// UniqueSlice, UniqueSliceBy, MapOf, Subslice, PermSlice, and NewDriver.
+// LenOption is a sealed interface.
 type LenOption interface {
 	BytesOption
 	StringOption
@@ -758,17 +758,54 @@ func Perm[E any](items []E) *Gen[[]E] {
 		})
 	}
 	return newGen(func(t *T) []E {
-		gid := t.nextPermGroup()
-		rem := make([]E, n)
-		copy(rem, base)
-		out := make([]E, n)
-		for i := range n - 1 {
-			d := int(t.choosePermDigit(int64(n-1-i), gid))
-			out[i] = rem[d]
-			copy(rem[d:], rem[d+1:])
-			rem = rem[:len(rem)-1]
-		}
-		out[n-1] = rem[0]
+		return drawPartialPermFromBase(t, base, n, t.nextPermGroup())
+	})
+}
+
+func drawPartialPermFromBase[E any](t *T, base []E, k int, permGroup uint32) []E {
+	if k == 0 {
+		return []E{}
+	}
+	n := len(base)
+	digitCount := min(k, n-1)
+	digits := make([]int, digitCount)
+	for i := range digitCount {
+		digits[i] = int(t.choosePermDigit(int64(n-1-i), permGroup))
+	}
+	idxs := shrink.DecodePartialLehmer(n, k, digits)
+	out := make([]E, k)
+	for i, idx := range idxs {
+		out[i] = base[idx]
+	}
+	return out
+}
+
+// PermSlice returns a generator of variable-length ordered k-permutations
+// without replacement (min <= k <= max, default [SmallLen], non-nil empty slice
+// at length 0) over a defensive clone of items, shrinking toward items[:min].
+// Acts as a zero-choice singleton when max == 0 or when len(items) == 1 and
+// min == 1. Panics if min < 0 || max < min || max > len(items) or on any nil
+// option.
+func PermSlice[E any](items []E, min, max int, opts ...LenOption) *Gen[[]E] {
+	dist := resolveLenOptions("PermSlice", opts)
+	if min < 0 || max < min || max > len(items) {
+		panic("assay: PermSlice requires 0 <= min <= max <= len(items)")
+	}
+	base := slices.Clone(items)
+	n := len(base)
+	if max == 0 {
+		return newGen(func(*T) []E { return []E{} })
+	}
+	if n == 1 && min == 1 {
+		only := base[0]
+		return newGen(func(*T) []E { return []E{only} })
+	}
+	meta := shrink.PermSliceMeta(n, min, max)
+	return newGen(func(t *T) []E {
+		t.pushSpan(ir.SpanPermSlice, "", meta)
+		k := t.chooseLen(min, max, dist)
+		out := drawPartialPermFromBase(t, base, k, 0)
+		t.popSpan()
 		return out
 	})
 }
@@ -882,9 +919,9 @@ func OneOf[V any](gens ...*Gen[V]) *Gen[V] {
 
 // Weighted returns a generator selecting among alts proportionally to their
 // weights, shrinking toward the lowest-index positive-weight arm (delegating
-// directly to that arm when only one arm has positive weight). Panics if
-// len(alts) == 0, any alt has a nil or uninitialized generator, or total
-// weight summed in uint64 is zero.
+// directly to alts[0] when len(alts) == 1). Panics if len(alts) == 0, any alt
+// has a nil or uninitialized generator, or total weight summed in uint64 is
+// zero.
 func Weighted[V any](alts ...WeightedAlt[V]) *Gen[V] {
 	if len(alts) == 0 {
 		panic("assay: Weighted requires at least one alternative")
@@ -895,8 +932,7 @@ func Weighted[V any](alts ...WeightedAlt[V]) *Gen[V] {
 func buildBranchGen[V any](caller string, alts []WeightedAlt[V]) *Gen[V] {
 	weights := make([]uint32, len(alts))
 	arms := make([]*Gen[V], len(alts))
-	posArms := 0
-	var onlyPosGen *Gen[V]
+	hasPos := false
 	for i, a := range alts {
 		if !a.gen.valid() {
 			panic("assay: " + caller + " received nil *Gen")
@@ -904,15 +940,14 @@ func buildBranchGen[V any](caller string, alts []WeightedAlt[V]) *Gen[V] {
 		weights[i] = a.weight
 		arms[i] = a.gen
 		if a.weight > 0 {
-			posArms++
-			onlyPosGen = a.gen
+			hasPos = true
 		}
 	}
-	if posArms == 0 {
+	if !hasPos {
 		panic("assay: " + caller + " requires positive total weight")
 	}
-	if posArms == 1 {
-		return newGen(onlyPosGen.draw)
+	if len(alts) == 1 {
+		return newGen(arms[0].draw)
 	}
 	inst := new(byte)
 	return newGen(func(t *T) V {

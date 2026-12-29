@@ -914,6 +914,17 @@ bindings {
   content_hash: "75d1b364f7335426b32f927b38cfa9e781b6ce409a3030a90411b27aeac3540f"
   source_hash: "d4c2c0fb10375252457a8458b87054f4c7f4a8c69ec1b238e005b1f61e56dcfb"
   backend: "go"
+  symbol: "github.com/greatliontech/assay.PermSlice"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "3e71a96300adda4ba44b3754054bc4fe72b924d928ecc0c5941b7c452d5c7cf6"
+  clause_label: "perm-slice"
+}
+
+bindings {
+  requirement_id: "REQ-gen-collections"
+  content_hash: "75d1b364f7335426b32f927b38cfa9e781b6ce409a3030a90411b27aeac3540f"
+  source_hash: "d4c2c0fb10375252457a8458b87054f4c7f4a8c69ec1b238e005b1f61e56dcfb"
+  backend: "go"
   symbol: "github.com/greatliontech/assay.TestGeneratorSixModeUniversalContractLaws"
   role: BINDING_ROLE_TESTS
   shape_hash: "5bbba35b13b0c9d463fe672384ea2c52b5d89db1a1d4a1e1c274415c935b4251"
@@ -984,6 +995,39 @@ bindings {
   role: BINDING_ROLE_TESTS
   shape_hash: "036df5d403eaff90241aaa19e9ab669320825c1d01aaec3aee33ecead5387118"
   clause_label: "subslice"
+}
+
+bindings {
+  requirement_id: "REQ-gen-collections"
+  content_hash: "75d1b364f7335426b32f927b38cfa9e781b6ce409a3030a90411b27aeac3540f"
+  source_hash: "d4c2c0fb10375252457a8458b87054f4c7f4a8c69ec1b238e005b1f61e56dcfb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorSixModeUniversalContractLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "5bbba35b13b0c9d463fe672384ea2c52b5d89db1a1d4a1e1c274415c935b4251"
+  clause_label: "perm-slice"
+}
+
+bindings {
+  requirement_id: "REQ-gen-collections"
+  content_hash: "75d1b364f7335426b32f927b38cfa9e781b6ce409a3030a90411b27aeac3540f"
+  source_hash: "d4c2c0fb10375252457a8458b87054f4c7f4a8c69ec1b238e005b1f61e56dcfb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorDistributionsSwarmAndMetaShrinkingModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "63e0317ebf188b8c797551ea15ce0ba945675e281d921a58252084a097908b70"
+  clause_label: "perm-slice"
+}
+
+bindings {
+  requirement_id: "REQ-gen-collections"
+  content_hash: "75d1b364f7335426b32f927b38cfa9e781b6ce409a3030a90411b27aeac3540f"
+  source_hash: "d4c2c0fb10375252457a8458b87054f4c7f4a8c69ec1b238e005b1f61e56dcfb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorAndOptionPanicPreconditionMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "036df5d403eaff90241aaa19e9ab669320825c1d01aaec3aee33ecead5387118"
+  clause_label: "perm-slice"
 }
 
 bindings {

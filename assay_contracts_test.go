@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -576,7 +577,7 @@ func TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract(t *testing.T) 
 		}
 	}
 
-	// Verify exact variadic option parameter types across all 16 option-accepting constructors/entrypoints
+	// Verify exact variadic option parameter types across all 17 option-accepting constructors/entrypoints
 	// using uncallable reflect.Type descriptors.
 	optionConsumers := []struct {
 		name string
@@ -599,6 +600,7 @@ func TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract(t *testing.T) 
 		{"UniqueSliceBy", reflect.TypeOf(UniqueSliceBy[int, int]), tLenOpt},
 		{"MapOf", reflect.TypeOf(MapOf[int, int]), tLenOpt},
 		{"Subslice", reflect.TypeOf(Subslice[int]), tLenOpt},
+		{"PermSlice", reflect.TypeOf(PermSlice[int]), tLenOpt},
 	}
 	for _, cons := range optionConsumers {
 		if !cons.ft.IsVariadic() || cons.ft.NumIn() == 0 || cons.ft.In(cons.ft.NumIn()-1).Elem() != cons.want {
@@ -736,6 +738,7 @@ func TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract(t *testing.T) 
 		hugeN := int(uv54)
 		hugeZeroItems := make([]struct{}, hugeN)
 		hugeSubGen := Subslice(hugeZeroItems, 1, 1)
+		hugePSGen := PermSlice(hugeZeroItems, 2, 2)
 
 		fuzzHugeSpy := newSpyTB(t, "TestSubsliceHugeMakeFuzzEmpty")
 		runMakeFuzzTarget(fuzzHugeSpy, func(at *T) {
@@ -772,6 +775,242 @@ func TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract(t *testing.T) 
 		spyHugeRep := newSpyTB(t, "TestSubsliceHuge54BitReplay")
 		runHugeProp(spyHugeRep, map[string]string{"ASSAY_REPLAY": hugeTok})
 		spyHugeRep.requirePass(t)
+
+		spyHugePSCheck := newSpyTB(t, "TestPermSliceHuge54BitCheck")
+		stHugePS := Check(spyHugePSCheck, func(at *T) {
+			if got := hugePSGen.Draw(at, "huge_ps"); len(got) != 2 {
+				at.Fatalf("Check huge PermSlice len=%d, want 2", len(got))
+			}
+		}, WithChecks(3), WithSeed(42), WithEnv(nil))
+		spyHugePSCheck.requirePass(t)
+		if stHugePS.Checks != 3 {
+			t.Fatalf("huge PermSlice Check count = %d, want 3", stHugePS.Checks)
+		}
+
+		for _, fuzzSeed := range [][]byte{nil, []byte("0123456789abcdef")} {
+			fuzzHugePSSpy := newSpyTB(t, "TestPermSliceHugeMakeFuzz")
+			runMakeFuzzTarget(fuzzHugePSSpy, func(at *T) {
+				if got := hugePSGen.Draw(at, "huge_ps"); len(got) != 2 {
+					at.Fatalf("MakeFuzz huge PermSlice len=%d, want 2", len(got))
+				}
+			}, fuzzSeed)
+			fuzzHugePSSpy.requirePass(t)
+		}
+
+		var hugePSCapID ir.TargetID
+		runHugePSProp := func(tb TB, env map[string]string) {
+			Check(tb, func(at *T) {
+				if env == nil {
+					hugePSCapID = at.env.id.targetID
+					return
+				}
+				if got := hugePSGen.Draw(at, "huge_ps"); len(got) != 2 {
+					at.Fatalf("ASSAY_REPLAY huge PermSlice len=%d, want 2", len(got))
+				}
+			}, WithChecks(1), mapEnv(env))
+		}
+		spyHugePSID := newSpyTB(t, "TestPermSliceHuge54BitReplay")
+		runHugePSProp(spyHugePSID, nil)
+		hugePSTok := ir.EncodeToken(ir.Token{
+			Target: hugePSCapID,
+			Events: []ir.Event{
+				ir.PushSpanEvent(ir.SpanDraw, "huge_ps"),
+				ir.PushSpanEvent(ir.SpanPermSlice, ""),
+				ir.IntEvent(0),
+				ir.IntEvent(int64(uv54) - 2),
+				ir.PopSpanEvent(),
+				ir.PopSpanEvent(),
+			},
+		})
+		spyHugePSRep := newSpyTB(t, "TestPermSliceHuge54BitReplay")
+		runHugePSProp(spyHugePSRep, map[string]string{"ASSAY_REPLAY": hugePSTok})
+		spyHugePSRep.requirePass(t)
+	}
+
+	// Large-pool PermSlice O(k) per-draw scaling contract across 32-bit and 64-bit targets.
+	largePool := make([]string, 100_000)
+	for i := range largePool {
+		largePool[i] = strconv.Itoa(i)
+	}
+	largePS := PermSlice(largePool, 1, 4)
+	largePool[0] = "mutated-after-init"
+
+	spyLargePS := newSpyTB(t, "TestPermSliceLargePoolScaling")
+	stLargePS := Check(spyLargePS, func(at *T) {
+		got := largePS.Draw(at, "large_ps")
+		if len(got) < 1 || len(got) > 4 {
+			at.Fatalf("PermSlice(100k, 1, 4) len=%d, want in [1, 4]", len(got))
+		}
+		for i, s := range got {
+			idx, err := strconv.Atoi(s)
+			if err != nil || idx < 0 || idx >= len(largePool) || strconv.Itoa(idx) != s {
+				at.Fatalf("PermSlice(100k, 1, 4) element[%d]=%q outside pool domain", i, s)
+			}
+			for j := range i {
+				if got[j] == s {
+					at.Fatalf("PermSlice(100k, 1, 4) duplicate element %q in %v", s, got)
+				}
+			}
+		}
+	}, WithChecks(200), WithSeed(77), WithEnv(nil))
+	spyLargePS.requirePass(t)
+	if stLargePS.Checks != 200 {
+		t.Fatalf("PermSlice(100k, 1, 4) Checks = %d, want 200", stLargePS.Checks)
+	}
+}
+
+func TestTestedPackageImportPathAndReproCommandContracts(t *testing.T) {
+	if got := currentTestedPkgArg(); got != assayModulePath {
+		t.Fatalf("currentTestedPkgArg() in root test binary = %q, want %q", got, assayModulePath)
+	}
+	if got := formatTestedPkgArg(&debug.BuildInfo{Path: "example.com/pkg.test"}, false); got != "" {
+		t.Fatalf("formatTestedPkgArg(ok=false) = %q, want empty", got)
+	}
+	if got := formatTestedPkgArg(nil, true); got != "" {
+		t.Fatalf("formatTestedPkgArg(nil, true) = %q, want empty", got)
+	}
+
+	cases := []struct {
+		biPath string
+		want   string
+	}{
+		// Missing .test suffix or empty stripped package path.
+		{"", ""},
+		{".test", ""},
+		{"example.com/pkg", ""},
+		{"example.com/pkg.tes", ""},
+		{"example.com/pkg.test.bin", ""},
+		{"example.com/pkg_test", ""},
+
+		// Reserved Go toolchain pseudo-packages vs valid subpath/prefix peers.
+		{"command-line-arguments.test", ""},
+		{"all.test", ""},
+		{"std.test", ""},
+		{"cmd.test", ""},
+		{"tool.test", ""},
+		{"work.test", ""},
+		{"cmd/gofmt.test", "cmd/gofmt"},
+		{"stdlib/pkg.test", "stdlib/pkg"},
+		{"allpkg.test", "allpkg"},
+		{"tooling/x.test", "tooling/x"},
+		{"worker/x.test", "worker/x"},
+
+		// Unrooted filesystem "_/" prefix vs valid underscore segments.
+		{"_/home/user/pkg.test", ""},
+		{"_/pkg.test", ""},
+		{"_pkg/sub.test", "_pkg/sub"},
+		{"a/_/b.test", "a/_/b"},
+
+		// "..." wildcard vs valid double-dot substrings inside segment names.
+		{"....test", ""},
+		{"a/.../b.test", ""},
+		{"foo...bar.test", ""},
+		{"...foo.test", ""},
+		{"foo....test", ""},
+		{"foo..bar/baz.test", "foo..bar/baz"},
+
+		// Leading '-' CLI flag ambiguity vs valid '-' after index 0 or in child segments.
+		{"-flag.test", ""},
+		{"-run=Foo.test", ""},
+		{"a/-b/c-d.test", "a/-b/c-d"},
+
+		// Empty, ".", and ".." path segments at start, middle, end, and single-segment positions.
+		{"/lead.test", ""},
+		{"trail/.test", ""},
+		{"a//b.test", ""},
+		{"/.test", ""},
+		{"..test", ""},
+		{"...test", ""},
+		{"./b.test", ""},
+		{"../b.test", ""},
+		{"a/./b.test", ""},
+		{"a/../b.test", ""},
+		{"a/..test", ""},
+		{"a/...test", ""},
+		{".hidden/..prefix/a..b.test", ".hidden/..prefix/a..b"},
+
+		// ASCII boundary exclusions around A..Z, a..z, 0..9, '.', '_', '~', '+', '-' plus Unicode and shell metacharacters.
+		{"a b.test", ""},
+		{"a;b.test", ""},
+		{"a'b.test", ""},
+		{"a\"b.test", ""},
+		{"a$b.test", ""},
+		{"a@b.test", ""},
+		{"a[b.test", ""},
+		{"a`b.test", ""},
+		{"a{b.test", ""},
+		{"a*b.test", ""},
+		{"a,b.test", ""},
+		{"a:b.test", ""},
+		{"a\\b.test", ""},
+		{"a\nb.test", ""},
+		{"a\x00b.test", ""},
+		{"α/b.test", ""},
+
+		// Full legal ASCII alphabet [A-Za-z0-9._~+-], tilde quoting, and external _test package paths.
+		{"AZaz09._~+-/sub_1+2-3.4~5.test", "AZaz09._~+-/sub_1+2-3.4~5"},
+		{"~team/pkg.test", "'~team/pkg'"},
+		{"~.test", "'~'"},
+		{"~AZaz09._~+-/pkg.test", "'~AZaz09._~+-/pkg'"},
+		{"example.com/~team/pkg.test", "example.com/~team/pkg"},
+		{"example.com/foo_test.test", "example.com/foo_test"},
+		{"example.com/test.test", "example.com/test"},
+		{"foo.test/pkg.test", "foo.test/pkg"},
+		{"github.com/greatliontech/assay.test", "github.com/greatliontech/assay"},
+		{"github.com/greatliontech/assay/law.test", "github.com/greatliontech/assay/law"},
+	}
+	for _, tc := range cases {
+		got := formatTestedPkgArg(&debug.BuildInfo{Path: tc.biPath}, true)
+		if got != tc.want {
+			t.Fatalf("formatTestedPkgArg(%q, true) = %q, want %q", tc.biPath, got, tc.want)
+		}
+	}
+
+	// Verify formatReproCommand across (randomSeeded) x (testedPkgArg) x (testName).
+	reproCases := []struct {
+		randomSeeded bool
+		seed         uint64
+		pkgArg       string
+		testName     string
+		want         string
+	}{
+		{
+			false, 0, "example.com/pkg", "TestFoo/Sub.1",
+			`ASSAY_REPLAY="assay1:tok" go test example.com/pkg -run '^TestFoo$/^Sub\.1$'`,
+		},
+		{
+			false, 0, "'~team/pkg'", "TestFoo/Sub.1",
+			`ASSAY_REPLAY="assay1:tok" go test '~team/pkg' -run '^TestFoo$/^Sub\.1$'`,
+		},
+		{
+			false, 0, "example.com/pkg", "",
+			`ASSAY_REPLAY="assay1:tok" go test example.com/pkg`,
+		},
+		{
+			false, 0, "", "TestFoo/Sub.1",
+			`ASSAY_REPLAY="assay1:tok" go test -run '^TestFoo$/^Sub\.1$'`,
+		},
+		{
+			false, 0, "", "",
+			`ASSAY_REPLAY="assay1:tok" go test`,
+		},
+		{
+			true, 42, "example.com/pkg", "TestFoo/Sub.1",
+			`ASSAY_SEED=42 ASSAY_REPLAY="assay1:tok" go test example.com/pkg -run '^TestFoo$/^Sub\.1$'`,
+		},
+		{
+			true, 42, "example.com/pkg", "",
+			`ASSAY_SEED=42 ASSAY_REPLAY="assay1:tok" go test example.com/pkg`,
+		},
+		{
+			true, 42, "", "",
+			`ASSAY_SEED=42 ASSAY_REPLAY="assay1:tok" go test`,
+		},
+	}
+	for i, rc := range reproCases {
+		if got := formatReproCommandString("assay1:tok", rc.pkgArg, rc.testName, rc.seed, rc.randomSeeded); got != rc.want {
+			t.Fatalf("reproCase #%d: got %q, want %q", i, got, rc.want)
+		}
 	}
 }
 
@@ -1504,7 +1743,7 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		"MakeFuzz", "Map", "MapOf", "MustExhaust",
 		"NewDriver",
 		"OneOf", "Op", "OpIn", "OpInOut", "OpOut", "Operation", "Option",
-		"Perm", "Plan",
+		"Perm", "PermSlice", "Plan",
 		"Range", "RequireCoverage", "RequireReached", "Rune", "RuneOption", "RuneTable",
 		"Sample", "ShrinkTo", "Slice", "SmallLen", "Stats", "Step", "String", "StringOption", "SubnormalOption", "Subslice", "SwarmOption",
 		"T", "TB",
@@ -1798,7 +2037,7 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 	}
 
 	// 4. Complete 12-interface sealed option subtyping matrix, closed 27 option constructors,
-	//    and closed 16 variadic option consumers.
+	//    and closed 17 variadic option consumers.
 	optIfaceNames := []string{
 		"Option", "DriverOption", "SwarmOption",
 		"IntOption", "FloatOption", "FloatRangeOption",
@@ -1895,6 +2134,7 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		"UniqueSliceBy": "LenOption",
 		"MapOf":         "LenOption",
 		"Subslice":      "LenOption",
+		"PermSlice":     "LenOption",
 	}
 
 	for _, name := range assayScope.Names() {
@@ -4232,7 +4472,7 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 		"unicode/utf8": true,
 	}
 	allowedRootOnlyProdStdlib := map[string]bool{
-		"crypto/rand": true, "os": true, "path/filepath": true, "testing": true,
+		"crypto/rand": true, "os": true, "path/filepath": true, "runtime/debug": true, "testing": true,
 	}
 	allowedTestOnlyStdlib := map[string]bool{
 		"go/ast": true, "go/doc": true, "go/doc/comment": true,
@@ -4503,6 +4743,14 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 			case "runtime":
 				if atPkgScope && !allowedRuntimePkgUses[oname] {
 					return fmt.Errorf("REQ-arch-purity: %s references disallowed runtime.%s at %s", pkgPath, oname, pos)
+				}
+			case "runtime/debug":
+				if atPkgScope {
+					if !(pkgPath == assayModulePath && (oname == "BuildInfo" || oname == "ReadBuildInfo")) {
+						return fmt.Errorf("REQ-arch-purity: %s references disallowed runtime/debug.%s at %s", pkgPath, oname, pos)
+					}
+				} else if !(pkgPath == assayModulePath && oname == "Path") {
+					return fmt.Errorf("REQ-arch-purity: %s references disallowed runtime/debug member %s at %s", pkgPath, oname, pos)
 				}
 			case "errors":
 				if atPkgScope && (oname == "New" || oname == "Join") {
@@ -5971,7 +6219,7 @@ func auditCorpusDocumentationAndHygiene(
 	// 3. Public Godoc completeness, doc.go purity, zero internal IR jargon, and zero-false-negative [Symbol] links.
 	forbiddenIRJargon := []string{
 		"SpanDraw", "SpanBranch", "SpanCollection", "SpanElement",
-		"SpanAction", "SpanSubslice", "SpanRecursive", "Choice-IR",
+		"SpanAction", "SpanSubslice", "SpanRecursive", "SpanPermSlice", "Choice-IR",
 	}
 	type exportedDocEntry struct {
 		label string
@@ -6444,6 +6692,24 @@ func TestModuleArchitecturePurityScopeAndStratificationAnalyzers(t *testing.T) {
 	})
 	mustReject("prod_fmt_println_ambient_stdout_call", "disallowed fmt.Println", func(c *moduleCorpusSnapshot) {
 		c.pkgs[assayModulePath].prodFiles["inj_fmt_stdout.go"] = parseSynthetic("assay", `import "fmt"; func badStdout() { fmt.Println("hi") }`)
+	})
+	mustReject("prod_runtime_debug_import_in_law", "disallowed stdlib package \"runtime/debug\"", func(c *moduleCorpusSnapshot) {
+		c.pkgs[lawPkgPath].prodFiles["inj_dbg.go"] = parseSynthetic("law", `import _ "runtime/debug"`)
+	})
+	mustReject("prod_runtime_debug_import_in_internal_ir", "disallowed stdlib package \"runtime/debug\"", func(c *moduleCorpusSnapshot) {
+		c.pkgs[irPkgPath].prodFiles["inj_dbg.go"] = parseSynthetic("ir", `import _ "runtime/debug"`)
+	})
+	mustReject("prod_runtime_debug_setgcpercent_call", "disallowed runtime/debug.SetGCPercent", func(c *moduleCorpusSnapshot) {
+		c.pkgs[assayModulePath].prodFiles["inj_gc.go"] = parseSynthetic("assay", `import "runtime/debug"; func badGC() int { return debug.SetGCPercent(100) }`)
+	})
+	mustReject("prod_runtime_debug_disallowed_buildinfo_field", "disallowed runtime/debug member GoVersion", func(c *moduleCorpusSnapshot) {
+		c.pkgs[assayModulePath].prodFiles["inj_biver.go"] = parseSynthetic("assay", `import "runtime/debug"; func badVer(bi *debug.BuildInfo) string { return bi.GoVersion }`)
+	})
+	mustReject("godoc_leaks_spanpermslice_jargon", "leaks internal IR jargon \"SpanPermSlice\"", func(c *moduleCorpusSnapshot) {
+		replaceProdFile(c, assayModulePath, "generators.go", "generators.go",
+			"// PermSlice returns a generator",
+			"// PermSlice wraps SpanPermSlice and returns a generator",
+		)
 	})
 
 	// 3. Surface, member-closure, option-hierarchy, and state-ops structural self-tests:

@@ -1278,8 +1278,10 @@ func TestConfigPrecedenceSeedingEagerAndAssertShrinksModels(t *testing.T) {
 			eagerHeaderBeforeFlush, flushedPreTok, flushedMidTok, eagerBuf.String(), spyRand.joinedErrors())
 	}
 	if !strings.Contains(spyRand.joinedErrors(), fmt.Sprintf("ASSAY_SEED=%d ASSAY_REPLAY=", stRand.Seed)) ||
-		!strings.Contains(spyRand.joinedErrors(), "-run '^TestRand$/^Sub\\.1$'") {
-		t.Fatalf("random failure missing ASSAY_SEED or anchored -run flag:\n%s", spyRand.joinedErrors())
+		!strings.Contains(spyRand.joinedErrors(), "\" go test github.com/greatliontech/assay -run '^TestRand$/^Sub\\.1$'") ||
+		!strings.Contains(eagerBuf.String(), "\" go test github.com/greatliontech/assay -run '^TestRand$/^Sub\\.1$'") {
+		t.Fatalf("random failure or FlushRepro missing ASSAY_SEED, package import path, or anchored -run flag:\nerr=%s\neager=%s",
+			spyRand.joinedErrors(), eagerBuf.String())
 	}
 
 	loF32, hiF32, _ := ir.Float32RangeBounds(-10, 10, 0)
@@ -1815,6 +1817,99 @@ func TestGeneratorDistributionsSwarmAndMetaShrinkingModels(t *testing.T) {
 		}
 	}
 
+	// PermSlice([0..4], 2, 2): exact P(5,2)=20 ordered pairs without replacement in MustExhaust,
+	// balanced first-element and last-element frequencies in AUTO mode on PermSlice([0..7], 3, 3),
+	// and shrinking toward items[:min] on min > 0 and ordered inversions.
+	spyPSExhaust := newSpyTB(t, "TestPermSliceUniformOrderedPairs")
+	var psPos0, psPos1 [5]int
+	seenPSPairs := make(map[[2]int]bool, 20)
+	ps52 := PermSlice([]int{0, 1, 2, 3, 4}, 2, 2)
+	stPS52 := Check(spyPSExhaust, func(at *T) {
+		xs := ps52.Draw(at, "ps")
+		psPos0[xs[0]]++
+		psPos1[xs[1]]++
+		seenPSPairs[[2]int{xs[0], xs[1]}] = true
+	}, MustExhaust(20), WithEnv(nil))
+	spyPSExhaust.requirePass(t)
+	if stPS52.Checks != 20 || len(seenPSPairs) != 20 {
+		t.Fatalf("PermSlice(5,2,2) exhausted Checks=%d distinct=%d, want 20/20", stPS52.Checks, len(seenPSPairs))
+	}
+	for elem := range 5 {
+		if psPos0[elem] != 4 || psPos1[elem] != 4 {
+			t.Fatalf("PermSlice(5,2,2) element %d slot counts=(%d,%d), want (4,4)", elem, psPos0[elem], psPos1[elem])
+		}
+	}
+
+	spyPSAuto := newSpyTB(t, "TestPermSliceAutoModeAntiCollapse")
+	var psAutoFirst, psAutoLast [8]int
+	ps83 := PermSlice([]int{0, 1, 2, 3, 4, 5, 6, 7}, 3, 3)
+	Check(spyPSAuto, func(at *T) {
+		xs := ps83.Draw(at, "ps83")
+		psAutoFirst[xs[0]]++
+		psAutoLast[xs[2]]++
+	}, WithChecks(400), WithSeed(202), WithEnv(nil))
+	spyPSAuto.requirePass(t)
+	for elem := range 8 {
+		if psAutoFirst[elem] < 20 || psAutoFirst[elem] > 85 || psAutoLast[elem] < 20 || psAutoLast[elem] > 85 {
+			t.Fatalf("PermSlice(8,3,3) slot distribution skewed at %d: first=%v last=%v", elem, psAutoFirst, psAutoLast)
+		}
+	}
+
+	spyPSShrinkMin := newSpyTB(t, "TestPermSliceShrinksTowardPrefixMin")
+	AssertShrinks(spyPSShrinkMin,
+		PermSlice([]int{10, 20, 30, 40, 50}, 2, 4, UniformLen()),
+		func(xs []int) bool { return slices.Contains(xs, 40) },
+		func(xs []int) bool { return slices.Equal(xs, []int{10, 40}) },
+		WithChecks(80), WithSeed(11), WithEnv(nil),
+	)
+	spyPSShrinkMin.requirePass(t)
+
+	spyPSShrinkInv := newSpyTB(t, "TestPermSliceShrinksOrderedInversion")
+	AssertShrinks(spyPSShrinkInv,
+		PermSlice([]int{10, 20, 30, 40, 50}, 2, 4, UniformLen()),
+		func(xs []int) bool {
+			i40 := slices.Index(xs, 40)
+			i30 := slices.Index(xs, 30)
+			return i40 >= 0 && i30 >= 0 && i40 < i30
+		},
+		func(xs []int) bool { return slices.Equal(xs, []int{40, 30}) },
+		WithChecks(120), WithSeed(19), WithEnv(nil),
+	)
+	spyPSShrinkInv.requirePass(t)
+
+	// Irreducible partial PermSlice([0..4], 2, 2) (k = 2 < n - 1 = 4) records permGroup == 0 on its
+	// Lehmer digits so full-Perm Pass 2 / Pass 5B clamping and trials never fire before or after a
+	// trailing sibling Range(0, 100) shrinks to 0.
+	for _, tc := range []struct {
+		budget     int
+		wantTrials int
+	}{
+		{10, 10},
+		{35, 23},
+	} {
+		spyPSNoPermGroup := newSpyTB(t, "TestPermSlicePartialZeroPermGroupNoFullPermClamping")
+		var firstFailTail int = -1
+		stPSNoPermGroup := Check(spyPSNoPermGroup, func(at *T) {
+			xs := ps52.Draw(at, "ps")
+			tail := Range(0, 100).Draw(at, "tail")
+			if xs[0] == 3 && xs[1] == 4 && tail >= 0 {
+				if firstFailTail < 0 {
+					firstFailTail = tail
+				}
+				at.Fatal("partial-permslice-tail-fail")
+			}
+		}, WithChecks(120), WithSeed(7), WithShrinkTrials(tc.budget), WithEnv(nil))
+		spyPSNoPermGroup.requireFail(t, spyFailProperty,
+			"partial-permslice-tail-fail",
+			"draw ps = []int{3, 4}",
+			"draw tail = 0",
+		)
+		if firstFailTail <= 0 || stPSNoPermGroup.ShrinkTrials != tc.wantTrials {
+			t.Fatalf("PermSlice(5,2,2) budget=%d firstFailTail=%d ShrinkTrials=%d, want firstFailTail>0 and ShrinkTrials=%d",
+				tc.budget, firstFailTail, stPSNoPermGroup.ShrinkTrials, tc.wantTrials)
+		}
+	}
+
 	// Multi-table RuneTable variadic union (including a leading table with only ignored Lo > Hi entries):
 	// exhausts exact union {'b', 'c', 'x', 'y'} (4 scalars) and shrinks toward smallest legal rune 'b'.
 	tblIgnoredOnly := &unicode.RangeTable{R16: []unicode.Range16{{Lo: 30, Hi: 10, Stride: 1}}}
@@ -2219,15 +2314,71 @@ func TestGeneratorDistributionsSwarmAndMetaShrinkingModels(t *testing.T) {
 		t.Fatalf("Tier-2 fallback after Tier-1 failed under WithShrinkTrials(50): got %#v", afterFullShrink)
 	}
 
+	// Multi-arm Weighted complexity-invariant shrinking across 2 <-> 1 dynamic positive-weight arms:
+	// transitioning between 2 positive-weight arms and 1 positive-weight arm preserves SpanBranch("1")
+	// and its inner Range(100, 150) draw without logical complexity regression in either direction!
+	spyW2To1 := newSpyTB(t, "TestWeightedDynamicTwoToOnePosArmShrink")
+	var minEnable0 bool
+	var minW2To1Val int
+	sawTwoPosInit := false
+	Check(spyW2To1, func(at *T) {
+		enable0 := Bool().Draw(at, "enable0")
+		w0 := uint32(0)
+		if enable0 {
+			w0 = 1
+		}
+		v := Weighted(Alt(w0, Range(0, 10)), Alt(10, Range(100, 150))).Draw(at, "v")
+		if enable0 && v > 123 {
+			sawTwoPosInit = true
+		}
+		if sawTwoPosInit && v >= 123 {
+			minEnable0 = enable0
+			minW2To1Val = v
+			at.Error("weighted-2to1-fault")
+		}
+	}, WithChecks(80), WithSeed(31), WithEnv(nil))
+	spyW2To1.requireFail(t, spyFailProperty, "weighted-2to1-fault")
+	if !sawTwoPosInit || minEnable0 || minW2To1Val != 123 {
+		t.Fatalf("Weighted 2->1 dynamic pos-arm shrink got (init=%v, enable0=%v, v=%d), want (true, false, 123)",
+			sawTwoPosInit, minEnable0, minW2To1Val)
+	}
+
+	spyW1To2 := newSpyTB(t, "TestWeightedDynamicOneToTwoPosArmShrink")
+	var minSolo1 bool
+	var minW1To2Val int
+	sawOnePosInit := false
+	Check(spyW1To2, func(at *T) {
+		solo1 := Bool().Draw(at, "solo1")
+		w0 := uint32(1)
+		if solo1 {
+			w0 = 0
+		}
+		v := Weighted(Alt(w0, Range(0, 10)), Alt(10, Range(100, 150))).Draw(at, "v")
+		if solo1 && v > 123 {
+			sawOnePosInit = true
+		}
+		if sawOnePosInit && v >= 123 {
+			minSolo1 = solo1
+			minW1To2Val = v
+			at.Error("weighted-1to2-fault")
+		}
+	}, WithChecks(80), WithSeed(37), WithEnv(nil))
+	spyW1To2.requireFail(t, spyFailProperty, "weighted-1to2-fault")
+	if !sawOnePosInit || minSolo1 || minW1To2Val != 123 {
+		t.Fatalf("Weighted 1->2 dynamic pos-arm shrink got (init=%v, solo1=%v, v=%d), want (true, false, 123)",
+			sawOnePosInit, minSolo1, minW1To2Val)
+	}
+
 	// 6. Default domains (zero-option Rune/String/Bytes & last-wins UTF8 after ASCII, ASCII 'a' shrink target),
 	//    isolated Float special flags (<==>) & zero-option Float/FloatRange non-subnormal finiteness + inward clamping,
-	//    SmallLen override + BoundaryLen concentration + LenOption forwarding across DepSlice/UniqueSlice/UniqueSliceBy/MapOf/Subslice,
+	//    SmallLen override + BoundaryLen concentration + LenOption forwarding across DepSlice/UniqueSlice/UniqueSliceBy/MapOf/Subslice/PermSlice,
 	//    Bool vs Chance Bernoulli rates, and ASSAY_REPLAY post-EOF continuation SampleFloatRank uniformity.
 	spyDefaults := newSpyTB(t, "TestGeneratorDefaultsIsolatedFlagsAndOverrides")
 	sawHighByte, sawZeroByte := false, false
 	sawDefRuneNonASCII, sawDefStrSupp, sawUTF8OverrideNonASCII, sawUTF8OverrideSupp := false, false, false, false
 	smallOverrideSum, boundaryExactHits := 0, 0
-	depLenSum, uniqLenSum, uniqByLenSum, mapLenSum, subLenSum := 0, 0, 0, 0, 0
+	depLenSum, uniqLenSum, uniqByLenSum, mapLenSum, subLenSum, psLenSum := 0, 0, 0, 0, 0, 0
+	psBoundaryHits, psSmallOverSum := 0, 0
 	sawEmptyVarCol := false
 	boolTrue, lowChanceTrue, highChanceTrue := 0, 0, 0
 
@@ -2248,6 +2399,9 @@ func TestGeneratorDistributionsSwarmAndMetaShrinkingModels(t *testing.T) {
 	uniqByU := UniqueSliceBy(Range(0, 1_000_000, Uniform()), 0, 100, func(v int) int { return v }, UniformLen())
 	mapU := MapOf(Range(0, 1_000_000, Uniform()), Just(1), 0, 100, UniformLen())
 	subU := Subslice(base200, 0, 200, UniformLen())
+	psU := PermSlice(base200, 0, 200, UniformLen())
+	psB := PermSlice(base200, 0, 200, BoundaryLen())
+	psSmOver := PermSlice(base200, 0, 200, UniformLen(), SmallLen())
 	depZeroable := DepSlice(func(*T, []int) int { return 1 }, 0, 3)
 
 	defF32 := Float[float32]()
@@ -2307,6 +2461,11 @@ func TestGeneratorDistributionsSwarmAndMetaShrinkingModels(t *testing.T) {
 		uniqByLenSum += len(uniqByU.Draw(at, "ubu"))
 		mapLenSum += len(mapU.Draw(at, "mu"))
 		subLenSum += len(subU.Draw(at, "su"))
+		psLenSum += len(psU.Draw(at, "psu"))
+		psSmallOverSum += len(psSmOver.Draw(at, "pssm"))
+		if pbl := len(psB.Draw(at, "psb")); pbl == 0 || pbl == 1 || pbl == 100 || pbl == 199 || pbl == 200 {
+			psBoundaryHits++
+		}
 		if dz := depZeroable.Draw(at, "dz"); dz == nil {
 			at.Fatalf("DepSlice returned nil slice")
 		} else if len(dz) == 0 {
@@ -2383,9 +2542,13 @@ func TestGeneratorDistributionsSwarmAndMetaShrinkingModels(t *testing.T) {
 	if boundaryExactHits < 45 {
 		t.Fatalf("BoundaryLen() hit boundary points only %d/80 times", boundaryExactHits)
 	}
-	if depLenSum/80 < 70 || uniqLenSum/80 < 35 || uniqByLenSum/80 < 35 || mapLenSum/80 < 35 || subLenSum/80 < 70 {
-		t.Fatalf("UniformLen forwarding broken on collection/subslice: dep=%d uniq=%d uniqBy=%d map=%d sub=%d",
-			depLenSum/80, uniqLenSum/80, uniqByLenSum/80, mapLenSum/80, subLenSum/80)
+	if depLenSum/80 < 70 || uniqLenSum/80 < 35 || uniqByLenSum/80 < 35 || mapLenSum/80 < 35 || subLenSum/80 < 70 || psLenSum/80 < 70 {
+		t.Fatalf("UniformLen forwarding broken on collection/subslice/permslice: dep=%d uniq=%d uniqBy=%d map=%d sub=%d ps=%d",
+			depLenSum/80, uniqLenSum/80, uniqByLenSum/80, mapLenSum/80, subLenSum/80, psLenSum/80)
+	}
+	if psBoundaryHits < 45 || psSmallOverSum/80 >= 68 {
+		t.Fatalf("PermSlice BoundaryLen/SmallLen override mismatch: boundaryHits=%d/80 smallMean=%d",
+			psBoundaryHits, psSmallOverSum/80)
 	}
 	if !sawEmptyVarCol {
 		t.Fatalf("variable-length 0..3 DepSlice never drew n==0 empty non-nil slice")
@@ -2470,11 +2633,11 @@ func TestGeneratorDistributionsSwarmAndMetaShrinkingModels(t *testing.T) {
 	}
 
 	// Zero-option default SmallLen() concentration across String, Bytes, Slice, DepSlice,
-	// UniqueSlice, UniqueSliceBy, MapOf, and Subslice, zero-option default FloatRange(-1000, 1000)
+	// UniqueSlice, UniqueSliceBy, MapOf, Subslice, and PermSlice, zero-option default FloatRange(-1000, 1000)
 	// rank-biased concentration near 0.0, and unsigned Range[uint64] biased default vs Uniform().
 	spyZeroOptBias := newSpyTB(t, "TestZeroOptionSmallLenFloatRangeAndUintDistDefaults")
 	defSliceSum, defBytesSum, defStrSum := 0, 0, 0
-	defDepSum, defUniqSum, defUniqBySum, defMapSum, defSubSum := 0, 0, 0, 0, 0
+	defDepSum, defUniqSum, defUniqBySum, defMapSum, defSubSum, defPSSum := 0, 0, 0, 0, 0, 0
 	nearZero64, nearZero32 := 0, 0
 	smallBiasedU64, highUniformU64 := 0, 0
 	defSl1000 := Slice(Just(0), 0, 1000)
@@ -2485,6 +2648,7 @@ func TestGeneratorDistributionsSwarmAndMetaShrinkingModels(t *testing.T) {
 	defUniqBy200 := UniqueSliceBy(Range(0, 1_000_000, Uniform()), 0, 200, func(v int) int { return v })
 	defMap200 := MapOf(Range(0, 1_000_000, Uniform()), Just(1), 0, 200)
 	defSub200 := Subslice(base200, 0, 200)
+	defPS200 := PermSlice(base200, 0, 200)
 	defBiasedFR64 := FloatRange(-1000.0, 1000.0)
 	defBiasedFR32 := FloatRange[float32](-1000.0, 1000.0)
 	biasedU64G := Range[uint64](0, 1_000_000)
@@ -2498,6 +2662,7 @@ func TestGeneratorDistributionsSwarmAndMetaShrinkingModels(t *testing.T) {
 		defUniqBySum += len(defUniqBy200.Draw(at, "duby"))
 		defMapSum += len(defMap200.Draw(at, "dmap"))
 		defSubSum += len(defSub200.Draw(at, "dsub"))
+		defPSSum += len(defPS200.Draw(at, "dps"))
 		if math.Abs(defBiasedFR64.Draw(at, "bfr64")) <= 1.0 {
 			nearZero64++
 		}
@@ -2516,9 +2681,9 @@ func TestGeneratorDistributionsSwarmAndMetaShrinkingModels(t *testing.T) {
 		t.Fatalf("zero-option SmallLen() default drifted to uniform mean on [0,1000]: slice=%d bytes=%d str=%d",
 			defSliceSum/80, defBytesSum/80, defStrSum/80)
 	}
-	if defDepSum/80 >= 68 || defUniqSum/80 >= 68 || defUniqBySum/80 >= 68 || defMapSum/80 >= 68 || defSubSum/80 >= 68 {
-		t.Fatalf("zero-option SmallLen() default drifted on collections [0,200]: dep=%d uniq=%d uniqBy=%d map=%d sub=%d",
-			defDepSum/80, defUniqSum/80, defUniqBySum/80, defMapSum/80, defSubSum/80)
+	if defDepSum/80 >= 68 || defUniqSum/80 >= 68 || defUniqBySum/80 >= 68 || defMapSum/80 >= 68 || defSubSum/80 >= 68 || defPSSum/80 >= 68 {
+		t.Fatalf("zero-option SmallLen() default drifted on collections [0,200]: dep=%d uniq=%d uniqBy=%d map=%d sub=%d ps=%d",
+			defDepSum/80, defUniqSum/80, defUniqBySum/80, defMapSum/80, defSubSum/80, defPSSum/80)
 	}
 	if nearZero64 < 20 || nearZero32 < 20 {
 		t.Fatalf("zero-option FloatRange(-1000,1000) failed biased near-zero concentration: f64=%d/80 f32=%d/80",

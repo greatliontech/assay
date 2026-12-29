@@ -1127,6 +1127,48 @@ bindings {
   content_hash: "9516f87c81d1db567b1ef1dcb7a09d12f3e574d0c2f7f8708a60d6ae02f71972"
   source_hash: "b0e4a292a7bd932e792cfb163344bd5b105206f930a29c788b7c3788faee64bb"
   backend: "go"
+  symbol: "github.com/greatliontech/assay.formatTestedPkgArg"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "4fd77d51b7ce24b8732dc689b14ac5447289594670d880d7322a116b86ddab3b"
+}
+
+bindings {
+  requirement_id: "REQ-run-eager-and-rendering"
+  content_hash: "9516f87c81d1db567b1ef1dcb7a09d12f3e574d0c2f7f8708a60d6ae02f71972"
+  source_hash: "b0e4a292a7bd932e792cfb163344bd5b105206f930a29c788b7c3788faee64bb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.formatReproCommandString"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "64c2ec09c55ec05cf01ad24e3ae86304a20d1f42989b04282014343f8e763502"
+}
+
+bindings {
+  requirement_id: "REQ-run-eager-and-rendering"
+  content_hash: "9516f87c81d1db567b1ef1dcb7a09d12f3e574d0c2f7f8708a60d6ae02f71972"
+  source_hash: "b0e4a292a7bd932e792cfb163344bd5b105206f930a29c788b7c3788faee64bb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestTestedPackageImportPathAndReproCommandContracts"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "ac465447d9a396e3be2481bc19033fbd0f010cf59db562f3ce36efa9c3f7995c"
+  clause_label: "eager-output"
+}
+
+bindings {
+  requirement_id: "REQ-run-eager-and-rendering"
+  content_hash: "9516f87c81d1db567b1ef1dcb7a09d12f3e574d0c2f7f8708a60d6ae02f71972"
+  source_hash: "b0e4a292a7bd932e792cfb163344bd5b105206f930a29c788b7c3788faee64bb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestTestedPackageImportPathAndReproCommandContracts"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "ac465447d9a396e3be2481bc19033fbd0f010cf59db562f3ce36efa9c3f7995c"
+  clause_label: "final-failure"
+}
+
+bindings {
+  requirement_id: "REQ-run-eager-and-rendering"
+  content_hash: "9516f87c81d1db567b1ef1dcb7a09d12f3e574d0c2f7f8708a60d6ae02f71972"
+  source_hash: "b0e4a292a7bd932e792cfb163344bd5b105206f930a29c788b7c3788faee64bb"
+  backend: "go"
   symbol: "github.com/greatliontech/assay.TestConfigPrecedenceSeedingEagerAndAssertShrinksModels"
   role: BINDING_ROLE_TESTS
   shape_hash: "b46c16d2adf006b49c7905b9881f7e95fbd1b049c8e21e38eaf29ec364bfd4dc"

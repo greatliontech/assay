@@ -1353,9 +1353,31 @@ bindings {
   content_hash: "a893741291b5ca20798a83236ffe180cbc710fa245d6e0f9019f43fb5bc9a70c"
   source_hash: "6a15a353874531c05d55c49201320532b2eec424c61ca6ede6f4763811a55777"
   backend: "go"
+  symbol: "github.com/greatliontech/assay.PermSlice"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "3e71a96300adda4ba44b3754054bc4fe72b924d928ecc0c5941b7c452d5c7cf6"
+  clause_label: "combinator-framing"
+}
+
+bindings {
+  requirement_id: "REQ-eng-spans"
+  content_hash: "a893741291b5ca20798a83236ffe180cbc710fa245d6e0f9019f43fb5bc9a70c"
+  source_hash: "6a15a353874531c05d55c49201320532b2eec424c61ca6ede6f4763811a55777"
+  backend: "go"
   symbol: "github.com/greatliontech/assay.TestGeneratorSixModeUniversalContractLaws"
   role: BINDING_ROLE_TESTS
   shape_hash: "5bbba35b13b0c9d463fe672384ea2c52b5d89db1a1d4a1e1c274415c935b4251"
+  clause_label: "combinator-framing"
+}
+
+bindings {
+  requirement_id: "REQ-eng-spans"
+  content_hash: "a893741291b5ca20798a83236ffe180cbc710fa245d6e0f9019f43fb5bc9a70c"
+  source_hash: "6a15a353874531c05d55c49201320532b2eec424c61ca6ede6f4763811a55777"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorDistributionsSwarmAndMetaShrinkingModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "63e0317ebf188b8c797551ea15ce0ba945675e281d921a58252084a097908b70"
   clause_label: "combinator-framing"
 }
 

@@ -12,16 +12,24 @@ import (
 const subtestIsolationHint = "hint: if multiple Check calls share one t.Name() scope, isolate each Check inside its own t.Run subtest"
 
 func (env *runnerEnv) formatReproCommand(token string) string {
+	return formatReproCommandString(token, env.id.testedPkgArg, env.id.testName, env.cfg.seed, env.cfg.randomSeeded)
+}
+
+func formatReproCommandString(token, testedPkgArg, testName string, seed uint64, randomSeeded bool) string {
 	var b strings.Builder
-	if env.cfg.randomSeeded {
+	if randomSeeded {
 		b.WriteString("ASSAY_SEED=")
-		b.WriteString(strconv.FormatUint(env.cfg.seed, 10))
+		b.WriteString(strconv.FormatUint(seed, 10))
 		b.WriteByte(' ')
 	}
 	b.WriteString("ASSAY_REPLAY=\"")
 	b.WriteString(token)
 	b.WriteString("\" go test")
-	if runFlag := ir.FormatGoTestRunFlag(env.id.testName); runFlag != "" {
+	if testedPkgArg != "" {
+		b.WriteByte(' ')
+		b.WriteString(testedPkgArg)
+	}
+	if runFlag := ir.FormatGoTestRunFlag(testName); runFlag != "" {
 		b.WriteByte(' ')
 		b.WriteString(runFlag)
 	}

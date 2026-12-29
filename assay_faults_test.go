@@ -1924,6 +1924,7 @@ func TestGeneratorAndOptionPanicPreconditionMatrix(t *testing.T) {
 	assertPanics(t, "UniqueSliceBy nil opt", func() { _ = UniqueSliceBy(intG, 0, 4, func(v int) int { return v }, nil) }, "UniqueSliceBy received nil LenOption")
 	assertPanics(t, "MapOf nil opt", func() { _ = MapOf(intG, intG, 0, 4, nil) }, "MapOf received nil LenOption")
 	assertPanics(t, "Subslice nil opt", func() { _ = Subslice([]int{1, 2}, 0, 2, nil) }, "Subslice received nil LenOption")
+	assertPanics(t, "PermSlice nil opt", func() { _ = PermSlice([]int{1, 2}, 0, 2, nil) }, "PermSlice received nil LenOption")
 
 	// 3. Chance, Range, ShrinkTo (cross-type signed/unsigned & every-supplied-target validation), Fraction.Index, FloatRange.
 	assertPanics(t, "Chance NaN", func() { _ = Chance(math.NaN()) }, "Chance requires 0 <= p <= 1")
@@ -2000,6 +2001,10 @@ func TestGeneratorAndOptionPanicPreconditionMatrix(t *testing.T) {
 	assertPanics(t, "Subslice min < 0", func() { _ = Subslice([]int{1, 2}, -1, 1) }, "Subslice requires 0 <= min <= max <= len(items)")
 	assertPanics(t, "Subslice max < min", func() { _ = Subslice([]int{1, 2}, 2, 1) }, "Subslice requires 0 <= min <= max <= len(items)")
 	assertPanics(t, "Subslice max > len", func() { _ = Subslice([]int{1, 2}, 0, 3) }, "Subslice requires 0 <= min <= max <= len(items)")
+
+	assertPanics(t, "PermSlice min < 0", func() { _ = PermSlice([]int{1, 2}, -1, 1) }, "PermSlice requires 0 <= min <= max <= len(items)")
+	assertPanics(t, "PermSlice max < min", func() { _ = PermSlice([]int{1, 2}, 2, 1) }, "PermSlice requires 0 <= min <= max <= len(items)")
+	assertPanics(t, "PermSlice max > len", func() { _ = PermSlice([]int{1, 2}, 0, 3) }, "PermSlice requires 0 <= min <= max <= len(items)")
 
 	assertPanics(t, "Sample empty", func() { _ = Sample[int]() }, "Sample requires at least one value")
 	assertPanics(t, "Alt nil gen", func() { _ = Alt(1, nilIntGen) }, "Alt requires non-nil *Gen")
@@ -2289,21 +2294,24 @@ func TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix(t *testing.T) {
 	regInput := OpIn("Add", func(*int) *Gen[int] { return Just(1) }, func(m *int, v int) { *m += v }, func(_ *T, s *int, v int) { *s += v }).
 		Pre(func(m *int) bool { return *m > 0 })
 	foreignSameName := Op("Open", func(m *int) { *m = 1 }, func(_ *T, s *int) { *s++ })
+	foreignDiffName := Op("Unregistered", func(m *int) { *m = 1 }, func(_ *T, s *int) { *s++ })
 	repDrv := NewDriver([]Operation[int, *int]{regUnit, regInput})
 
 	badCalls := []struct {
-		name  string
-		calls []Call[int, *int]
-		want  string
+		name     string
+		calls    []Call[int, *int]
+		want     string
+		wantHint bool
 	}{
-		{"zero_call", []Call[int, *int]{{}, regUnit.Call()}, "not a registered operation"},
-		{"foreign_same_name", []Call[int, *int]{foreignSameName.Call(), regInput.Call(5)}, "not a registered operation"},
-		{"modified_unit_weight", []Call[int, *int]{regUnit.Weight(2).Call(), regInput.Call(5)}, "not a registered operation"},
-		{"modified_unit_pre", []Call[int, *int]{regUnit.Pre(nil).Call(), regInput.Call(5)}, "not a registered operation"},
-		{"modified_input_weight", []Call[int, *int]{regUnit.Call(), regInput.Weight(3).Call(5)}, "not a registered operation"},
-		{"modified_input_pre", []Call[int, *int]{regUnit.Call(), regInput.Pre(nil).Call(5)}, "not a registered operation"},
-		{"modified_input_format", []Call[int, *int]{regUnit.Call(), regInput.Format(strconv.Itoa).Call(5)}, "not a registered operation"},
-		{"violated_pre", []Call[int, *int]{regInput.Call(5), regUnit.Call()}, "violated precondition Pre(&m)"},
+		{"zero_call", []Call[int, *int]{{}, regUnit.Call()}, "not a registered operation", false},
+		{"foreign_diff_name", []Call[int, *int]{foreignDiffName.Call(), regInput.Call(5)}, "not a registered operation", false},
+		{"foreign_same_name", []Call[int, *int]{foreignSameName.Call(), regInput.Call(5)}, "not a registered operation", true},
+		{"modified_unit_weight", []Call[int, *int]{regUnit.Weight(2).Call(), regInput.Call(5)}, "not a registered operation", true},
+		{"modified_unit_pre", []Call[int, *int]{regUnit.Pre(nil).Call(), regInput.Call(5)}, "not a registered operation", true},
+		{"modified_input_weight", []Call[int, *int]{regUnit.Call(), regInput.Weight(3).Call(5)}, "not a registered operation", true},
+		{"modified_input_pre", []Call[int, *int]{regUnit.Call(), regInput.Pre(nil).Call(5)}, "not a registered operation", true},
+		{"modified_input_format", []Call[int, *int]{regUnit.Call(), regInput.Format(strconv.Itoa).Call(5)}, "not a registered operation", true},
+		{"violated_pre", []Call[int, *int]{regInput.Call(5), regUnit.Call()}, "violated precondition Pre(&m)", false},
 	}
 	for _, bc := range badCalls {
 		wantExec := 0
@@ -2322,7 +2330,11 @@ func TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix(t *testing.T) {
 			repDrv.Replay(stSpy, &m, &stSUT, seq...)
 		}()
 		stDone.Wait()
-		stSpy.requireFail(t, spyFailContract, bc.want)
+		stMsg := stSpy.requireFail(t, spyFailContract, bc.want)
+		if strings.Contains(stMsg, replayModifierIdentityHint) != bc.wantHint {
+			t.Fatalf("standalone Replay %s hint presence = %v, want %v:\n%s",
+				bc.name, !bc.wantHint, bc.wantHint, stMsg)
+		}
 		if stSUT != wantExec {
 			t.Fatalf("standalone Replay %s executed SUT=%d after refusal, want exact %d", bc.name, stSUT, wantExec)
 		}
@@ -2336,7 +2348,11 @@ func TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix(t *testing.T) {
 			actSUT = 0
 			repDrv.Replay(at, &m, &actSUT, seq...)
 		}, WithChecks(5), WithEnv(nil))
-		actSpy.requireFail(t, spyFailContract, bc.want)
+		actMsg := actSpy.requireFail(t, spyFailContract, bc.want)
+		if strings.Contains(actMsg, replayModifierIdentityHint) != bc.wantHint {
+			t.Fatalf("active Replay %s hint presence = %v, want %v:\n%s",
+				bc.name, !bc.wantHint, bc.wantHint, actMsg)
+		}
 		if st.ShrinkTrials != 0 || actSUT != wantExec {
 			t.Fatalf("active Replay %s shrunk (%d) or continued executing (sut=%d, want %d)",
 				bc.name, st.ShrinkTrials, actSUT, wantExec)

@@ -667,7 +667,9 @@ func auditGenDrawFraming[V any](
 		r.Fatalf("Draw did not wrap outer SpanDraw(%q): %+v", label, evs)
 	}
 	for _, ev := range evs[1 : len(evs)-1] {
-		if ev.Kind == ir.EvPushSpan && (ev.SpanKind == ir.SpanCollection || ev.SpanKind == ir.SpanElement || ev.SpanKind == ir.SpanSubslice) && ev.Tag != "" {
+		if ev.Kind == ir.EvPushSpan &&
+			(ev.SpanKind == ir.SpanCollection || ev.SpanKind == ir.SpanElement || ev.SpanKind == ir.SpanSubslice || ev.SpanKind == ir.SpanPermSlice) &&
+			ev.Tag != "" {
 			r.Fatalf("structural span %v carried unexpected non-empty tag %q", ev.SpanKind, ev.Tag)
 		}
 	}
@@ -1518,6 +1520,14 @@ func TestRunnerSpyAndMultiModeAuditorsDetectInjectedFaults(t *testing.T) {
 			ir.PopSpanEvent(),
 		}, 0, 4, func(int) bool { return true }, false, true)
 	})
+	mustDetect("gen_tagged_spanpermslice", "carried unexpected non-empty tag", func(r l2FailReporter) {
+		auditGenDrawFraming(r, "g", []ir.Event{
+			ir.PushSpanEvent(ir.SpanDraw, "g"),
+			ir.PushSpanEvent(ir.SpanPermSlice, "bad"),
+			ir.PopSpanEvent(),
+			ir.PopSpanEvent(),
+		}, 0, 4, func(int) bool { return true }, false, true)
+	})
 	mustDetect("gen_singleton_extra_events", "singleton generator emitted 3 events", func(r l2FailReporter) {
 		auditGenDrawFraming(r, "g", validGenTape, 0, 4, func(int) bool { return true }, true, true)
 	})
@@ -2126,6 +2136,7 @@ func evalMetaASTOnTrial(at *T, n *metaNode, cenv *metaCompiledEnv, obs *metaTria
 		s := String(0, 3, ASCII()).Draw(at, "s_"+n.tag)
 		xs := Slice(Range(0, 5), 0, 3).Draw(at, "xs_"+n.tag)
 		sub := Subslice([]int{10, 20, 30}, 0, 2).Draw(at, "sub_"+n.tag)
+		ps := PermSlice([]int{10, 20, 30}, 0, 2).Draw(at, "ps_"+n.tag)
 		if x%2 == 0 {
 			at.Classify("even_"+n.tag, true)
 			addLabel("even_" + n.tag)
@@ -2136,7 +2147,7 @@ func evalMetaASTOnTrial(at *T, n *metaNode, cenv *metaCompiledEnv, obs *metaTria
 			at.Target("tgt_"+n.tag, float64(x))
 			addTarget("tgt_"+n.tag, float64(x))
 		}
-		delta := x + len(s) + len(xs) + len(sub)
+		delta := x + len(s) + len(xs) + len(sub) + len(ps)
 		if b {
 			delta++
 		}

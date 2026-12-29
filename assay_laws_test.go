@@ -599,6 +599,21 @@ func TestMakeFuzzSplitEndsLaws(t *testing.T) {
 	if permTailVal != 2 {
 		t.Fatalf("modeMakeFuzz choosePermDigit did not consume from tail: got %d, want 2", permTailVal)
 	}
+	// PermSlice inside MakeFuzz consumes both variable length k and partial Lehmer digits right-to-left
+	// from tail without consuming head payload bytes:
+	var psHead0, psHead1 int
+	var psTailOut []int
+	runMakeFuzzTarget(newSpyTB(t, "FuzzPermSliceTail"), func(at *T) {
+		psHead0 = Range(0, 100).Draw(at, "hp0")                  // consumes byte 0 (42) from head
+		psTailOut = PermSlice([]int{10, 20, 30, 40}, 1, 3).Draw( // consumes length byte 4 (1 -> k=2), d0 byte 3 (2 -> 30), d1 byte 2 (1 -> 20) from tail
+			at, "ps",
+		)
+		psHead1 = Range(0, 100).Draw(at, "hp1") // consumes byte 1 (99) from head
+	}, []byte{42, 99, 1, 2, 1})
+	if psHead0 != 42 || psHead1 != 99 || !slices.Equal(psTailOut, []int{30, 20}) {
+		t.Fatalf("modeMakeFuzz PermSlice split-ends mismatch: hp0=%d hp1=%d ps=%v, want (42, 99, [30 20])",
+			psHead0, psHead1, psTailOut)
+	}
 	// Recursive SpanRecursive grammar in modeMakeFuzz with all-1 tail bytes MUST force termination at exact depth 16!
 	var fuzzRecDepth int
 	runMakeFuzzTarget(newSpyTB(t, "FuzzRecForce16"), func(at *T) {
@@ -670,6 +685,7 @@ func TestMakeFuzzSplitEndsLaws(t *testing.T) {
 		rs := testRunesGen(1, 6, &customR).Draw(at, "rs")
 		rn := testRuneGen(&customR).Draw(at, "rn")
 		_ = testPermDigitsGen(4).Draw(at, "perm")
+		ps := PermSlice([]int{10, 20, 30, 40}, 0, 3).Draw(at, "ps")
 		_ = testSliceIntGen(0, 5, testIntGen(0, 10, 0)).Draw(at, "sl")
 		// Recursive SpanRecursive grammar inside MakeFuzz MUST also force depth 16 termination!
 		var recFuzz *Gen[int]
@@ -695,7 +711,7 @@ func TestMakeFuzzSplitEndsLaws(t *testing.T) {
 		at.Target("obj", 1.5)
 		at.Verdict("v")
 		at.FlushRepro()
-		return fmt.Sprintf("%v|%d|%d|%d|%s|%s|%U|%d", b0, x, u, c, bs, rs, rn, d)
+		return fmt.Sprintf("%v|%d|%d|%d|%s|%s|%U|%d|%v", b0, x, u, c, bs, rs, rn, d, ps)
 	}
 	fuzzTarget := MakeFuzz(func(at *T) {
 		makeFuzzExecCount++
@@ -1052,7 +1068,7 @@ func TestGeneratorSixModeUniversalContractLaws(t *testing.T) {
 		exactCard:       1,
 	})
 
-	// 5. Collections (Slice, DepSlice, UniqueSlice, UniqueSliceBy, MapOf, Perm, Subslice + singletons).
+	// 5. Collections (Slice, DepSlice, UniqueSlice, UniqueSliceBy, MapOf, Perm, Subslice, PermSlice + singletons).
 	verifyGenContract(t, genContractSpec[[]int]{
 		name:     "Slice_varlen",
 		gen:      Slice(Range(0, 20), 0, 5),
@@ -1426,6 +1442,120 @@ func TestGeneratorSixModeUniversalContractLaws(t *testing.T) {
 		exactCard:       1,
 	})
 
+	psSrc := []int{10, 20, 30, 40}
+	psGen := PermSlice(psSrc, 1, 3, UniformLen())
+	psSrc[0] = -999 // Caller slice mutation after PermSlice MUST NOT leak!
+	isDistinctFromPool := func(xs []int, minL, maxL int, pool []int) bool {
+		if xs == nil || len(xs) < minL || len(xs) > maxL {
+			return false
+		}
+		for i, v := range xs {
+			if !slices.Contains(pool, v) || slices.Contains(xs[:i], v) {
+				return false
+			}
+		}
+		return true
+	}
+	verifyGenContract(t, genContractSpec[[]int]{
+		name:            "PermSlice_4_1_3",
+		gen:             psGen,
+		inDomain:        func(xs []int) bool { return isDistinctFromPool(xs, 1, 3, []int{10, 20, 30, 40}) },
+		mutateDrawn:     func(xs []int) { xs[0] = 777 },
+		forbidInnerDraw: true,
+		exactCard:       4 + 12 + 24, // P(4,1)+P(4,2)+P(4,3) = 40
+		mustExhaustMax:  40,
+		checkTape: func(t *testing.T, evs []ir.Event, xs []int) {
+			if countSpanKind(evs, ir.SpanPermSlice) != 1 || len(evs) != 5+len(xs) {
+				t.Fatalf("PermSlice(4,1,3) framing mismatch for xs=%v: %+v", xs, evs)
+			}
+		},
+		fault:   func(xs []int) bool { return len(xs) >= 2 && xs[0] > xs[1] },
+		minimal: func(xs []int) bool { return slices.Equal(xs, []int{20, 10}) },
+	})
+	verifyGenContract(t, genContractSpec[[]int]{
+		name:     "PermSlice_3_0_2",
+		gen:      PermSlice([]int{10, 20, 30}, 0, 2),
+		inDomain: func(xs []int) bool { return isDistinctFromPool(xs, 0, 2, []int{10, 20, 30}) },
+		mutateDrawn: func(xs []int) {
+			if len(xs) > 0 {
+				xs[0] = -1
+			}
+		},
+		forbidInnerDraw: true,
+		exactCard:       1 + 3 + 6, // P(3,0)+P(3,1)+P(3,2) = 10
+		mustExhaustMax:  10,
+		checkTape: func(t *testing.T, evs []ir.Event, xs []int) {
+			if countSpanKind(evs, ir.SpanPermSlice) != 1 || len(evs) != 5+len(xs) {
+				t.Fatalf("PermSlice(3,0,2) framing mismatch for xs=%v: %+v", xs, evs)
+			}
+		},
+		fault:   func(xs []int) bool { return slices.Contains(xs, 30) },
+		minimal: func(xs []int) bool { return slices.Equal(xs, []int{30}) },
+	})
+	verifyGenContract(t, genContractSpec[[]int]{
+		name:            "PermSlice_3_3_3",
+		gen:             PermSlice([]int{10, 20, 30}, 3, 3),
+		inDomain:        func(xs []int) bool { return isDistinctFromPool(xs, 3, 3, []int{10, 20, 30}) },
+		mutateDrawn:     func(xs []int) { xs[0] = -1 },
+		forbidInnerDraw: true,
+		exactCard:       6, // P(3,3) = 6
+		mustExhaustMax:  6,
+		checkTape: func(t *testing.T, evs []ir.Event, _ []int) {
+			// Fixed length min==max omits length header and emits min(3, 3-1) == 2 Lehmer Int events inside SpanPermSlice.
+			if countSpanKind(evs, ir.SpanPermSlice) != 1 || len(evs) != 6 || evs[2].Kind != ir.EvInt || evs[3].Kind != ir.EvInt {
+				t.Fatalf("PermSlice(3,3,3) did not emit exact 0 length + 2 Lehmer Int events: %+v", evs)
+			}
+		},
+		fault:   func(xs []int) bool { return xs[0] == 30 },
+		minimal: func(xs []int) bool { return slices.Equal(xs, []int{30, 10, 20}) },
+	})
+	verifyGenContract(t, genContractSpec[[]int]{
+		name:     "PermSlice_1_0_1",
+		gen:      PermSlice([]int{42}, 0, 1),
+		inDomain: func(xs []int) bool { return isDistinctFromPool(xs, 0, 1, []int{42}) },
+		mutateDrawn: func(xs []int) {
+			if len(xs) > 0 {
+				xs[0] = -1
+			}
+		},
+		forbidInnerDraw: true,
+		exactCard:       2, // P(1,0)+P(1,1) = 2
+		mustExhaustMax:  2,
+		checkTape: func(t *testing.T, evs []ir.Event, _ []int) {
+			// Variable length 0..1 over 1-item pool emits SpanPermSlice with 1 length Int and 0 Lehmer digits.
+			if countSpanKind(evs, ir.SpanPermSlice) != 1 || len(evs) != 5 || evs[2].Kind != ir.EvInt {
+				t.Fatalf("PermSlice(1,0,1) did not emit exact 1 length + 0 Lehmer Int events: %+v", evs)
+			}
+		},
+		fault:   func([]int) bool { return true },
+		minimal: func(xs []int) bool { return xs != nil && len(xs) == 0 },
+	})
+	verifyGenContract(t, genContractSpec[[]int]{
+		name:            "PermSlice_zero_singleton",
+		gen:             PermSlice([]int{1, 2, 3}, 0, 0),
+		inDomain:        func(xs []int) bool { return xs != nil && len(xs) == 0 },
+		isSingleton:     true,
+		forbidInnerDraw: true,
+		exactCard:       1,
+	})
+	verifyGenContract(t, genContractSpec[[]int]{
+		name:            "PermSlice_empty_items_singleton",
+		gen:             PermSlice[int](nil, 0, 0),
+		inDomain:        func(xs []int) bool { return xs != nil && len(xs) == 0 },
+		isSingleton:     true,
+		forbidInnerDraw: true,
+		exactCard:       1,
+	})
+	verifyGenContract(t, genContractSpec[[]int]{
+		name:            "PermSlice_one_item_singleton",
+		gen:             PermSlice([]int{42}, 1, 1),
+		inDomain:        func(xs []int) bool { return slices.Equal(xs, []int{42}) },
+		mutateDrawn:     func(xs []int) { xs[0] = -99 },
+		isSingleton:     true,
+		forbidInnerDraw: true,
+		exactCard:       1,
+	})
+
 	// 6. Composition & Recursion (Just, Sample, OneOf, Weighted, Filter, Map, Custom, Deferred).
 	verifyGenContract(t, genContractSpec[int]{
 		name:            "Filter_even",
@@ -1506,16 +1636,33 @@ func TestGeneratorSixModeUniversalContractLaws(t *testing.T) {
 		minimal: func(v int) bool { return v == 7 },
 	})
 	verifyGenContract(t, genContractSpec[int]{
-		name:            "Weighted_1pos_direct_delegation",
-		gen:             Weighted(Alt(0, Range(100, 200)), Alt(5, Range(5, 8)), Alt(0, Range(300, 400))),
+		name:            "Weighted_1arm_direct_delegation",
+		gen:             Weighted(Alt(5, Range(5, 8))),
 		inDomain:        func(v int) bool { return v >= 5 && v <= 8 },
 		forbidInnerDraw: true,
 		exactCard:       4,
 		checkTape: func(t *testing.T, evs []ir.Event, _ int) {
 			if countSpanKind(evs, ir.SpanBranch) != 0 || len(evs) != 3 || evs[1].Kind != ir.EvInt {
-				t.Fatalf("1-positive-weight Weighted emitted Choice or SpanBranch: %+v", evs)
+				t.Fatalf("1-arm Weighted emitted Choice or SpanBranch: %+v", evs)
 			}
 		},
+		fault:   func(v int) bool { return v >= 7 },
+		minimal: func(v int) bool { return v == 7 },
+	})
+	verifyGenContract(t, genContractSpec[int]{
+		name:            "Weighted_multi_arm_1pos_branch_framed",
+		gen:             Weighted(Alt(0, Range(100, 200)), Alt(5, Range(5, 8)), Alt(0, Range(300, 400))),
+		inDomain:        func(v int) bool { return v >= 5 && v <= 8 },
+		forbidInnerDraw: true,
+		exactCard:       4,
+		checkTape: func(t *testing.T, evs []ir.Event, _ int) {
+			if countSpanKind(evs, ir.SpanBranch) != 1 || len(evs) != 5 ||
+				!sameEvent(evs[1], ir.PushSpanEvent(ir.SpanBranch, "1")) || evs[2].Kind != ir.EvInt {
+				t.Fatalf("multi-arm 1-positive-weight Weighted framing mismatch: %+v", evs)
+			}
+		},
+		fault:   func(v int) bool { return v >= 7 },
+		minimal: func(v int) bool { return v == 7 },
 	})
 	verifyGenContract(t, genContractSpec[int]{
 		name:            "Weighted_multi_arm_sparse",

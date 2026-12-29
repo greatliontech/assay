@@ -66,8 +66,11 @@ func validateOuterTB(tb TB, caller string) {
 }
 
 // Check executes prop across generated, exhausted, or replayed trials according
-// to opts and ASSAY_* environment configuration. Panics on nil t, nil prop, any
-// nil [Option], or *[T] passed as outer [TB].
+// to opts and ASSAY_* environment configuration. Each Check call owns one
+// t.Name() target scope, so multiple Check calls inside one test function
+// should run in distinct [testing.T.Run] subtests for single-target
+// ASSAY_REPLAY reproduction. Panics on nil t, nil prop, any nil [Option], or
+// *[T] passed as outer [TB].
 func Check(t TB, prop func(*T), opts ...Option) Stats {
 	validateOuterTB(t, "Check")
 	if prop == nil {

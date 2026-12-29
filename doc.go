@@ -14,10 +14,13 @@
 //
 // [Check] runs a property function receiving *[T] across generated, exhausted,
 // or replayed trials against any [TB] (such as [*testing.T], [*testing.B], or
-// [*testing.F]) and returns a [Stats] summary. Each trial executes on its own
-// isolated goroutine with a trial-scoped [T.Context], isolated [T.TempDir]
-// directories, LIFO [T.Cleanup] hooks, buffered logs, and panic or unexpected
-// [runtime.Goexit] recovery.
+// [*testing.F]) and returns a [Stats] summary. Each [Check] call owns one
+// t.Name() target scope (isolate multiple [Check] calls within one test
+// function in distinct [testing.T.Run] subtests so ASSAY_REPLAY targets a
+// single property), and each trial executes on its own isolated goroutine with
+// a trial-scoped [T.Context], isolated [T.TempDir] directories, LIFO
+// [T.Cleanup] hooks, buffered logs, and panic or unexpected [runtime.Goexit]
+// recovery.
 //
 // When a trial fails, [Check] verifies determinism before and after shrinking
 // to a minimal counterexample sharing the initial failure verdict (customizable
@@ -42,9 +45,9 @@
 //     [Rune], and [String] (with [UTF8], [AdversarialUTF8], [ASCII],
 //     [Alphabet], and [RuneTable]).
 //   - Collections: [Slice], prefix-dependent [DepSlice], [UniqueSlice],
-//     [UniqueSliceBy], [MapOf], [Perm], and order-preserving [Subslice], with
-//     length distributions controlled by [SmallLen], [BoundaryLen], and
-//     [UniformLen].
+//     [UniqueSliceBy], [MapOf], [Perm], order-preserving [Subslice], and
+//     ordered k-permutation [PermSlice], with length distributions controlled
+//     by [SmallLen], [BoundaryLen], and [UniformLen].
 //   - Composition and recursion: [Just], [Sample], [OneOf], [Weighted] with
 //     [Alt], [Map], [Custom], and lazy recursive [Deferred].
 //

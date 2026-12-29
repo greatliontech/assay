@@ -1080,13 +1080,25 @@ func (drv *Driver[M, S]) GenPlan(newModel func() M) *Gen[Plan[M, S]] {
 	})
 }
 
+const replayModifierIdentityHint = "hint: .Weight, .Pre, and .Format return a new immutable operation identity, so bind modified operations before passing them to NewDriver and constructing .Call values"
+
+func (drv *Driver[M, S]) hasOpNamed(name string) bool {
+	for _, op := range drv.ops {
+		if op.opName() == name {
+			return true
+		}
+	}
+	return false
+}
+
 // Replay deterministically replays calls against *m and s without generator
 // draws, checking initial invariants, validating each [Call] against drv's
 // exact registered operation identities and registered Pre(&m) callbacks
 // (failing tb immediately as a non-shrinkable contract error and halting replay
-// on any zero-value, foreign, or modified-copy [Call] or false Pre(&m)), and
-// checking all registered invariants after every step. Panics if drv is nil or
-// uninitialized, tb == nil, or m == nil.
+// on any zero-value, foreign, or modified-copy [Call] or false Pre(&m), with a
+// modifier-identity hint when an unregistered non-zero [Call] matches a
+// registered operation name), and checking all registered invariants after
+// every step. Panics if drv is nil or uninitialized, tb == nil, or m == nil.
 func (drv *Driver[M, S]) Replay(tb TB, m *M, s S, calls ...Call[M, S]) {
 	drv.requireValid("Driver.Replay")
 	if tb == nil {
@@ -1111,7 +1123,11 @@ func (drv *Driver[M, S]) Replay(tb TB, m *M, s S, calls ...Call[M, S]) {
 		for i, call := range calls {
 			regOp, ok := drv.opByID[call.opID]
 			if !ok {
-				et.failContract(fmt.Sprintf("Driver.Replay step #%d (%s) is not a registered operation of this Driver", i, call.String()))
+				msg := fmt.Sprintf("Driver.Replay step #%d (%s) is not a registered operation of this Driver", i, call.String())
+				if call.opID != nil && drv.hasOpNamed(call.Name()) {
+					msg += "\n  " + replayModifierIdentityHint
+				}
+				et.failContract(msg)
 				return
 			}
 			if pre := regOp.opPre(); pre != nil && !pre(m) {

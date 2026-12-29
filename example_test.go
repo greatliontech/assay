@@ -226,6 +226,26 @@ func ExampleFraction_Index() {
 	// failed: false checks: 20 zero: 0
 }
 
+func ExamplePermSlice() {
+	// In a real test, pass t (*testing.T).
+	tb := newExampleTB("ExamplePermSlice")
+	defer tb.close()
+
+	seen := make(map[string]bool)
+	gen := assay.PermSlice([]string{"a", "b", "c"}, 2, 2)
+	stats := assay.Check(tb, func(t *assay.T) {
+		pair := gen.Draw(t, "pair")
+		if len(pair) != 2 || pair[0] == pair[1] {
+			t.Fatalf("expected 2 distinct elements, got %v", pair)
+		}
+		seen[pair[0]+pair[1]] = true
+	}, assay.MustExhaust(10), assay.WithEnv(nil))
+
+	fmt.Println("failed:", tb.Failed(), "exhausted:", stats.Exhausted, "checks:", stats.Checks, "distinct:", len(seen))
+	// Output:
+	// failed: false exhausted: true checks: 6 distinct: 6
+}
+
 type stackSUT struct {
 	items []int
 }

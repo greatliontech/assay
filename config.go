@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 
@@ -67,6 +68,7 @@ type resolvedConfig struct {
 
 type runIdentity struct {
 	testName       string
+	testedPkgArg   string
 	propFuncName   string
 	callerFuncName string
 	targetID       ir.TargetID
@@ -428,11 +430,63 @@ func extractRunIdentity(outerTB TB, propPC uintptr) runIdentity {
 	}
 	return runIdentity{
 		testName:       testName,
+		testedPkgArg:   currentTestedPkgArg(),
 		propFuncName:   propFunc,
 		callerFuncName: callerFunc,
 		targetID:       ir.MakeTargetID(testName, callerFunc),
 		defaultSeed:    ir.DefaultSeed(testName, propFunc, callerFunc),
 	}
+}
+
+func currentTestedPkgArg() string {
+	bi, ok := debug.ReadBuildInfo()
+	return formatTestedPkgArg(bi, ok)
+}
+
+func formatTestedPkgArg(bi *debug.BuildInfo, ok bool) string {
+	if !ok || bi == nil {
+		return ""
+	}
+	pkg, hasTestSuffix := strings.CutSuffix(bi.Path, ".test")
+	if !hasTestSuffix || !isValidLiteralGoImportPath(pkg) {
+		return ""
+	}
+	if pkg[0] == '~' {
+		return "'" + pkg + "'"
+	}
+	return pkg
+}
+
+func isValidLiteralGoImportPath(pkg string) bool {
+	switch pkg {
+	case "", "command-line-arguments", "all", "std", "cmd", "tool", "work":
+		return false
+	}
+	if pkg[0] == '-' || strings.HasPrefix(pkg, "_/") || strings.Contains(pkg, "...") {
+		return false
+	}
+	segStart := 0
+	for i := 0; i <= len(pkg); i++ {
+		if i == len(pkg) || pkg[i] == '/' {
+			seg := pkg[segStart:i]
+			if seg == "" || seg == "." || seg == ".." {
+				return false
+			}
+			segStart = i + 1
+			continue
+		}
+		if !isGoImportPathByte(pkg[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isGoImportPathByte(c byte) bool {
+	return ('A' <= c && c <= 'Z') ||
+		('a' <= c && c <= 'z') ||
+		('0' <= c && c <= '9') ||
+		c == '.' || c == '_' || c == '~' || c == '+' || c == '-'
 }
 
 func drawRandomSeed() uint64 {
