@@ -1,9 +1,11 @@
 // Package law provides zero-dependency comparison seams and reusable property
-// constructors for codecs, differential oracles, and algebraic laws over
-// [github.com/greatliontech/assay].
+// constructors for codecs, differential oracles, algebraic laws, and paired
+// single-fault negative attribution over [github.com/greatliontech/assay].
 //
 // Every law constructor validates its required arguments at construction and
 // returns a func(*assay.T) property for [assay.Check] and [assay.MakeFuzz].
+// When checking multiple laws in one test function, isolate each [assay.Check]
+// call inside its own t.Run subtest so replay tokens target a unique test name.
 // Returned properties and comparison functions hold no mutable trial state and
 // are safe for concurrent reuse across goroutines.
 //
@@ -54,4 +56,12 @@
 //     operation identities.
 //   - [JoinSemilattice] checks idempotence, commutativity, and associativity
 //     for a binary join operation.
+//
+// # Paired Single-Fault Attribution
+//
+// [SingleFault] pairs valid-baseline acceptance with targeted single-fault
+// rejection over a slice of [Fault] specifications. Each trial verifies that a
+// drawn baseline value passes validation before selecting one eligible fault,
+// recording its name via [assay.T.Event], and checking that validation rejects
+// the faulted value with an error matching Fault.Want under an [ErrDiff].
 package law

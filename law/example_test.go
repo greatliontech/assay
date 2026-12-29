@@ -165,10 +165,6 @@ func ExampleRoundTrip() {
 }
 
 func ExampleCanonical() {
-	// In a real test, pass t (*testing.T).
-	tb := newExampleTB("ExampleCanonical")
-	defer tb.close()
-
 	const frameVersion = 0x01
 	gen := assay.Int[uint16]()
 	frameCodec := law.Codec[uint16]{
@@ -184,11 +180,20 @@ func ExampleCanonical() {
 	}
 
 	opts := []assay.Option{assay.WithChecks(30), assay.WithSeed(1), assay.WithEnv(nil)}
-	s1 := assay.Check(tb, law.Canonical(gen, frameCodec), opts...)
-	s2 := assay.Check(tb, law.TrailingGarbageRefused(gen, frameCodec), opts...)
-	s3 := assay.Check(tb, law.TruncatedRefused(gen, frameCodec), opts...)
+	failed := false
+	// In a real test with *testing.T, isolate each assay.Check call in t.Run.
+	runSub := func(sub string, prop func(*assay.T)) assay.Stats {
+		subTB := newExampleTB("ExampleCanonical/" + sub)
+		defer subTB.close()
+		st := assay.Check(subTB, prop, opts...)
+		failed = failed || subTB.Failed()
+		return st
+	}
+	s1 := runSub("canonical", law.Canonical(gen, frameCodec))
+	s2 := runSub("trailing", law.TrailingGarbageRefused(gen, frameCodec))
+	s3 := runSub("truncated", law.TruncatedRefused(gen, frameCodec))
 
-	fmt.Println("failed:", tb.Failed(), "checks:", s1.Checks+s2.Checks+s3.Checks)
+	fmt.Println("failed:", failed, "checks:", s1.Checks+s2.Checks+s3.Checks)
 	// Output:
 	// failed: false checks: 90
 }
@@ -309,4 +314,87 @@ func ExampleJoinSemilattice() {
 	fmt.Println("failed:", tb.Failed(), "checks:", stats.Checks)
 	// Output:
 	// failed: false checks: 50
+}
+
+func ExampleSingleFault() {
+	// In a real test, pass t (*testing.T).
+	tb := newExampleTB("ExampleSingleFault")
+	defer tb.close()
+
+	type endpointConfig struct {
+		Host       string
+		Port       int
+		MaxRetries int
+	}
+	errEmptyHost := errors.New("empty host")
+	errInvalidPort := errors.New("port out of range")
+	errNegativeRetries := errors.New("negative max retries")
+
+	validateEndpoint := func(cfg endpointConfig) error {
+		if cfg.Host == "" {
+			return errEmptyHost
+		}
+		if cfg.Port < 1 || cfg.Port > 65535 {
+			return errInvalidPort
+		}
+		if cfg.MaxRetries < 0 {
+			return errNegativeRetries
+		}
+		return nil
+	}
+	cfgGen := assay.Custom(func(t *assay.T) endpointConfig {
+		return endpointConfig{
+			Host:       assay.String(1, 12, assay.ASCII()).Draw(t, "host"),
+			Port:       assay.Range(1, 65535).Draw(t, "port"),
+			MaxRetries: assay.Range(0, 5).Draw(t, "max_retries"),
+		}
+	})
+
+	prop := law.SingleFault(
+		cfgGen,
+		validateEndpoint,
+		law.ErrIs(errEmptyHost, errInvalidPort, errNegativeRetries),
+		law.Fault[endpointConfig]{
+			Name: "empty-host",
+			Apply: func(_ *assay.T, cfg endpointConfig) endpointConfig {
+				cfg.Host = ""
+				return cfg
+			},
+			Want: errEmptyHost,
+		},
+		law.Fault[endpointConfig]{
+			Name: "port-out-of-range",
+			Apply: func(t *assay.T, cfg endpointConfig) endpointConfig {
+				cfg.Port = assay.OneOf(
+					assay.Range(-100, 0),
+					assay.Range(65536, 70000),
+				).Draw(t, "bad_port")
+				return cfg
+			},
+			Want: errInvalidPort,
+		},
+		law.Fault[endpointConfig]{
+			Name: "negative-retries",
+			Pre:  func(cfg endpointConfig) bool { return cfg.MaxRetries > 0 },
+			Apply: func(_ *assay.T, cfg endpointConfig) endpointConfig {
+				cfg.MaxRetries = -cfg.MaxRetries
+				return cfg
+			},
+			Want: errNegativeRetries,
+		},
+	)
+	stats := assay.Check(
+		tb,
+		prop,
+		assay.WithChecks(60),
+		assay.WithSeed(1),
+		assay.WithEnv(nil),
+		assay.RequireReached("empty-host"),
+		assay.RequireReached("port-out-of-range"),
+		assay.RequireReached("negative-retries"),
+	)
+
+	fmt.Println("failed:", tb.Failed(), "checks:", stats.Checks)
+	// Output:
+	// failed: false checks: 60
 }

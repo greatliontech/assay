@@ -987,4 +987,112 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 		},
 		assay.MustExhaust(128),
 	)
+
+	// 7. SingleFault: valid multi-fault validator + 3 independent single-axiom negative controls.
+	type boundedWindow struct {
+		Lo    int
+		Hi    int
+		Limit int
+	}
+	errWinNegative := errors.New("window lo < 0")
+	errWinInverted := errors.New("window lo > hi")
+	errWinZeroLim := errors.New("window limit <= 0")
+	errWinWrong := errors.New("unrelated window error")
+
+	winGen := assay.Custom(func(at *assay.T) boundedWindow {
+		lo := assay.Range(0, 10).Draw(at, "lo")
+		span := assay.Range(0, 10).Draw(at, "span")
+		lim := assay.Range(1, 5).Draw(at, "limit")
+		return boundedWindow{Lo: lo, Hi: lo + span, Limit: lim}
+	})
+	validWindow := func(w boundedWindow) error {
+		if w.Lo < 0 {
+			return errWinNegative
+		}
+		if w.Lo > w.Hi {
+			return errWinInverted
+		}
+		if w.Limit <= 0 {
+			return errWinZeroLim
+		}
+		return nil
+	}
+	winFaults := []law.Fault[boundedWindow]{
+		{
+			Name: "negative-lo",
+			Apply: func(at *assay.T, w boundedWindow) boundedWindow {
+				w.Lo = -assay.Range(1, 10).Draw(at, "neg_lo")
+				return w
+			},
+			Want: errWinNegative,
+		},
+		{
+			Name: "inverted-bounds",
+			Pre:  func(w boundedWindow) bool { return w.Hi > 0 },
+			Apply: func(at *assay.T, w boundedWindow) boundedWindow {
+				w.Lo = w.Hi + assay.Range(1, 5).Draw(at, "over")
+				return w
+			},
+			Want: errWinInverted,
+		},
+		{
+			Name: "non-positive-limit",
+			Apply: func(at *assay.T, w boundedWindow) boundedWindow {
+				w.Limit = -assay.Range(0, 4).Draw(at, "neg_lim")
+				return w
+			},
+			Want: errWinZeroLim,
+		},
+	}
+	winErrDiff := law.ErrIs(errWinNegative, errWinInverted, errWinZeroLim, errWinWrong)
+
+	verifyLawDuality(t, "SingleFault",
+		law.SingleFault(winGen, validWindow, winErrDiff, winFaults...),
+		[]lawAxiomFault{
+			{
+				axiom: "baseline-valid",
+				prop: law.SingleFault(winGen, func(w boundedWindow) error {
+					if err := validWindow(w); err != nil {
+						return err
+					}
+					if w.Hi >= 2 {
+						return errWinWrong
+					}
+					return nil
+				}, winErrDiff, winFaults...),
+				wantSubstring: "SingleFault: baseline validate",
+			},
+			{
+				axiom: "fault-refused",
+				prop: law.SingleFault(winGen, func(w boundedWindow) error {
+					if w.Lo < 0 {
+						return errWinNegative
+					}
+					if w.Lo > w.Hi {
+						return errWinInverted
+					}
+					return nil
+				}, winErrDiff, winFaults...),
+				wantSubstring: "succeeded, want error",
+			},
+			{
+				axiom: "fault-error-matches",
+				prop: law.SingleFault(winGen, func(w boundedWindow) error {
+					if w.Lo < 0 {
+						return errWinNegative
+					}
+					if w.Lo > w.Hi {
+						return errWinWrong
+					}
+					if w.Limit <= 0 {
+						return errWinZeroLim
+					}
+					return nil
+				}, winErrDiff, winFaults...),
+				wantSubstring: "error mismatch",
+			},
+		},
+		assay.WithChecks(60),
+		assay.WithSeed(19),
+	)
 }

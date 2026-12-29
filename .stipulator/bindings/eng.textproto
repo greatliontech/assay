@@ -1550,3 +1550,69 @@ bindings {
   shape_hash: "668612f8b515413b54030381ca2d17a9bde8db6c2e4cc1dabfb87821c8c42929"
   clause_label: "collections"
 }
+
+bindings {
+  requirement_id: "REQ-eng-shrink-fixpoint"
+  content_hash: "91ba895343ae61a8632976fca7132aae94edc9323ae52703ef19b9f0d5359fd8"
+  source_hash: "79182624b9c69a65ef18bf611fa125c2f917bbf448a307fd7877a11fc9dfdddb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.DecodePermSliceIndices"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "9488dee321954c8ae1a13e37b91c6ffb84782d07013ec33e90f5c382be812b3d"
+  clause_label: "perm-slice"
+}
+
+bindings {
+  requirement_id: "REQ-eng-shrink-fixpoint"
+  content_hash: "91ba895343ae61a8632976fca7132aae94edc9323ae52703ef19b9f0d5359fd8"
+  source_hash: "79182624b9c69a65ef18bf611fa125c2f917bbf448a307fd7877a11fc9dfdddb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.EncodePermSliceSpan"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "10e69f3347bcfc4916d00d063c212e08e8657af9f5c33d9512f3934569911d7c"
+  clause_label: "perm-slice"
+}
+
+bindings {
+  requirement_id: "REQ-eng-shrink-fixpoint"
+  content_hash: "91ba895343ae61a8632976fca7132aae94edc9323ae52703ef19b9f0d5359fd8"
+  source_hash: "79182624b9c69a65ef18bf611fa125c2f917bbf448a307fd7877a11fc9dfdddb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.shrinkState.shrinkOnePermSlice"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "b78bf1e14901df39aecf4d2e9c6f4a2d3e151d9dbca4f761cc4801eb28d7dfa5"
+  clause_label: "perm-slice"
+}
+
+bindings {
+  requirement_id: "REQ-eng-shrink-fixpoint"
+  content_hash: "91ba895343ae61a8632976fca7132aae94edc9323ae52703ef19b9f0d5359fd8"
+  source_hash: "79182624b9c69a65ef18bf611fa125c2f917bbf448a307fd7877a11fc9dfdddb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.TestShrinkSpanPermSlicePasses"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "5d584f8df090e36eb73afade42456bfb3485941481e12b63710193a82f0d5bc1"
+  clause_label: "perm-slice"
+}
+
+bindings {
+  requirement_id: "REQ-eng-shrink-fixpoint"
+  content_hash: "91ba895343ae61a8632976fca7132aae94edc9323ae52703ef19b9f0d5359fd8"
+  source_hash: "79182624b9c69a65ef18bf611fa125c2f917bbf448a307fd7877a11fc9dfdddb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.TestShrinkPermSliceDivergenceAndSelectionSkipContracts"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "145d89371f83d8738da96064b3be546644357b5c7d4195ff1fdf821f59115b2e"
+  clause_label: "perm-slice"
+}
+
+bindings {
+  requirement_id: "REQ-eng-shrink-fixpoint"
+  content_hash: "91ba895343ae61a8632976fca7132aae94edc9323ae52703ef19b9f0d5359fd8"
+  source_hash: "79182624b9c69a65ef18bf611fa125c2f917bbf448a307fd7877a11fc9dfdddb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.TestShrinkPermSliceDigitDomainUnificationContracts"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "f453c1d4e916099341e1255521ee4764710014a6c0303fe31f8b617159b64c33"
+  clause_label: "perm-slice"
+}

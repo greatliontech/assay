@@ -1,6 +1,7 @@
 package law_test
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/greatliontech/assay"
@@ -188,4 +189,59 @@ func TestLawConstructorNilPanicPreconditionMatrix(t *testing.T) {
 	assertLawPanics(t, "JoinSemilattice nil diff", func() {
 		law.JoinSemilattice(intGen, goodBin, nilDiff)
 	}, "JoinSemilattice requires non-nil Diff")
+
+	// SingleFault
+	wantErr := errors.New("invalid int")
+	goodValidate := func(v int) error {
+		if v < 0 {
+			return wantErr
+		}
+		return nil
+	}
+	goodFault := law.Fault[int]{
+		Name:  "negative",
+		Apply: func(_ *assay.T, _ int) int { return -1 },
+		Want:  wantErr,
+	}
+	assertLawPanics(t, "SingleFault nil gen", func() {
+		law.SingleFault(nilGen, goodValidate, errDiff, goodFault)
+	}, "SingleFault requires non-nil *assay.Gen")
+	assertLawPanics(t, "SingleFault nil validate", func() {
+		law.SingleFault(intGen, nil, errDiff, goodFault)
+	}, "SingleFault requires non-nil validate callback")
+	assertLawPanics(t, "SingleFault nil errDiff", func() {
+		law.SingleFault(intGen, goodValidate, nilErrDiff, goodFault)
+	}, "SingleFault requires non-nil ErrDiff")
+	assertLawPanics(t, "SingleFault empty faults", func() {
+		law.SingleFault(intGen, goodValidate, errDiff)
+	}, "SingleFault requires at least one Fault")
+	assertLawPanics(t, "SingleFault empty Fault.Name", func() {
+		law.SingleFault(intGen, goodValidate, errDiff, goodFault, law.Fault[int]{
+			Name:  "",
+			Apply: goodFault.Apply,
+			Want:  wantErr,
+		})
+	}, "SingleFault requires non-empty valid UTF-8 Fault.Name")
+	assertLawPanics(t, "SingleFault invalid UTF-8 Fault.Name", func() {
+		law.SingleFault(intGen, goodValidate, errDiff, goodFault, law.Fault[int]{
+			Name:  "bad-\xff-utf8",
+			Apply: goodFault.Apply,
+			Want:  wantErr,
+		})
+	}, "SingleFault requires non-empty valid UTF-8 Fault.Name")
+	assertLawPanics(t, "SingleFault duplicate Fault.Name", func() {
+		law.SingleFault(intGen, goodValidate, errDiff, goodFault, goodFault)
+	}, "SingleFault duplicate Fault.Name: negative")
+	assertLawPanics(t, "SingleFault nil Fault.Apply", func() {
+		law.SingleFault(intGen, goodValidate, errDiff, goodFault, law.Fault[int]{
+			Name: "missing-apply",
+			Want: wantErr,
+		})
+	}, "SingleFault requires non-nil Fault.Apply")
+	assertLawPanics(t, "SingleFault nil Fault.Want", func() {
+		law.SingleFault(intGen, goodValidate, errDiff, goodFault, law.Fault[int]{
+			Name:  "missing-want",
+			Apply: goodFault.Apply,
+		})
+	}, "SingleFault requires non-nil Fault.Want")
 }

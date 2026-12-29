@@ -1757,9 +1757,10 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 	wantLawExports := []string{
 		"Associative", "BytesEqual", "Canonical", "Codec", "Commutative",
 		"DecodeNoPanic", "Diff", "Differential", "Equal", "Equaler",
-		"ErrClass", "ErrDiff", "ErrIs", "ErrPresence", "Idempotent",
-		"JoinSemilattice", "OrderPreserving", "PrefixCodec", "PrefixFree",
-		"RoundTrip", "SlicesEqual", "TotalOrder", "TrailingGarbageRefused", "TruncatedRefused",
+		"ErrClass", "ErrDiff", "ErrIs", "ErrPresence", "Fault",
+		"Idempotent", "JoinSemilattice", "OrderPreserving", "PrefixCodec", "PrefixFree",
+		"RoundTrip", "SingleFault", "SlicesEqual", "TotalOrder", "TrailingGarbageRefused",
+		"TruncatedRefused",
 	}
 	slices.Sort(wantLawExports)
 
@@ -1883,6 +1884,20 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 	}{
 		{"Encode", types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", pcodecV)), types.NewTuple(types.NewVar(0, nil, "", byteSliceTyp), types.NewVar(0, nil, "", errTyp)), false)},
 		{"DecodePrefix", types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", byteSliceTyp)), types.NewTuple(types.NewVar(0, nil, "", pcodecV), types.NewVar(0, nil, "", types.Typ[types.Int]), types.NewVar(0, nil, "", errTyp)), false)},
+	}); err != nil {
+		return err
+	}
+	assayTPtr := types.NewPointer(assayScope.Lookup("T").Type())
+	faultNamed := lawScope.Lookup("Fault").Type().(*types.Named)
+	faultV := faultNamed.TypeParams().At(0)
+	if err := checkExactStructFields("REQ-law-faults: law.Fault", faultNamed.Underlying().(*types.Struct), []struct {
+		name string
+		typ  types.Type
+	}{
+		{"Name", types.Typ[types.String]},
+		{"Pre", types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", faultV)), types.NewTuple(types.NewVar(0, nil, "", types.Typ[types.Bool])), false)},
+		{"Apply", types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", assayTPtr), types.NewVar(0, nil, "", faultV)), types.NewTuple(types.NewVar(0, nil, "", faultV)), false)},
+		{"Want", errTyp},
 	}); err != nil {
 		return err
 	}

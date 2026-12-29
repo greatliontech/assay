@@ -315,7 +315,7 @@ func auditLawOutcomeMatrix(
 	}
 }
 
-func runIsolatedCheck(baseTemp, name string, prop func(*assay.T), opts []assay.Option) (failed, panicked bool, diag string) {
+func runIsolatedCheckStats(baseTemp, name string, prop func(*assay.T), opts []assay.Option) (stats assay.Stats, failed, panicked bool, diag string) {
 	spy := newLawSpyTB(baseTemp, name)
 	done := make(chan struct{})
 	go func() {
@@ -330,13 +330,18 @@ func runIsolatedCheck(baseTemp, name string, prop func(*assay.T), opts []assay.O
 		runOpts := make([]assay.Option, 0, len(opts)+1)
 		runOpts = append(runOpts, assay.WithEnv(nil))
 		runOpts = append(runOpts, opts...)
-		assay.Check(spy, prop, runOpts...)
+		stats = assay.Check(spy, prop, runOpts...)
 	}()
 	<-done
 	if !panicked {
 		failed = spy.Failed()
 		diag = spy.joinedErrors()
 	}
+	return stats, failed, panicked, diag
+}
+
+func runIsolatedCheck(baseTemp, name string, prop func(*assay.T), opts []assay.Option) (failed, panicked bool, diag string) {
+	_, failed, panicked, diag = runIsolatedCheckStats(baseTemp, name, prop, opts)
 	return failed, panicked, diag
 }
 

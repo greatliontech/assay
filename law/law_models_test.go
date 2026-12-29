@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/greatliontech/assay"
@@ -1267,12 +1268,774 @@ func TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels(t *testing.T) {
 			),
 			opts: []assay.Option{assay.WithChecks(1)},
 		},
+		{
+			name: "SingleFault_GotValidateErrWantFaultWant",
+			prop: law.SingleFault(
+				assay.Range(1, 3),
+				func(x int) error {
+					if x < 0 {
+						return errSUT
+					}
+					return nil
+				},
+				dirErrDiff,
+				law.Fault[int]{
+					Name:  "negate",
+					Apply: func(_ *assay.T, x int) int { return -x },
+					Want:  errRef,
+				},
+			),
+			opts: []assay.Option{assay.MustExhaust(10)},
+		},
 	} {
 		orderSeq = 0
 		strSeq = 0
 		f, p, d := runIsolatedCheck(baseTemp, "DirectionalOrder_"+dirLaw.name, dirLaw.prop, dirLaw.opts)
 		if f || p {
 			t.Fatalf("%s failed (panicked=%v): %s", dirLaw.name, p, d)
+		}
+	}
+}
+
+func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
+	baseTemp := t.TempDir()
+	errFaultA := errors.New("fault-a-err")
+	errFaultB := errors.New("fault-b-err")
+	errFaultC := errors.New("fault-c-err")
+	errFaultD := errors.New("fault-d-err")
+	fullErrDiff := law.ErrIs(errFaultA, errFaultB, errFaultC, errFaultD)
+
+	// 1. Defensive cloning of caller's faults slice at construction.
+	callerFaults := []law.Fault[int]{
+		{
+			Name:  "arm-0",
+			Apply: func(_ *assay.T, _ int) int { return -1 },
+			Want:  errFaultA,
+		},
+		{
+			Name:  "arm-1",
+			Apply: func(_ *assay.T, _ int) int { return -2 },
+			Want:  errFaultB,
+		},
+	}
+	clonedProp := law.SingleFault(
+		assay.Range(1, 2),
+		func(v int) error {
+			switch v {
+			case -1:
+				return errFaultA
+			case -2:
+				return errFaultB
+			default:
+				return nil
+			}
+		},
+		fullErrDiff,
+		callerFaults...,
+	)
+	callerFaults[0] = law.Fault[int]{}
+	callerFaults[1] = law.Fault[int]{
+		Name:  "mutated-after-ctor",
+		Apply: func(_ *assay.T, _ int) int { return 999 },
+		Want:  errFaultC,
+	}
+	stClone, fClone, pClone, dClone := runIsolatedCheckStats(
+		baseTemp,
+		"SingleFault_DefensiveClone",
+		clonedProp,
+		[]assay.Option{
+			assay.MustExhaust(16),
+			assay.RequireReached("arm-0"),
+			assay.RequireReached("arm-1"),
+		},
+	)
+	if fClone || pClone || !stClone.Exhausted || stClone.Checks != 4 || stClone.Discards != 0 ||
+		stClone.Labels["arm-0"] != 2 || stClone.Labels["arm-1"] != 2 || stClone.Labels["mutated-after-ctor"] != 0 {
+		t.Fatalf("SingleFault defensive clone mismatch: failed=%v panicked=%v stats=%+v diag=%s",
+			fClone, pClone, stClone, dClone)
+	}
+
+	// 2. 1-fault SingleFault (len(faults) == 1) under MustExhaust with conditional Pre,
+	//    0-eligible baseline discard, drawn fault parameter, and ineligible non-execution guard.
+	oneFaultProp := law.SingleFault(
+		assay.Range(0, 3),
+		func(v int) error {
+			if v < 0 {
+				return errFaultA
+			}
+			return nil
+		},
+		fullErrDiff,
+		law.Fault[int]{
+			Name: "only-positive",
+			Pre:  func(v int) bool { return v > 0 },
+			Apply: func(at *assay.T, v int) int {
+				if v <= 0 {
+					panic("ineligible 1-fault Apply must never execute")
+				}
+				delta := assay.Range(1, 2).Draw(at, "delta")
+				return -(v + delta)
+			},
+			Want: errFaultA,
+		},
+	)
+	stOne, fOne, pOne, dOne := runIsolatedCheckStats(
+		baseTemp,
+		"SingleFault_OneArmMustExhaust",
+		oneFaultProp,
+		[]assay.Option{assay.MustExhaust(16), assay.RequireReached("only-positive")},
+	)
+	if fOne || pOne || !stOne.Exhausted || stOne.Checks != 6 || stOne.Discards != 1 || stOne.Labels["only-positive"] != 6 {
+		t.Fatalf("1-fault SingleFault MustExhaust mismatch: failed=%v panicked=%v stats=%+v diag=%s",
+			fOne, pOne, stOne, dOne)
+	}
+
+	// 3. Multi-fault SingleFault (len(faults) == 3) under MustExhaust across 0, 1, and 3 eligible arms:
+	//    - v == 0: 0 eligible arms -> 1 discard.
+	//    - v == 1: 1 eligible arm (fault-a draws k in {1, 2}) -> 2 passing leaves.
+	//    - v == 2: 3 eligible arms (fault-a: 2 leaves, fault-b: 1 leaf, fault-c: 2 leaves) -> 5 passing leaves.
+	multiValidator := func(v int) error {
+		switch {
+		case v <= -300:
+			return errFaultC
+		case v <= -200:
+			return errFaultB
+		case v <= -100:
+			return errFaultA
+		default:
+			return nil
+		}
+	}
+	multiExhaustProp := law.SingleFault(
+		assay.Range(0, 2),
+		multiValidator,
+		fullErrDiff,
+		law.Fault[int]{
+			Name: "fault-a",
+			Pre:  func(v int) bool { return v >= 1 },
+			Apply: func(at *assay.T, v int) int {
+				if v < 1 {
+					panic("ineligible fault-a Apply must never execute")
+				}
+				k := assay.Range(1, 2).Draw(at, "k")
+				return -100 - v*10 - k
+			},
+			Want: errFaultA,
+		},
+		law.Fault[int]{
+			Name: "fault-b",
+			Pre:  func(v int) bool { return v >= 2 },
+			Apply: func(_ *assay.T, v int) int {
+				if v < 2 {
+					panic("ineligible fault-b Apply must never execute")
+				}
+				return -200 - v
+			},
+			Want: errFaultB,
+		},
+		law.Fault[int]{
+			Name: "fault-c",
+			Pre:  func(v int) bool { return v == 2 },
+			Apply: func(at *assay.T, v int) int {
+				if v != 2 {
+					panic("ineligible fault-c Apply must never execute")
+				}
+				m := assay.Range(1, 2).Draw(at, "m")
+				return -300 - m
+			},
+			Want: errFaultC,
+		},
+	)
+	stMulti, fMulti, pMulti, dMulti := runIsolatedCheckStats(
+		baseTemp,
+		"SingleFault_MultiArmMustExhaust",
+		multiExhaustProp,
+		[]assay.Option{
+			assay.MustExhaust(32),
+			assay.RequireReached("fault-a"),
+			assay.RequireReached("fault-b"),
+			assay.RequireReached("fault-c"),
+		},
+	)
+	if fMulti || pMulti || !stMulti.Exhausted || stMulti.Checks != 7 || stMulti.Discards != 1 ||
+		stMulti.Labels["fault-a"] != 4 || stMulti.Labels["fault-b"] != 1 || stMulti.Labels["fault-c"] != 2 {
+		t.Fatalf("3-fault SingleFault MustExhaust mismatch: failed=%v panicked=%v stats=%+v diag=%s",
+			fMulti, pMulti, stMulti, dMulti)
+	}
+
+	// 4. Multi-fault SingleFault under WithSwarm() masking eligible arms while never selecting 0-weight arms.
+	swarmProp := law.SingleFault(
+		assay.Range(0, 20),
+		func(v int) error {
+			switch {
+			case v <= -400:
+				return errFaultD
+			case v <= -300:
+				return errFaultC
+			case v <= -200:
+				return errFaultB
+			case v <= -100:
+				return errFaultA
+			default:
+				return nil
+			}
+		},
+		fullErrDiff,
+		law.Fault[int]{
+			Name:  "swarm-0",
+			Apply: func(_ *assay.T, v int) int { return -100 - v },
+			Want:  errFaultA,
+		},
+		law.Fault[int]{
+			Name: "swarm-1",
+			Pre:  func(v int) bool { return v%2 == 0 },
+			Apply: func(_ *assay.T, v int) int {
+				if v%2 != 0 {
+					panic("ineligible swarm-1 Apply executed under WithSwarm")
+				}
+				return -200 - v
+			},
+			Want: errFaultB,
+		},
+		law.Fault[int]{
+			Name: "swarm-2",
+			Pre:  func(v int) bool { return v >= 5 },
+			Apply: func(_ *assay.T, v int) int {
+				if v < 5 {
+					panic("ineligible swarm-2 Apply executed under WithSwarm")
+				}
+				return -300 - v
+			},
+			Want: errFaultC,
+		},
+		law.Fault[int]{
+			Name:  "swarm-3",
+			Apply: func(at *assay.T, v int) int { return -400 - v - assay.Range(0, 3).Draw(at, "extra") },
+			Want:  errFaultD,
+		},
+	)
+	stSwarm, fSwarm, pSwarm, dSwarm := runIsolatedCheckStats(
+		baseTemp,
+		"SingleFault_WithSwarm",
+		swarmProp,
+		[]assay.Option{
+			assay.WithSwarm(),
+			assay.WithChecks(80),
+			assay.WithSeed(17),
+			assay.RequireReached("swarm-0"),
+			assay.RequireReached("swarm-1"),
+			assay.RequireReached("swarm-2"),
+			assay.RequireReached("swarm-3"),
+		},
+	)
+	if fSwarm || pSwarm || stSwarm.Checks != 80 {
+		t.Fatalf("SingleFault WithSwarm failed=%v panicked=%v stats=%+v diag=%s",
+			fSwarm, pSwarm, stSwarm, dSwarm)
+	}
+
+	// 5. Permissive custom ErrDiff returning "" on (nil, wantErr) still fails when validate(faulted) == nil.
+	permissiveErrDiff := law.ErrDiff(func(_, _ error) string { return "" })
+	fPerm, pPerm, dPerm := runIsolatedCheck(
+		baseTemp,
+		"SingleFault_PermissiveErrDiffStillRejectsNilFaultErr",
+		law.SingleFault(
+			assay.Just(1),
+			func(int) error { return nil },
+			permissiveErrDiff,
+			law.Fault[int]{
+				Name:  "accepted-fault",
+				Apply: func(_ *assay.T, _ int) int { return -1 },
+				Want:  errFaultA,
+			},
+		),
+		[]assay.Option{assay.WithChecks(1)},
+	)
+	if !fPerm || pPerm || !strings.Contains(dPerm, "succeeded, want error") {
+		t.Fatalf("SingleFault with permissive ErrDiff did not fail on nil fault error: failed=%v panicked=%v diag=%s",
+			fPerm, pPerm, dPerm)
+	}
+
+	// 6. Dynamic 1 -> 2 eligibility shrinking:
+	//    At large baseline v > 10, only faults[1] ("high-delta") is eligible (1 eligible arm).
+	//    When baseline shrinks into v <= 10, faults[0] ("low-only") becomes eligible too (2 eligible arms),
+	//    and fixed full-slice arm indices preserve faults[1] and its drawn delta parameter all the way
+	//    to minimal baseline = 3 and delta = 7 (faulted = 10000 + 3*100 + 7 = 10307).
+	{
+		var mu sync.Mutex
+		firstFailV := -1
+		shrink1To2Prop := law.SingleFault(
+			assay.Range(0, 60),
+			func(x int) error {
+				if x == -1 {
+					return errFaultA
+				}
+				if x >= 10000 {
+					v := (x - 10000) / 100
+					delta := (x - 10000) % 100
+					if v >= 3 && delta >= 7 {
+						mu.Lock()
+						if firstFailV < 0 {
+							firstFailV = v
+						}
+						mu.Unlock()
+						return nil
+					}
+					return errFaultB
+				}
+				return nil
+			},
+			fullErrDiff,
+			law.Fault[int]{
+				Name:  "low-only",
+				Pre:   func(v int) bool { return v <= 10 },
+				Apply: func(_ *assay.T, _ int) int { return -1 },
+				Want:  errFaultA,
+			},
+			law.Fault[int]{
+				Name: "high-delta",
+				Apply: func(at *assay.T, v int) int {
+					delta := assay.Range(5, 50).Draw(at, "delta")
+					return 10000 + v*100 + delta
+				},
+				Want: errFaultB,
+			},
+		)
+		var chosenSeed uint64
+		var diag1To2 string
+		for seed := uint64(1); seed <= 64; seed++ {
+			mu.Lock()
+			firstFailV = -1
+			mu.Unlock()
+			f, p, d := runIsolatedCheck(baseTemp, "SingleFault_Shrink1To2", shrink1To2Prop, []assay.Option{
+				assay.WithChecks(60),
+				assay.WithSeed(seed),
+			})
+			if !f || p {
+				t.Fatalf("seed=%d SingleFault_Shrink1To2 expected failure, got failed=%v panicked=%v diag=%s", seed, f, p, d)
+			}
+			mu.Lock()
+			fv := firstFailV
+			mu.Unlock()
+			if fv > 10 {
+				chosenSeed = seed
+				diag1To2 = d
+				break
+			}
+		}
+		if chosenSeed == 0 {
+			t.Fatal("failed to find seed with initial failing witness in 1-eligible regime (v > 10)")
+		}
+		if !strings.Contains(diag1To2, "SingleFault (high-delta): validate(10307) succeeded") ||
+			!strings.Contains(diag1To2, "draw baseline = 3") {
+			t.Fatalf("seed=%d SingleFault 1->2 eligibility shrink did not reach minimal baseline=3, delta=7 (10307):\n%s",
+				chosenSeed, diag1To2)
+		}
+	}
+
+	// 7. Dynamic 2 -> 1 eligibility shrinking:
+	//    At large baseline v >= 10, both faults[0] ("high-only") and faults[1] ("always-delta")
+	//    are eligible (2 eligible arms). When baseline shrinks below 10, faults[0] becomes ineligible
+	//    (1 eligible arm), and fixed full-slice arm indices preserve faults[1] and its drawn delta
+	//    parameter all the way to minimal baseline = 3 and delta = 7 (10307).
+	{
+		var mu sync.Mutex
+		firstFailV := -1
+		shrink2To1Prop := law.SingleFault(
+			assay.Range(0, 60),
+			func(x int) error {
+				if x == -1 {
+					return errFaultA
+				}
+				if x >= 10000 {
+					v := (x - 10000) / 100
+					delta := (x - 10000) % 100
+					if v >= 3 && delta >= 7 {
+						mu.Lock()
+						if firstFailV < 0 {
+							firstFailV = v
+						}
+						mu.Unlock()
+						return nil
+					}
+					return errFaultB
+				}
+				return nil
+			},
+			fullErrDiff,
+			law.Fault[int]{
+				Name:  "high-only",
+				Pre:   func(v int) bool { return v >= 10 },
+				Apply: func(_ *assay.T, _ int) int { return -1 },
+				Want:  errFaultA,
+			},
+			law.Fault[int]{
+				Name: "always-delta",
+				Apply: func(at *assay.T, v int) int {
+					delta := assay.Range(5, 50).Draw(at, "delta")
+					return 10000 + v*100 + delta
+				},
+				Want: errFaultB,
+			},
+		)
+		var chosenSeed uint64
+		var diag2To1 string
+		for seed := uint64(1); seed <= 64; seed++ {
+			mu.Lock()
+			firstFailV = -1
+			mu.Unlock()
+			f, p, d := runIsolatedCheck(baseTemp, "SingleFault_Shrink2To1", shrink2To1Prop, []assay.Option{
+				assay.WithChecks(60),
+				assay.WithSeed(seed),
+			})
+			if !f || p {
+				t.Fatalf("seed=%d SingleFault_Shrink2To1 expected failure, got failed=%v panicked=%v diag=%s", seed, f, p, d)
+			}
+			mu.Lock()
+			fv := firstFailV
+			mu.Unlock()
+			if fv >= 10 {
+				chosenSeed = seed
+				diag2To1 = d
+				break
+			}
+		}
+		if chosenSeed == 0 {
+			t.Fatal("failed to find seed with initial failing witness in 2-eligible regime (v >= 10)")
+		}
+		if !strings.Contains(diag2To1, "SingleFault (always-delta): validate(10307) succeeded") ||
+			!strings.Contains(diag2To1, "draw baseline = 3") {
+			t.Fatalf("seed=%d SingleFault 2->1 eligibility shrink did not reach minimal baseline=3, delta=7 (10307):\n%s",
+				chosenSeed, diag2To1)
+		}
+	}
+
+	// 8. Fault arm-index 1 -> 0 shrinking when both arms trigger a validator failure:
+	//    When an initial witness fails on arm 1 ("secondary-arm") and arm 0 ("primary-arm")
+	//    also fails for v >= 4, shrinking minimizes both baseline to 4 and arm index 1 -> 0.
+	{
+		var mu sync.Mutex
+		firstFailArm := ""
+		shrinkArmProp := law.SingleFault(
+			assay.Range(0, 40),
+			func(x int) error {
+				if x <= -1000 {
+					v := (-x - 1000) / 10
+					arm := (-x - 1000) % 10
+					if v >= 4 {
+						mu.Lock()
+						if firstFailArm == "" {
+							if arm == 0 {
+								firstFailArm = "primary-arm"
+							} else {
+								firstFailArm = "secondary-arm"
+							}
+						}
+						mu.Unlock()
+						return nil
+					}
+					if arm == 0 {
+						return errFaultA
+					}
+					return errFaultB
+				}
+				return nil
+			},
+			fullErrDiff,
+			law.Fault[int]{
+				Name:  "primary-arm",
+				Apply: func(_ *assay.T, v int) int { return -(1000 + v*10 + 0) },
+				Want:  errFaultA,
+			},
+			law.Fault[int]{
+				Name:  "secondary-arm",
+				Apply: func(_ *assay.T, v int) int { return -(1000 + v*10 + 1) },
+				Want:  errFaultB,
+			},
+		)
+		var chosenSeed uint64
+		var diagArm string
+		for seed := uint64(1); seed <= 64; seed++ {
+			mu.Lock()
+			firstFailArm = ""
+			mu.Unlock()
+			f, p, d := runIsolatedCheck(baseTemp, "SingleFault_ShrinkArmIndex", shrinkArmProp, []assay.Option{
+				assay.WithChecks(40),
+				assay.WithSeed(seed),
+			})
+			if !f || p {
+				t.Fatalf("seed=%d SingleFault_ShrinkArmIndex expected failure, got failed=%v panicked=%v diag=%s", seed, f, p, d)
+			}
+			mu.Lock()
+			fa := firstFailArm
+			mu.Unlock()
+			if fa == "secondary-arm" {
+				chosenSeed = seed
+				diagArm = d
+				break
+			}
+		}
+		if chosenSeed == 0 {
+			t.Fatal("failed to find seed with initial failing witness on secondary-arm")
+		}
+		if !strings.Contains(diagArm, "SingleFault (primary-arm): validate(-1040) succeeded") ||
+			!strings.Contains(diagArm, "draw baseline = 4") {
+			t.Fatalf("seed=%d SingleFault arm-index shrink did not reach primary-arm at baseline=4 (-1040):\n%s",
+				chosenSeed, diagArm)
+		}
+	}
+
+	// 9. Baseline-first ordering controls: validate(v) == nil is checked before Pre(v),
+	//    0-eligible t.Discard, Apply(t, v), and t.Event(f.Name).
+	errBadBaseline := errors.New("invalid-baseline")
+	{
+		// 9a. Invalid baseline where Pre(v) returns false (0 eligible faults):
+		//     must fail baseline validation immediately with 0 discards and 0 labels.
+		stOrderDiscard, fOrderDiscard, pOrderDiscard, dOrderDiscard := runIsolatedCheckStats(
+			baseTemp,
+			"SingleFault_BaselineBeforePreAndZeroEligibleDiscard",
+			law.SingleFault(
+				assay.Just(99),
+				func(int) error { return errBadBaseline },
+				fullErrDiff,
+				law.Fault[int]{
+					Name:  "ineligible-on-invalid-baseline",
+					Pre:   func(int) bool { return false },
+					Apply: func(_ *assay.T, _ int) int { return -1 },
+					Want:  errFaultA,
+				},
+			),
+			[]assay.Option{assay.WithChecks(5), assay.WithShrinkTrials(0)},
+		)
+		if !fOrderDiscard || pOrderDiscard || stOrderDiscard.Discards != 0 || len(stOrderDiscard.Labels) != 0 ||
+			!strings.Contains(dOrderDiscard, "SingleFault: baseline validate") {
+			t.Fatalf("baseline-before-discard control mismatch: failed=%v panicked=%v stats=%+v diag=%s",
+				fOrderDiscard, pOrderDiscard, stOrderDiscard, dOrderDiscard)
+		}
+
+		// 9b. Invalid baseline where Pre(v) and Apply(t, v) both panic if invoked
+		//     (plus a Pre == nil arm whose Apply panics if invoked):
+		//     must fail baseline validation before Pre, Apply, or Event runs.
+		for _, tc := range []struct {
+			name string
+			pre  func(int) bool
+		}{
+			{
+				name: "PreAndApplyPanic",
+				pre:  func(int) bool { panic("must not run on invalid baseline") },
+			},
+			{
+				name: "NilPreAndApplyPanics",
+				pre:  nil,
+			},
+		} {
+			stOrderPanic, fOrderPanic, pOrderPanic, dOrderPanic := runIsolatedCheckStats(
+				baseTemp,
+				"SingleFault_BaselineBefore"+tc.name,
+				law.SingleFault(
+					assay.Just(99),
+					func(int) error { return errBadBaseline },
+					fullErrDiff,
+					law.Fault[int]{
+						Name:  "must-not-execute",
+						Pre:   tc.pre,
+						Apply: func(_ *assay.T, _ int) int { panic("must not run on invalid baseline") },
+						Want:  errFaultA,
+					},
+				),
+				[]assay.Option{assay.WithChecks(5), assay.WithShrinkTrials(0)},
+			)
+			if !fOrderPanic || pOrderPanic || stOrderPanic.Discards != 0 || len(stOrderPanic.Labels) != 0 ||
+				!strings.Contains(dOrderPanic, "SingleFault: baseline validate") ||
+				strings.Contains(dOrderPanic, "must not run on invalid baseline") {
+				t.Fatalf("baseline-before-%s control mismatch: failed=%v panicked=%v stats=%+v diag=%s",
+					tc.name, fOrderPanic, pOrderPanic, stOrderPanic, dOrderPanic)
+			}
+		}
+	}
+
+	// 10. MakeFuzz and ASSAY_REPLAY consumer integration on SingleFault.
+	{
+		zeroEligibleFuzzHits := 0
+		fuzzArmHits := map[string]int{}
+		validSingleFaultProp := law.SingleFault(
+			assay.Range(0, 2),
+			func(v int) error {
+				switch {
+				case v <= -200:
+					return errFaultB
+				case v <= -100:
+					return errFaultA
+				default:
+					return nil
+				}
+			},
+			fullErrDiff,
+			law.Fault[int]{
+				Name: "fuzz-arm-a",
+				Pre: func(v int) bool {
+					if v == 0 {
+						zeroEligibleFuzzHits++
+						return false
+					}
+					return true
+				},
+				Apply: func(at *assay.T, v int) int {
+					fuzzArmHits["fuzz-arm-a"]++
+					k := assay.Range(1, 3).Draw(at, "k")
+					return -100 - v*10 - k
+				},
+				Want: errFaultA,
+			},
+			law.Fault[int]{
+				Name: "fuzz-arm-b",
+				Pre:  func(v int) bool { return v == 2 },
+				Apply: func(at *assay.T, v int) int {
+					fuzzArmHits["fuzz-arm-b"]++
+					m := assay.Range(1, 2).Draw(at, "m")
+					return -200 - v*10 - m
+				},
+				Want: errFaultB,
+			},
+		)
+
+		fuzzFn := assay.MakeFuzz(validSingleFaultProp)
+		fuzzInputs := [][]byte{
+			nil,
+			{},
+			{0},
+			{1},
+			{2},
+			{1, 2, 3, 4},
+			{0xff, 0xff, 0xff, 0xff},
+		}
+		for b0 := range byte(8) {
+			for b1 := range byte(4) {
+				fuzzInputs = append(fuzzInputs, []byte{b0 * 31, b1 * 73, b0 ^ b1})
+			}
+		}
+		for _, in := range fuzzInputs {
+			fuzzFn(t, in)
+			if t.Failed() {
+				t.Fatalf("MakeFuzz(validSingleFaultProp) unexpectedly failed on input %x", in)
+			}
+		}
+		if zeroEligibleFuzzHits == 0 || fuzzArmHits["fuzz-arm-a"] == 0 || fuzzArmHits["fuzz-arm-b"] == 0 {
+			t.Fatalf("MakeFuzz corpus did not cover both 0-eligible Discard and >=1-eligible arms: zeroEligible=%d armHits=%v",
+				zeroEligibleFuzzHits, fuzzArmHits)
+		}
+
+		// Failing SingleFault run on lawSpyTB -> extract ASSAY_REPLAY="assay1:..." token ->
+		// replay via assay.WithEnv on a fresh lawSpyTB with the matching Name().
+		var replayMu sync.Mutex
+		observedTrials := 0
+		observedArm := ""
+		observedBaseline := -1
+		observedDelta := -1
+
+		replayProp := law.SingleFault(
+			assay.Range(0, 20),
+			func(x int) error {
+				if x <= -100 {
+					return errFaultA
+				}
+				if x >= 1000 {
+					v := (x - 1000) / 100
+					delta := (x - 1000) % 100
+					if v >= 6 && delta >= 4 {
+						return nil
+					}
+					return errFaultB
+				}
+				return nil
+			},
+			fullErrDiff,
+			law.Fault[int]{
+				Name: "replay-arm-0",
+				Pre:  func(v int) bool { return v >= 1 },
+				Apply: func(_ *assay.T, v int) int {
+					replayMu.Lock()
+					observedTrials++
+					observedArm = "replay-arm-0"
+					observedBaseline = v
+					observedDelta = 0
+					replayMu.Unlock()
+					return -100 - v
+				},
+				Want: errFaultA,
+			},
+			law.Fault[int]{
+				Name: "replay-arm-1",
+				Pre:  func(v int) bool { return v >= 5 },
+				Apply: func(at *assay.T, v int) int {
+					delta := assay.Range(1, 10).Draw(at, "delta")
+					replayMu.Lock()
+					observedTrials++
+					observedArm = "replay-arm-1"
+					observedBaseline = v
+					observedDelta = delta
+					replayMu.Unlock()
+					return 1000 + v*100 + delta
+				},
+				Want: errFaultB,
+			},
+		)
+
+		const replayTestName = "TestSingleFaultReplay/Subcase"
+		_, fInit, pInit, dInit := runIsolatedCheckStats(
+			baseTemp,
+			replayTestName,
+			replayProp,
+			[]assay.Option{assay.WithChecks(80), assay.WithSeed(19)},
+		)
+		if !fInit || pInit ||
+			!strings.Contains(dInit, "SingleFault (replay-arm-1): validate(1604) succeeded") ||
+			!strings.Contains(dInit, "draw baseline = 6") ||
+			!strings.Contains(dInit, "draw fault = 1604") {
+			t.Fatalf("initial SingleFault run before ASSAY_REPLAY mismatch: failed=%v panicked=%v diag=%s",
+				fInit, pInit, dInit)
+		}
+
+		_, afterPrefix, hasPrefix := strings.Cut(dInit, `ASSAY_REPLAY="`)
+		tok, _, hasCloseQuote := strings.Cut(afterPrefix, `"`)
+		if !hasPrefix || !hasCloseQuote || !strings.HasPrefix(tok, "assay1:") {
+			t.Fatalf("failed to extract ASSAY_REPLAY=\"assay1:...\" token from diagnostic:\n%s", dInit)
+		}
+
+		replayMu.Lock()
+		observedTrials = 0
+		observedArm = ""
+		observedBaseline = -1
+		observedDelta = -1
+		replayMu.Unlock()
+
+		stRep, fRep, pRep, dRep := runIsolatedCheckStats(
+			baseTemp,
+			replayTestName,
+			replayProp,
+			[]assay.Option{
+				assay.WithEnv(func(key string) (string, bool) {
+					if key == "ASSAY_REPLAY" {
+						return tok, true
+					}
+					return "", false
+				}),
+			},
+		)
+		replayMu.Lock()
+		gotTrials := observedTrials
+		gotArm := observedArm
+		gotBaseline := observedBaseline
+		gotDelta := observedDelta
+		replayMu.Unlock()
+
+		if !fRep || pRep || stRep.Checks != 1 || stRep.ShrinkTrials != 0 || stRep.Discards != 0 ||
+			stRep.Labels["replay-arm-1"] != 1 || len(stRep.Labels) != 1 ||
+			gotTrials != 1 || gotArm != "replay-arm-1" || gotBaseline != 6 || gotDelta != 4 ||
+			!strings.Contains(dRep, "SingleFault (replay-arm-1): validate(1604) succeeded") ||
+			!strings.Contains(dRep, "draw baseline = 6") ||
+			!strings.Contains(dRep, "draw fault = 1604") {
+			t.Fatalf("ASSAY_REPLAY SingleFault reproduction mismatch: failed=%v panicked=%v stats=%+v trials=%d arm=%q baseline=%d delta=%d diag=%s",
+				fRep, pRep, stRep, gotTrials, gotArm, gotBaseline, gotDelta, dRep)
 		}
 	}
 }

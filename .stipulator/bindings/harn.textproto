@@ -893,6 +893,17 @@ bindings {
   content_hash: "a795db2bd3a2c574b686920515b9c56050f32dba21287ec730fa7b703e6942e1"
   source_hash: "29f02bf71187bd1c0cb6b461389844b44e9e94a7eac399abe4a92165addd6c35"
   backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "e0ddfc32fdd15e7c192d035acd2264335a396407f75f077f9dcea0cdbd519205"
+  clause_label: "level-3-consumer"
+}
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "a795db2bd3a2c574b686920515b9c56050f32dba21287ec730fa7b703e6942e1"
+  source_hash: "29f02bf71187bd1c0cb6b461389844b44e9e94a7eac399abe4a92165addd6c35"
+  backend: "go"
   symbol: "github.com/greatliontech/assay.TestModuleArchitecturePurityScopeAndStratificationAnalyzers"
   role: BINDING_ROLE_TESTS
   shape_hash: "cb897186d6b59977f9f582a3aac73870d4659418ef97a3909d0b78ceaeedcf5a"

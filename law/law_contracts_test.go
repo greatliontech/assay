@@ -60,6 +60,27 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 			}
 			return b
 		}, eqDiff)},
+		{"SingleFault", law.SingleFault(
+			assay.Range(0, 100),
+			func(v int) error {
+				if v < 0 || v > 100 {
+					return sentErr
+				}
+				return nil
+			},
+			isDiff,
+			law.Fault[int]{
+				Name:  "underflow",
+				Apply: func(at *assay.T, _ int) int { return -assay.Range(1, 10).Draw(at, "under") },
+				Want:  sentErr,
+			},
+			law.Fault[int]{
+				Name:  "overflow",
+				Pre:   func(v int) bool { return v >= 10 },
+				Apply: func(at *assay.T, v int) int { return 101 + v + assay.Range(0, 5).Draw(at, "over") },
+				Want:  sentErr,
+			},
+		)},
 	}
 
 	// 1. Concurrent -race sharing of every Diff, ErrDiff, and law property across workers.
@@ -248,6 +269,35 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 			name:       "JoinSemilattice_Labels",
 			prop:       law.JoinSemilattice(assay.Range(1, 2), func(a, b int) int { return a + b }, law.Equal[int]()),
 			wantLabels: []string{"draw a =", "draw b =", "draw c ="},
+		},
+		{
+			name: "SingleFault_Labels",
+			prop: law.SingleFault(
+				assay.Range(1, 2),
+				func(int) error { return nil },
+				law.ErrPresence(),
+				law.Fault[int]{
+					Name:  "unrejected-fault",
+					Apply: func(_ *assay.T, v int) int { return -v },
+					Want:  sentErr,
+				},
+			),
+			wantLabels: []string{"draw baseline =", "draw fault ="},
+		},
+		{
+			name: "SingleFault_NoEligibleDiscardReason",
+			prop: law.SingleFault(
+				int1,
+				func(int) error { return nil },
+				law.ErrPresence(),
+				law.Fault[int]{
+					Name:  "never-eligible",
+					Pre:   func(int) bool { return false },
+					Apply: func(_ *assay.T, v int) int { return -v },
+					Want:  sentErr,
+				},
+			),
+			wantLabels: []string{"SingleFault: no eligible fault for baseline"},
 		},
 	}
 	for _, lc := range drawLabelCases {

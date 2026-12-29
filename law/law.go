@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"unicode/utf8"
 
 	"github.com/greatliontech/assay"
 )
@@ -783,6 +784,98 @@ func JoinSemilattice[V any](gen *assay.Gen[V], join func(V, V) V, diff Diff[V]) 
 		rhs := join(a, join(b, c))
 		if d := diff(lhs, rhs); d != "" {
 			t.Fatalf("JoinSemilattice: associativity violated on (%#v, %#v, %#v): %s", a, b, c, d)
+		}
+	}
+}
+
+// Fault describes a named single-fault mutation and expected validation error
+// for [SingleFault].
+type Fault[V any] struct {
+	// Name identifies the fault arm in diagnostics and [assay.T.Event] telemetry.
+	Name string
+	// Pre reports whether the fault applies to a valid baseline value (nil means always eligible).
+	Pre func(V) bool
+	// Apply returns a faulted copy of a valid baseline value without mutating shared baseline state in place.
+	Apply func(*assay.T, V) V
+	// Want specifies the expected validation error compared against got via [ErrDiff].
+	Want error
+}
+
+// SingleFault returns a property verifying paired valid-baseline acceptance and
+// single-fault rejection for validate over baselines drawn from gen. Each trial
+// requires validate(v) == nil on the baseline value, discards the trial via
+// [assay.T.Discard] when no fault satisfies Pre == nil || Pre(v), selects one
+// eligible fault over fixed full-slice arm indices with zero-weight masking on
+// ineligible faults, records [assay.T.Event] with the chosen fault Name, and
+// requires validate(faulted) to return a non-nil error satisfying
+// errDiff(gotErr, fault.Want) == "". SingleFault clones faults at construction
+// and panics on nil gen, nil validate, nil errDiff, empty faults, empty or
+// invalid UTF-8 Fault.Name, duplicate Fault.Name, nil Fault.Apply, or nil
+// Fault.Want.
+func SingleFault[V any](
+	gen *assay.Gen[V],
+	validate func(V) error,
+	errDiff ErrDiff,
+	faults ...Fault[V],
+) func(*assay.T) {
+	requireGen("SingleFault", gen)
+	if validate == nil {
+		panic("law: SingleFault requires non-nil validate callback")
+	}
+	if errDiff == nil {
+		panic("law: SingleFault requires non-nil ErrDiff")
+	}
+	if len(faults) == 0 {
+		panic("law: SingleFault requires at least one Fault")
+	}
+	fs := slices.Clone(faults)
+	seen := make(map[string]struct{}, len(fs))
+	for _, f := range fs {
+		if f.Name == "" || !utf8.ValidString(f.Name) {
+			panic("law: SingleFault requires non-empty valid UTF-8 Fault.Name")
+		}
+		if _, dup := seen[f.Name]; dup {
+			panic("law: SingleFault duplicate Fault.Name: " + f.Name)
+		}
+		seen[f.Name] = struct{}{}
+		if f.Apply == nil {
+			panic("law: SingleFault requires non-nil Fault.Apply")
+		}
+		if f.Want == nil {
+			panic("law: SingleFault requires non-nil Fault.Want")
+		}
+	}
+	return func(t *assay.T) {
+		v := gen.Draw(t, "baseline")
+		if err := validate(v); err != nil {
+			t.Fatalf("SingleFault: baseline validate(%#v) failed: %v", v, err)
+		}
+		alts := make([]assay.WeightedAlt[V], len(fs))
+		anyEligible := false
+		var chosenIdx int
+		for i := range fs {
+			w := uint32(0)
+			if fs[i].Pre == nil || fs[i].Pre(v) {
+				w = 1
+				anyEligible = true
+			}
+			alts[i] = assay.Alt(w, assay.Custom(func(at *assay.T) V {
+				chosenIdx = i
+				return fs[i].Apply(at, v)
+			}))
+		}
+		if !anyEligible {
+			t.Discard("SingleFault: no eligible fault for baseline")
+		}
+		faulted := assay.Weighted(alts...).Draw(t, "fault")
+		f := fs[chosenIdx]
+		t.Event(f.Name)
+		gotErr := validate(faulted)
+		if gotErr == nil {
+			t.Fatalf("SingleFault (%s): validate(%#v) succeeded, want error matching %v", f.Name, faulted, f.Want)
+		}
+		if ed := errDiff(gotErr, f.Want); ed != "" {
+			t.Fatalf("SingleFault (%s): validate(%#v) error mismatch: %s", f.Name, faulted, ed)
 		}
 	}
 }
