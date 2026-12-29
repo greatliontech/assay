@@ -65,9 +65,10 @@
 //     [T.Target] guides default search toward higher non-NaN scores.
 //   - Preconditions and coverage gates: [T.Discard] skips inapplicable inputs,
 //     [T.Classify] and [T.Event] record per-trial labels enforced by
-//     [RequireReached] and [RequireCoverage], and [WithEagerRepro],
-//     [WithEagerOutput], and [T.FlushRepro] emit live reproduction commands
-//     before deadlock-prone or crashing calls.
+//     [RequireReached], pre-draw trial-prologue [T.RequireReached], and
+//     [RequireCoverage], and [WithEagerRepro], [WithEagerOutput], and
+//     [T.FlushRepro] emit live reproduction commands before deadlock-prone or
+//     crashing calls.
 //
 // # Model-Based State Machines
 //

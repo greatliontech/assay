@@ -559,7 +559,23 @@ func TestVerdictIdentityInliningAndShrinkingModels(t *testing.T) {
 		return countFormatVal{v: inner, counter: &formatCalls}
 	})
 	spyLazy := newSpyTB(t, "TestLazyFormatCapture")
+	sawAdaptiveNoop := false
+	sawFlakyNoop := false
 	Check(spyLazy, func(at *T) {
+		if at.mode == modeAdaptiveReplay || at.mode == modeStrictReplay {
+			if allocs := testing.AllocsPerRun(20, func() {
+				at.RequireReached("shrink_flaky_noop_a", "shrink_flaky_noop_b")
+			}); allocs != 0 || len(at.trialReqReached) != 0 {
+				at.Fatalf("mode=%d RequireReached allocs=%.2f len=%d, want 0/0", at.mode, allocs, len(at.trialReqReached))
+			}
+			if at.mode == modeAdaptiveReplay {
+				sawAdaptiveNoop = true
+			} else {
+				sawFlakyNoop = true
+			}
+		} else {
+			at.RequireReached("search_prologue_gate")
+		}
 		at.Log("buffered log line")
 		at.OnFailure(func() string { return "custom-on-failure" })
 		at.OnFailure(func() string { panic("callback-panic-captured") })
@@ -568,6 +584,9 @@ func TestVerdictIdentityInliningAndShrinkingModels(t *testing.T) {
 			at.Fail()
 		}
 	}, WithChecks(50), WithSeed(9), WithShrinkTrials(40), WithEnv(nil))
+	if !sawAdaptiveNoop || !sawFlakyNoop {
+		t.Fatalf("did not observe shrink/flaky-replay prologue no-op: adaptive=%v flaky=%v", sawAdaptiveNoop, sawFlakyNoop)
+	}
 	errTxt := spyLazy.joinedErrors()
 	if !spyLazy.Failed() || formatCalls != 1 {
 		t.Fatalf("GoStringer called %d times, want strictly 1 on final verified replay!\n%s", formatCalls, errTxt)
@@ -1226,15 +1245,43 @@ func TestConfigPrecedenceSeedingEagerAndAssertShrinksModels(t *testing.T) {
 
 	spyCovExact := newSpyTB(t, "TestCoverageGatesExactBoundaries")
 	covTrial := 0
+	callerLabels := []string{"once", "half"}
+	variadicReqOpt := RequireReached(callerLabels...)
+	callerLabels[0] = "mutated_after_construction"
 	stCov := Check(spyCovExact, func(at *T) {
+		at.RequireReached("trial_prologue_a", "trial_prologue_b")
 		_ = testIntGen(0, 1000, 0).Draw(at, "x")
 		covTrial++
 		at.Classify("once", covTrial == 1)
 		at.Classify("half", covTrial <= 5)
-	}, WithChecks(10), RequireReached("once"), RequireCoverage("half", 50.0), WithEnv(nil))
+		at.Classify("trial_prologue_a", covTrial == 2)
+		at.Classify("trial_prologue_b", covTrial == 3)
+	}, WithChecks(10), variadicReqOpt, RequireCoverage("half", 50.0), WithEnv(nil))
 	spyCovExact.requirePass(t)
-	if stCov.Labels["once"] != 1 || stCov.Labels["half"] != 5 {
+	if stCov.Labels["once"] != 1 || stCov.Labels["half"] != 5 ||
+		stCov.Labels["trial_prologue_a"] != 1 || stCov.Labels["trial_prologue_b"] != 1 {
 		t.Fatalf("exact boundary coverage labels=%+v", stCov.Labels)
+	}
+
+	// Discarded trials must never commit (*T).RequireReached gates into post-search coverage checks.
+	spyDiscReq := newSpyTB(t, "TestDiscardedTrialDoesNotCommitRequireReached")
+	discReqSeq := 0
+	stDiscReq := Check(spyDiscReq, func(at *T) {
+		discReqSeq++
+		if discReqSeq == 1 {
+			at.RequireReached("discard_only_unreached_gate")
+		} else {
+			at.RequireReached("passing_reached_gate")
+		}
+		_ = testIntGen(0, 100, 0).Draw(at, "x")
+		if discReqSeq == 1 {
+			at.Discard("drop-first-trial")
+		}
+		at.Event("passing_reached_gate")
+	}, WithChecks(4), WithEnv(nil))
+	spyDiscReq.requirePass(t)
+	if stDiscReq.Checks != 4 || stDiscReq.Discards != 1 || stDiscReq.Labels["passing_reached_gate"] != 4 {
+		t.Fatalf("discarded trial RequireReached isolation mismatch: %+v", stDiscReq)
 	}
 
 	t.Setenv("ASSAY_CHECKS", "3")
@@ -1295,6 +1342,11 @@ func TestConfigPrecedenceSeedingEagerAndAssertShrinksModels(t *testing.T) {
 	arm0AtDepth4 := 0
 	arm0AtDepth15 := 0
 	stContPass := Check(spyContPass, func(at *T) {
+		if allocs := testing.AllocsPerRun(100, func() {
+			at.RequireReached("trial_replay_skipped_gate", "trial_replay_skipped_gate_2")
+		}); allocs != 0 || len(at.trialReqReached) != 0 {
+			at.Fatalf("ASSAY_REPLAY prologue RequireReached allocs=%.2f len=%d, want 0/0", allocs, len(at.trialReqReached))
+		}
 		_ = testBoolGen(0.5).Draw(at, "b")
 		_ = testIntGen(-20, 20, 0).Draw(at, "i")
 		_ = testUniformIntGen(-20, 20).Draw(at, "iu")

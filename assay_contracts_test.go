@@ -65,7 +65,7 @@ func TestTBSurfaceAndTMethodExclusionContract(t *testing.T) {
 	wantT := []string{
 		"Classify", "Cleanup", "Context", "Discard", "Error", "Errorf", "Event",
 		"Fail", "FailNow", "Failed", "Fatal", "Fatalf", "FlushRepro", "Helper",
-		"Log", "Logf", "Name", "OnFailure", "Output", "Target", "TempDir", "Verdict",
+		"Log", "Logf", "Name", "OnFailure", "Output", "RequireReached", "Target", "TempDir", "Verdict",
 	}
 	if !slices.Equal(tMethods, wantT) {
 		t.Fatalf("*T exported methods = %v, want exact %v", tMethods, wantT)
@@ -1815,7 +1815,7 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 	slices.Sort(wantAssayExports)
 
 	wantLawExports := []string{
-		"Associative", "BytesEqual", "Canonical", "Codec", "Commutative",
+		"Associative", "Bijection", "BijectionRoundTrip", "BytesEqual", "Canonical", "Codec", "Commutative",
 		"DecodeNoPanic", "Diff", "Differential", "Equal", "Equaler",
 		"ErrClass", "ErrDiff", "ErrIs", "ErrPresence", "Fault",
 		"Idempotent", "JoinSemilattice", "OrderPreserving", "PrefixCodec", "PrefixFree",
@@ -1938,12 +1938,26 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 	}
 	pcodecNamed := lawScope.Lookup("PrefixCodec").Type().(*types.Named)
 	pcodecV := pcodecNamed.TypeParams().At(0)
-	if err := checkExactStructFields("REQ-law-codecs: law.PrefixCodec", pcodecNamed.Underlying().(*types.Struct), []struct {
+	if err := checkExactStructFields("law.PrefixCodec", pcodecNamed.Underlying().(*types.Struct), []struct {
 		name string
 		typ  types.Type
 	}{
 		{"Encode", types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", pcodecV)), types.NewTuple(types.NewVar(0, nil, "", byteSliceTyp), types.NewVar(0, nil, "", errTyp)), false)},
 		{"DecodePrefix", types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", byteSliceTyp)), types.NewTuple(types.NewVar(0, nil, "", pcodecV), types.NewVar(0, nil, "", types.Typ[types.Int]), types.NewVar(0, nil, "", errTyp)), false)},
+	}); err != nil {
+		return err
+	}
+	bijNamed := lawScope.Lookup("Bijection").Type().(*types.Named)
+	if bijNamed.TypeParams().Len() != 2 {
+		return fmt.Errorf("law.Bijection type params = %d, want 2", bijNamed.TypeParams().Len())
+	}
+	bijA, bijB := bijNamed.TypeParams().At(0), bijNamed.TypeParams().At(1)
+	if err := checkExactStructFields("law.Bijection", bijNamed.Underlying().(*types.Struct), []struct {
+		name string
+		typ  types.Type
+	}{
+		{"Forward", types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", bijA)), types.NewTuple(types.NewVar(0, nil, "", bijB), types.NewVar(0, nil, "", errTyp)), false)},
+		{"Reverse", types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", bijB)), types.NewTuple(types.NewVar(0, nil, "", bijA), types.NewVar(0, nil, "", errTyp)), false)},
 	}); err != nil {
 		return err
 	}
@@ -1969,7 +1983,7 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 	wantTMethods := []string{
 		"Classify", "Cleanup", "Context", "Discard", "Error", "Errorf", "Event",
 		"Fail", "FailNow", "Failed", "Fatal", "Fatalf", "FlushRepro", "Helper",
-		"Log", "Logf", "Name", "OnFailure", "Output", "Target", "TempDir", "Verdict",
+		"Log", "Logf", "Name", "OnFailure", "Output", "RequireReached", "Target", "TempDir", "Verdict",
 	}
 	type methodClosureWant struct {
 		valMethods []string
@@ -2086,17 +2100,19 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		}
 	}
 
-	// Verify exact signatures of the 7 property-specific methods on *assay.T.
+	// Verify exact signatures of the 8 property-specific methods on *assay.T.
 	strToVoid := types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", types.Typ[types.String])), nil, false)
+	strVariadicToVoid := types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", types.NewSlice(types.Typ[types.String]))), nil, true)
 	fnVoidToStr := types.NewSignatureType(nil, nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", types.Typ[types.String])), false)
 	wantTSpecificSigs := map[string]*types.Signature{
-		"Verdict":    strToVoid,
-		"Discard":    strToVoid,
-		"Event":      strToVoid,
-		"Classify":   types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", types.Typ[types.String]), types.NewVar(0, nil, "", types.Typ[types.Bool])), nil, false),
-		"Target":     types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", types.Typ[types.String]), types.NewVar(0, nil, "", types.Typ[types.Float64])), nil, false),
-		"OnFailure":  types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", fnVoidToStr)), nil, false),
-		"FlushRepro": types.NewSignatureType(nil, nil, nil, nil, nil, false),
+		"Verdict":        strToVoid,
+		"Discard":        strToVoid,
+		"Event":          strToVoid,
+		"RequireReached": strVariadicToVoid,
+		"Classify":       types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", types.Typ[types.String]), types.NewVar(0, nil, "", types.Typ[types.Bool])), nil, false),
+		"Target":         types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", types.Typ[types.String]), types.NewVar(0, nil, "", types.Typ[types.Float64])), nil, false),
+		"OnFailure":      types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", fnVoidToStr)), nil, false),
+		"FlushRepro":     types.NewSignatureType(nil, nil, nil, nil, nil, false),
 	}
 	tMSet := types.NewMethodSet(tPtr)
 	for mName, wantSig := range wantTSpecificSigs {

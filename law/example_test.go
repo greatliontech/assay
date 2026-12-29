@@ -164,6 +164,39 @@ func ExampleRoundTrip() {
 	// failed: false checks: 50
 }
 
+func ExampleBijectionRoundTrip() {
+	// In a real test, pass t (*testing.T).
+	tb := newExampleTB("ExampleBijectionRoundTrip")
+	defer tb.close()
+
+	type coord struct {
+		Row int
+		Col int
+	}
+	const cols = 16
+	indexBijection := law.Bijection[int, coord]{
+		Forward: func(idx int) (coord, error) {
+			if idx < 0 {
+				return coord{}, errors.New("negative index")
+			}
+			return coord{Row: idx / cols, Col: idx % cols}, nil
+		},
+		Reverse: func(c coord) (int, error) {
+			if c.Row < 0 || c.Col < 0 || c.Col >= cols {
+				return 0, errors.New("invalid coordinate")
+			}
+			return c.Row*cols + c.Col, nil
+		},
+	}
+
+	prop := law.BijectionRoundTrip(assay.Range(0, 255), indexBijection, law.Equal[int]())
+	stats := assay.Check(tb, prop, assay.WithChecks(50), assay.WithSeed(1), assay.WithEnv(nil))
+
+	fmt.Println("failed:", tb.Failed(), "checks:", stats.Checks)
+	// Output:
+	// failed: false checks: 50
+}
+
 func ExampleCanonical() {
 	const frameVersion = 0x01
 	gen := assay.Int[uint16]()
@@ -389,9 +422,6 @@ func ExampleSingleFault() {
 		assay.WithChecks(60),
 		assay.WithSeed(1),
 		assay.WithEnv(nil),
-		assay.RequireReached("empty-host"),
-		assay.RequireReached("port-out-of-range"),
-		assay.RequireReached("negative-retries"),
 	)
 
 	fmt.Println("failed:", tb.Failed(), "checks:", stats.Checks)

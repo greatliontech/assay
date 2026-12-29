@@ -18,7 +18,7 @@
 - **Targeted score maximization and Swarm subset masking**: Guides search toward higher non-`NaN` objective scores via `T.Target` and varies active branch and operation subsets per trial via `WithSwarm`.
 - **Native `testing.F` fuzzing bridge (`MakeFuzz`)**: Adapts any `func(*assay.T)` property into a deterministic `func(*testing.T, []byte)` fuzz target for `go test -fuzz`.
 - **Typed model-isolated state-machine testing (`NewDriver`)**: Constructs immutable state-machine drivers over `Op`, `OpOut`, `OpIn`, and `OpInOut` where executors and `WithInvariant` checks never receive access to the mutable model pointer `*M`.
-- **Reusable codec, differential, algebraic, and single-fault law kits (`assay/law`)**: Verifies complete-frame and prefix-delimited codecs, implementation-versus-reference equivalence, total orders, algebraic identities, and paired single-fault negative attribution (`Fault`, `SingleFault`).
+- **Reusable codec, bijection, differential, algebraic, and single-fault law kits (`assay/law`)**: Verifies complete-frame and prefix-delimited codecs, typed in-memory domain bijections, implementation-versus-reference equivalence, total orders, algebraic identities, and paired single-fault negative attribution (`Fault`, `SingleFault`).
 - **`testing/synctest` bubble compatibility**: Performs zero ambient wall-clock reads and zero unsolicited filesystem reads, executing deterministically inside `testing/synctest` bubbles.
 
 ## Installation
@@ -47,6 +47,7 @@ func TestDoubleReverse(t *testing.T) {
 	assay.Check(t, func(t *assay.T) {
 		xs := assay.Slice(assay.Range(-1000, 1000), 0, 32).Draw(t, "xs")
 		t.Classify("empty", len(xs) == 0)
+		t.Classify("non_empty", len(xs) > 0)
 
 		got := slices.Clone(xs)
 		slices.Reverse(got)
@@ -54,7 +55,7 @@ func TestDoubleReverse(t *testing.T) {
 		if !slices.Equal(got, xs) {
 			t.Fatalf("double reverse changed %v to %v", xs, got)
 		}
-	}, assay.RequireReached("empty"))
+	}, assay.RequireReached("empty", "non_empty"))
 }
 ```
 
@@ -355,9 +356,9 @@ func FuzzSplitHostPort(f *testing.F) {
 }
 ```
 
-### Codec, Differential, Algebraic, and Single-Fault Laws
+### Codec, Bijection, Differential, Algebraic, and Single-Fault Laws
 
-Companion package `github.com/greatliontech/assay/law` provides ready-to-run `func(*assay.T)` properties backed by typed `Diff` and `ErrDiff` comparison seams, covering codecs, differential equivalence, order and algebraic identities, and paired single-fault negative attribution (`Fault`, `SingleFault`):
+Companion package `github.com/greatliontech/assay/law` provides ready-to-run `func(*assay.T)` properties backed by typed `Diff` and `ErrDiff` comparison seams, covering byte codecs, typed in-memory bijections, differential equivalence, order and algebraic identities, and paired single-fault negative attribution (`Fault`, `SingleFault`, which automatically requires every declared fault arm to be reached via pre-draw `(*assay.T).RequireReached`):
 
 ```go
 package wire_test
@@ -414,6 +415,22 @@ func TestCodecDifferentialAndAlgebraicLaws(t *testing.T) {
 	}
 	t.Run("PrefixFree", func(t *testing.T) {
 		assay.Check(t, law.PrefixFree(assay.Int[uint64](), uvarintCodec, law.Equal[uint64]()))
+	})
+
+	type gridPos struct {
+		Row int
+		Col int
+	}
+	gridBijection := law.Bijection[int, gridPos]{
+		Forward: func(idx int) (gridPos, error) {
+			return gridPos{Row: idx / 16, Col: idx % 16}, nil
+		},
+		Reverse: func(p gridPos) (int, error) {
+			return p.Row*16 + p.Col, nil
+		},
+	}
+	t.Run("BijectionRoundTrip", func(t *testing.T) {
+		assay.Check(t, law.BijectionRoundTrip(assay.Range(0, 255), gridBijection, law.Equal[int]()))
 	})
 
 	errNegative := errors.New("negative input")
@@ -531,9 +548,7 @@ func TestCodecDifferentialAndAlgebraicLaws(t *testing.T) {
 					Want: errNegativeRetries,
 				},
 			),
-			assay.RequireReached("empty-host"),
-			assay.RequireReached("port-out-of-range"),
-			assay.RequireReached("negative-retries"),
+			assay.WithSwarm(),
 		)
 	})
 }

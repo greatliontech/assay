@@ -90,6 +90,7 @@ type T struct {
 	skipTelemetry  bool
 	trialAnchor    uint64
 	active         atomic.Bool
+	prologueClosed atomic.Bool
 	execGuardDepth atomic.Int32
 
 	// Trial-goroutine Choice-IR state.
@@ -151,6 +152,7 @@ type T struct {
 
 	trialLabels     map[string]struct{}
 	trialTargets    map[string]float64
+	trialReqReached []string
 	onFailure       []func() string
 	standaloneFired int
 	standaloneDepth int
@@ -508,6 +510,38 @@ func (t *T) Event(label string) {
 	t.Classify(label, true)
 }
 
+// RequireReached registers coverage gates requiring every label in labels to be
+// hit on at least one non-discarded trial of a passing search run.
+// RequireReached must be called in the deterministic trial prologue before any
+// [Gen.Draw], [Driver], or per-trial [T.Cleanup] execution and fails
+// immediately as a non-shrinkable contract error otherwise. Panics across all
+// modes if len(labels) == 0, any label == "", or t is inactive.
+func (t *T) RequireReached(labels ...string) {
+	if len(labels) == 0 {
+		panic("assay: RequireReached requires at least one label")
+	}
+	for _, label := range labels {
+		if label == "" {
+			panic("assay: RequireReached label must not be empty")
+		}
+	}
+	t.requireActive("RequireReached")
+	t.mu.Lock()
+	closed := !t.checkDrawAllowed() || t.prologueClosed.Load() || t.inCleanup
+	if closed {
+		t.mu.Unlock()
+		if t.standalone {
+			t.outerTB.Helper()
+		}
+		t.failContract("RequireReached must be called in the trial prologue before any Draw, Driver, or Cleanup execution")
+		return
+	}
+	if (t.mode == modeAuto || t.mode == modeMustExhaust) && !t.standalone && !t.skipTelemetry {
+		t.trialReqReached = append(t.trialReqReached, labels...)
+	}
+	t.mu.Unlock()
+}
+
 // Target supplies a quantitative maximization objective for label in default
 // search mode, where NaN scores are ignored while finite and +/-Inf scores are
 // ordered toward higher values. Panics across all modes if label == "" or t is
@@ -763,6 +797,7 @@ func (t *T) runAdaptiveStepLoop(minSteps int, body func(executed *int)) int {
 func (t *T) cancelContextForCleanup() {
 	t.mu.Lock()
 	t.inCleanup = true
+	t.prologueClosed.Store(true)
 	cancel := t.cancel
 	t.mu.Unlock()
 	if cancel != nil {
@@ -836,6 +871,7 @@ type trialResult struct {
 	shrinkRejected   bool
 	labels           []string
 	targets          map[string]float64
+	reqReached       []string
 	trialAnchor      uint64
 	driverPhases     []rawDriverPhase
 	driverExecuted   map[string]int
@@ -951,6 +987,10 @@ func (t *T) finalizeTrial(completedNormally bool) trialResult {
 		}
 		slices.Sort(labels)
 	}
+	var reqReached []string
+	if len(t.trialReqReached) > 0 {
+		reqReached = slices.Clone(t.trialReqReached)
+	}
 
 	phases := slices.Clone(t.driverPhases)
 	var driverExecuted map[string]int
@@ -993,6 +1033,7 @@ func (t *T) finalizeTrial(completedNormally bool) trialResult {
 		shrinkRejected:   t.shrinkRejected,
 		labels:           labels,
 		targets:          maps.Clone(t.trialTargets),
+		reqReached:       reqReached,
 		trialAnchor:      t.trialAnchor,
 		driverPhases:     phases,
 		driverExecuted:   driverExecuted,
@@ -1052,6 +1093,7 @@ func runWithExecutorTB(tb TB, fn func(*T)) {
 		if existing == nil || !existing.active.Load() {
 			panic("assay: Driver callback invoked with nil or inactive *assay.T")
 		}
+		existing.closePrologue()
 		existing.execGuardDepth.Add(1)
 		defer existing.execGuardDepth.Add(-1)
 		fn(existing)
@@ -1063,6 +1105,7 @@ func runWithExecutorTB(tb TB, fn func(*T)) {
 		mode:       modeStandaloneBridge,
 		standalone: true,
 	}
+	st.closePrologue()
 	st.execGuardDepth.Store(1)
 	st.runStandaloneScope(func() {
 		tb.Helper()

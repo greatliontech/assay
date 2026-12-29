@@ -229,8 +229,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-arch-scope"
-  content_hash: "b0e9f5cffa87f7e642b2996e565e54d7c077baf70b5bd52b2558f144ffa5a03f"
-  source_hash: "f05eb6ee085cc1b548048bcab291298d2d9bba46f29ace1312f0873505711496"
+  content_hash: "70a0a1d59af5c6312c305f4d32ff7ba66131a9935fac50f4be316425171b368b"
+  source_hash: "ec1746319d310f4d18cdd7eb751688a91a338c1a892b5f4f41353f032df7d813"
   backend: "go"
   symbol: "github.com/greatliontech/assay.Check"
   role: BINDING_ROLE_IMPLEMENTS
@@ -239,8 +239,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-arch-scope"
-  content_hash: "b0e9f5cffa87f7e642b2996e565e54d7c077baf70b5bd52b2558f144ffa5a03f"
-  source_hash: "f05eb6ee085cc1b548048bcab291298d2d9bba46f29ace1312f0873505711496"
+  content_hash: "70a0a1d59af5c6312c305f4d32ff7ba66131a9935fac50f4be316425171b368b"
+  source_hash: "ec1746319d310f4d18cdd7eb751688a91a338c1a892b5f4f41353f032df7d813"
   backend: "go"
   symbol: "github.com/greatliontech/assay/law.RoundTrip"
   role: BINDING_ROLE_IMPLEMENTS
@@ -249,8 +249,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-arch-scope"
-  content_hash: "b0e9f5cffa87f7e642b2996e565e54d7c077baf70b5bd52b2558f144ffa5a03f"
-  source_hash: "f05eb6ee085cc1b548048bcab291298d2d9bba46f29ace1312f0873505711496"
+  content_hash: "70a0a1d59af5c6312c305f4d32ff7ba66131a9935fac50f4be316425171b368b"
+  source_hash: "ec1746319d310f4d18cdd7eb751688a91a338c1a892b5f4f41353f032df7d813"
   backend: "go"
   symbol: "github.com/greatliontech/assay.TestModuleArchitecturePurityScopeAndStratificationAnalyzers"
   role: BINDING_ROLE_TESTS

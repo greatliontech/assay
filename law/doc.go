@@ -22,15 +22,19 @@
 //     nilness plus [errors.Is] agreement across target sentinels, and
 //     [ErrClass] for nilness plus equivalence under a classifier function.
 //
-// # Codec Laws
+// # Codec and Bijection Laws
 //
 // [Codec] pairs complete-frame encode and decode functions. [PrefixCodec] pairs
 // an encoder with a self-delimiting prefix decoder returning the decoded value
-// and consumed byte count. Codec laws pass non-aliasing tight-capacity byte
-// slices to decoders so backing-array reuse cannot mask framing bugs:
+// and consumed byte count. [Bijection] pairs typed forward and reverse domain
+// mappings without intermediate byte-slice framing. Codec laws pass
+// non-aliasing tight-capacity byte slices to decoders so backing-array reuse
+// cannot mask framing bugs:
 //
 //   - [RoundTrip] checks that encoding and decoding preserve values under a
 //     [Diff].
+//   - [BijectionRoundTrip] checks that typed forward and reverse mappings
+//     preserve values under a [Diff].
 //   - [Canonical] checks deterministic encoding, round-trip byte stability, and
 //     rejection of non-canonical raw or mutated byte sequences.
 //   - [OrderPreserving] checks that lexicographic byte order matches a value
@@ -60,8 +64,10 @@
 // # Paired Single-Fault Attribution
 //
 // [SingleFault] pairs valid-baseline acceptance with targeted single-fault
-// rejection over a slice of [Fault] specifications. Each trial verifies that a
-// drawn baseline value passes validation before selecting one eligible fault,
-// recording its name via [assay.T.Event], and checking that validation rejects
-// the faulted value with an error matching Fault.Want under an [ErrDiff].
+// rejection over a slice of [Fault] specifications. Each trial registers every
+// declared fault name via [assay.T.RequireReached] in the pre-draw prologue
+// and verifies that a drawn baseline value passes validation before selecting
+// one eligible fault, recording its name via [assay.T.Event], and checking that
+// validation rejects the faulted value with an error matching Fault.Want under
+// an [ErrDiff].
 package law

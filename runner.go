@@ -375,6 +375,8 @@ func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 
 	discardReasons := make(map[string]int)
 	var searchDriverTrials []recordedTrialPhases
+	var trialReachedGates []coverageGate
+	var seenTrialReached map[string]struct{}
 	passingDrawCalls := 0
 	passingDriverPhases := 0
 
@@ -429,6 +431,16 @@ func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 			passingDriverPhases += len(tr.driverPhases)
 			recordTrialPhases(false)
 			env.accumulateTrialTelemetry(&stats, tr)
+			for _, lbl := range tr.reqReached {
+				if _, ok := seenTrialReached[lbl]; ok {
+					continue
+				}
+				if seenTrialReached == nil {
+					seenTrialReached = make(map[string]struct{}, len(tr.reqReached))
+				}
+				seenTrialReached[lbl] = struct{}{}
+				trialReachedGates = append(trialReachedGates, coverageGate{label: lbl, reachedOnly: true})
+			}
 			if sess.mode == modeAuto && len(tr.targets) > 0 {
 				targetSched.RecordTrial(targetRNG, stats.Checks-1, env.cfg.checks, tr.tape, tr.targets)
 			}
@@ -480,8 +492,14 @@ func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 	}
 
 	// Declarative coverage gates.
-	if len(env.cfg.gates) > 0 {
-		if gateMsg := evaluateCoverageGates(env.cfg.gates, stats.Checks, stats.Labels); gateMsg != "" {
+	if len(env.cfg.gates) > 0 || len(trialReachedGates) > 0 {
+		gates := env.cfg.gates
+		if len(trialReachedGates) > 0 {
+			gates = make([]coverageGate, 0, len(env.cfg.gates)+len(trialReachedGates))
+			gates = append(gates, env.cfg.gates...)
+			gates = append(gates, trialReachedGates...)
+		}
+		if gateMsg := evaluateCoverageGates(gates, stats.Checks, stats.Labels); gateMsg != "" {
 			env.outerTB.Errorf("%s", gateMsg)
 			return stats
 		}

@@ -330,6 +330,14 @@ type PrefixCodec[V any] struct {
 	DecodePrefix func([]byte) (V, int, error)
 }
 
+// Bijection pairs a forward and reverse typed mapping between A and B.
+type Bijection[A, B any] struct {
+	// Forward maps a value of type A into its corresponding representation of type B.
+	Forward func(A) (B, error)
+	// Reverse maps a value of type B back into its original representation of type A.
+	Reverse func(B) (A, error)
+}
+
 func requireGen[V any](caller string, gen *assay.Gen[V]) {
 	if gen == nil {
 		panic("law: " + caller + " requires non-nil *assay.Gen")
@@ -351,6 +359,15 @@ func requirePrefixCodec[V any](caller string, c PrefixCodec[V]) {
 	}
 	if c.DecodePrefix == nil {
 		panic("law: " + caller + " requires non-nil PrefixCodec.DecodePrefix")
+	}
+}
+
+func requireBijection[A, B any](caller string, b Bijection[A, B]) {
+	if b.Forward == nil {
+		panic("law: " + caller + " requires non-nil Bijection.Forward")
+	}
+	if b.Reverse == nil {
+		panic("law: " + caller + " requires non-nil Bijection.Reverse")
 	}
 }
 
@@ -431,6 +448,29 @@ func RoundTrip[V any](gen *assay.Gen[V], c Codec[V], diff Diff[V]) func(*assay.T
 		}
 		if d := diff(got, x); d != "" {
 			t.Fatalf("RoundTrip: decoded value mismatch: %s", d)
+		}
+	}
+}
+
+// BijectionRoundTrip returns a property verifying that b.Forward(x) and
+// b.Reverse(y) succeed for values drawn from gen and that diff(got, x) == "".
+// BijectionRoundTrip panics if gen, b.Forward, b.Reverse, or diff is nil.
+func BijectionRoundTrip[A, B any](gen *assay.Gen[A], b Bijection[A, B], diff Diff[A]) func(*assay.T) {
+	requireGen("BijectionRoundTrip", gen)
+	requireBijection("BijectionRoundTrip", b)
+	requireDiff("BijectionRoundTrip", diff)
+	return func(t *assay.T) {
+		x := gen.Draw(t, "x")
+		y, err := b.Forward(x)
+		if err != nil {
+			t.Fatalf("BijectionRoundTrip: Forward(%#v) failed: %v", x, err)
+		}
+		got, err := b.Reverse(y)
+		if err != nil {
+			t.Fatalf("BijectionRoundTrip: Reverse(%#v) failed: %v", y, err)
+		}
+		if d := diff(got, x); d != "" {
+			t.Fatalf("BijectionRoundTrip: reversed value mismatch: %s", d)
 		}
 	}
 }
@@ -803,15 +843,16 @@ type Fault[V any] struct {
 
 // SingleFault returns a property verifying paired valid-baseline acceptance and
 // single-fault rejection for validate over baselines drawn from gen. Each trial
-// requires validate(v) == nil on the baseline value, discards the trial via
-// [assay.T.Discard] when no fault satisfies Pre == nil || Pre(v), selects one
-// eligible fault over fixed full-slice arm indices with zero-weight masking on
-// ineligible faults, records [assay.T.Event] with the chosen fault Name, and
-// requires validate(faulted) to return a non-nil error satisfying
-// errDiff(gotErr, fault.Want) == "". SingleFault clones faults at construction
-// and panics on nil gen, nil validate, nil errDiff, empty faults, empty or
-// invalid UTF-8 Fault.Name, duplicate Fault.Name, nil Fault.Apply, or nil
-// Fault.Want.
+// registers every declared fault Name via [assay.T.RequireReached] in the
+// pre-draw prologue, requires validate(v) == nil on the baseline value,
+// discards the trial via [assay.T.Discard] when no fault satisfies
+// Pre == nil || Pre(v), selects one eligible fault over fixed full-slice arm
+// indices with zero-weight masking on ineligible faults, records
+// [assay.T.Event] with the chosen fault Name, and requires validate(faulted) to
+// return a non-nil error satisfying errDiff(gotErr, fault.Want) == "".
+// SingleFault clones faults at construction and panics on nil gen, nil
+// validate, nil errDiff, empty faults, empty or invalid UTF-8 Fault.Name,
+// duplicate Fault.Name, nil Fault.Apply, or nil Fault.Want.
 func SingleFault[V any](
 	gen *assay.Gen[V],
 	validate func(V) error,
@@ -829,8 +870,9 @@ func SingleFault[V any](
 		panic("law: SingleFault requires at least one Fault")
 	}
 	fs := slices.Clone(faults)
+	faultNames := make([]string, len(fs))
 	seen := make(map[string]struct{}, len(fs))
-	for _, f := range fs {
+	for i, f := range fs {
 		if f.Name == "" || !utf8.ValidString(f.Name) {
 			panic("law: SingleFault requires non-empty valid UTF-8 Fault.Name")
 		}
@@ -844,8 +886,10 @@ func SingleFault[V any](
 		if f.Want == nil {
 			panic("law: SingleFault requires non-nil Fault.Want")
 		}
+		faultNames[i] = f.Name
 	}
 	return func(t *assay.T) {
+		t.RequireReached(faultNames...)
 		v := gen.Draw(t, "baseline")
 		if err := validate(v); err != nil {
 			t.Fatalf("SingleFault: baseline validate(%#v) failed: %v", v, err)

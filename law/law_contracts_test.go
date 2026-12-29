@@ -29,6 +29,14 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 		prop func(*assay.T)
 	}{
 		{"RoundTrip", law.RoundTrip(u16Gen, goodCodec, eqDiff)},
+		{"BijectionRoundTrip", law.BijectionRoundTrip(u16Gen, law.Bijection[uint16, [2]byte]{
+			Forward: func(v uint16) ([2]byte, error) {
+				return [2]byte{byte(v >> 8), byte(v)}, nil
+			},
+			Reverse: func(p [2]byte) (uint16, error) {
+				return (uint16(p[0]) << 8) | uint16(p[1]), nil
+			},
+		}, eqDiff)},
 		{"Canonical", law.Canonical(u16Gen, goodCodec)},
 		{"OrderPreserving", law.OrderPreserving(u16Gen, goodCodec, cmpU16)},
 		{"TrailingGarbageRefused", law.TrailingGarbageRefused(u16Gen, goodCodec)},
@@ -158,6 +166,25 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 		t.Fatalf("RoundTrip threshold failed=%v panicked=%v, want minimal 'draw x = 37':\n%s", fRT, pRT, dRT)
 	}
 
+	fBRT, pBRT, dBRT := runIsolatedCheck(baseTemp, "ShrinkBijectionRoundTripThreshold",
+		law.BijectionRoundTrip(assay.Range(0, 1000), law.Bijection[int, [2]int]{
+			Forward: func(v int) ([2]int, error) {
+				return [2]int{v / 16, v % 16}, nil
+			},
+			Reverse: func(p [2]int) (int, error) {
+				v := p[0]*16 + p[1]
+				if v >= 37 {
+					return v + 1, nil
+				}
+				return v, nil
+			},
+		}, law.Equal[int]()),
+		[]assay.Option{assay.WithChecks(50), assay.WithSeed(77)},
+	)
+	if !fBRT || pBRT || !strings.Contains(dBRT, "draw x = 37") {
+		t.Fatalf("BijectionRoundTrip threshold failed=%v panicked=%v, want minimal 'draw x = 37':\n%s", fBRT, pBRT, dBRT)
+	}
+
 	fDiff, pDiff, dDiff := runIsolatedCheck(baseTemp, "ShrinkDifferentialThreshold",
 		law.Differential(
 			assay.Range(0, 1000),
@@ -184,6 +211,14 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 		prop       func(*assay.T)
 		wantLabels []string
 	}{
+		{
+			name: "BijectionRoundTrip_Labels",
+			prop: law.BijectionRoundTrip(assay.Range(0, 1), law.Bijection[int, int]{
+				Forward: func(v int) (int, error) { return v, nil },
+				Reverse: func(v int) (int, error) { return v + 1, nil },
+			}, law.Equal[int]()),
+			wantLabels: []string{"draw x ="},
+		},
 		{
 			name: "Canonical_Labels",
 			prop: law.Canonical(assay.Range(1, 2), law.Codec[int]{

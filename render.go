@@ -192,9 +192,17 @@ func renderDiscardExhaustion(checks, discards int, exhausted bool, reasons map[s
 
 func evaluateCoverageGates(gates []coverageGate, checks int, labels map[string]int) string {
 	var failures []string
+	var seenReached map[string]struct{}
 	for _, g := range gates {
 		hit := labels[g.label]
 		if g.reachedOnly {
+			if _, dup := seenReached[g.label]; dup {
+				continue
+			}
+			if seenReached == nil {
+				seenReached = make(map[string]struct{}, len(gates))
+			}
+			seenReached[g.label] = struct{}{}
 			if hit < 1 {
 				failures = append(failures, fmt.Sprintf("RequireReached(%q): 0/%d hits", g.label, checks))
 			}

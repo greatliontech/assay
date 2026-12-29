@@ -1037,6 +1037,7 @@ func (drv *Driver[M, S]) Property(newModel func() M, newSUT func(*T) S) func(*T)
 			t.failContract("Driver.Property is forbidden inside Driver executor or invariant callback")
 			return
 		}
+		t.closePrologue()
 		m := newModel()
 		s := newSUT(t)
 		drv.runWithLayers(t, &m, s, propLayers)

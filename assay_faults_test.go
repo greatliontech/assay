@@ -81,7 +81,9 @@ func TestEntrypointAndOptionPanicPreconditions(t *testing.T) {
 	assertPanics(t, "WithMinChecks(0)", func() { WithMinChecks(0) })
 	assertPanics(t, "MustExhaust(0)", func() { MustExhaust(0) })
 	assertPanics(t, "WithEagerOutput(nil)", func() { WithEagerOutput(nil) })
-	assertPanics(t, "RequireReached empty", func() { RequireReached("") })
+	assertPanics(t, "RequireReached 0-arg", func() { RequireReached() }, "at least one label")
+	assertPanics(t, "RequireReached empty", func() { RequireReached("") }, "non-empty label")
+	assertPanics(t, "RequireReached second empty", func() { RequireReached("ok", "") }, "non-empty label")
 	assertPanics(t, "RequireCoverage empty", func() { RequireCoverage("", 50) })
 	assertPanics(t, "RequireCoverage NaN", func() { RequireCoverage("a", math.NaN()) })
 	assertPanics(t, "RequireCoverage 0", func() { RequireCoverage("a", 0) })
@@ -118,6 +120,9 @@ func TestEntrypointAndOptionPanicPreconditions(t *testing.T) {
 		assertPanics(t, "Verdict(\"\")", func() { at.Verdict("") })
 		assertPanics(t, "Classify(\"\", true)", func() { at.Classify("", true) })
 		assertPanics(t, "Event(\"\")", func() { at.Event("") })
+		assertPanics(t, "T.RequireReached()", func() { at.RequireReached() }, "at least one label")
+		assertPanics(t, "T.RequireReached(\"\")", func() { at.RequireReached("") }, "must not be empty")
+		assertPanics(t, "T.RequireReached(\"ok\", \"\")", func() { at.RequireReached("ok", "") }, "must not be empty")
 		assertPanics(t, "Target(\"\", 1.0)", func() { at.Target("", 1.0) })
 		assertPanics(t, "OnFailure(nil)", func() { at.OnFailure(nil) })
 	}
@@ -135,6 +140,11 @@ func TestEntrypointAndOptionPanicPreconditions(t *testing.T) {
 	var makeFuzzDecoded byte
 	t.Run("makefuzz_method_panics", func(st *testing.T) {
 		MakeFuzz(func(at *T) {
+			if allocs := testing.AllocsPerRun(100, func() {
+				at.RequireReached("fuzz_prologue_noop_a", "fuzz_prologue_noop_b")
+			}); allocs != 0 || len(at.trialReqReached) != 0 {
+				at.Fatalf("MakeFuzz prologue RequireReached allocs=%.2f len=%d, want 0/0", allocs, len(at.trialReqReached))
+			}
 			makeFuzzDecoded = Bytes(1, 1).Draw(at, "b")[0]
 			checkMethodPanics(at)
 			makeFuzzRan = true
@@ -698,6 +708,216 @@ func TestEnvAndMustExhaustContractRefusalMatrix(t *testing.T) {
 			t.Fatalf("standalone guard (draw=%v) fellThrough=%v stFired=%d", drawAttempt, fellThrough, stFired)
 		}
 	}
+
+	// 6. Pre-draw / pre-Driver / pre-Cleanup trial-prologue enforcement on (*T).RequireReached:
+	//    Calling (*T).RequireReached after Gen.Draw, inside Custom/Filter generator or predicate,
+	//    after Driver.Run, inside Driver.Property newSUT, inside Driver executor (active or standalone),
+	//    inside per-trial Cleanup (even when unwinding before any Draw via Discard or zero-draw return),
+	//    in MakeFuzz after Draw or in Cleanup, or in ASSAY_REPLAY after Draw fails immediately as a
+	//    non-shrinkable contract error.
+	const wantPrologueContractErr = "RequireReached must be called in the trial prologue before any Draw, Driver, or Cleanup execution"
+	noopPropDrv := NewDriver([]Operation[int, *int]{
+		Op("Noop", func(*int) {}, func(*T, *int) {}),
+	}, WithSteps(0, 0))
+	for _, postCase := range []struct {
+		name string
+		prop func(*T)
+	}{
+		{
+			name: "after_draw",
+			prop: func(at *T) {
+				_ = intG.Draw(at, "x")
+				at.RequireReached("branch_after_draw")
+				t.Errorf("fell through past post-Draw RequireReached")
+			},
+		},
+		{
+			name: "after_singleton_just_draw",
+			prop: func(at *T) {
+				_ = Just(1).Draw(at, "singleton")
+				at.RequireReached("branch_after_singleton")
+				t.Errorf("fell through past post-singleton RequireReached")
+			},
+		},
+		{
+			name: "inside_filter_generator",
+			prop: func(at *T) {
+				_ = Custom(func(inner *T) int {
+					inner.RequireReached("inside_filter")
+					return 1
+				}).Filter(func(int) bool { return true }).Draw(at, "f")
+			},
+		},
+		{
+			name: "inside_filter_predicate",
+			prop: func(at *T) {
+				_ = intG.Filter(func(int64) bool {
+					at.RequireReached("inside_filter_pred")
+					return true
+				}).Draw(at, "fp")
+			},
+		},
+		{
+			name: "after_driver_run",
+			prop: func(at *T) {
+				m, s := 0, 0
+				noopPropDrv.Run(at, &m, &s)
+				at.RequireReached("after_driver")
+			},
+		},
+		{
+			name: "driver_property_newSUT",
+			prop: noopPropDrv.Property(
+				func() int { return 0 },
+				func(at *T) *int {
+					at.RequireReached("sut_init_gate")
+					at.Event("sut_init_gate")
+					v := 0
+					return &v
+				},
+			),
+		},
+		{
+			name: "inside_active_driver_executor",
+			prop: func(at *T) {
+				runWithExecutorTB(at, func(et *T) {
+					et.RequireReached("inside_executor")
+					t.Errorf("fell through past executor RequireReached")
+				})
+			},
+		},
+		{
+			name: "cleanup_after_early_discard_before_draw",
+			prop: func(at *T) {
+				at.Cleanup(func() {
+					at.RequireReached("cleanup_gate")
+				})
+				at.Discard("early")
+			},
+		},
+		{
+			name: "cleanup_after_zero_draw_return",
+			prop: func(at *T) {
+				at.Cleanup(func() {
+					at.RequireReached("cleanup_gate")
+				})
+			},
+		},
+	} {
+		for _, modeOpt := range []Option{WithChecks(5), MustExhaust(10)} {
+			sPost := newSpyTB(t, "PostPrologueReqReached_"+postCase.name)
+			stPost := Check(sPost, postCase.prop, modeOpt, WithEnv(nil))
+			sPost.requireFail(t, spyFailContract, wantPrologueContractErr)
+			if stPost.ShrinkTrials != 0 {
+				t.Fatalf("%s unexpectedly ran %d shrink trials", postCase.name, stPost.ShrinkTrials)
+			}
+		}
+	}
+
+	sStReq := newSpyTB(t, "GuardStandaloneReqReached")
+	doneStReq := make(chan struct{})
+	go func() {
+		defer close(doneStReq)
+		runWithExecutorTB(sStReq, func(guardedSt *T) {
+			guardedSt.RequireReached("standalone_forbidden")
+		})
+	}()
+	<-doneStReq
+	sStReq.requireFail(t, spyFailContract, wantPrologueContractErr)
+
+	sFuzzPostReq := newSpyTB(t, "FuzzPostDrawReqReached")
+	runMakeFuzzTarget(sFuzzPostReq, func(at *T) {
+		_ = intG.Draw(at, "x")
+		at.RequireReached("fuzz_post_draw")
+	}, []byte{1})
+	sFuzzPostReq.requireFail(t, spyFailMakeFuzz, "contract error: "+wantPrologueContractErr)
+
+	sFuzzCleanupReq := newSpyTB(t, "FuzzCleanupReqReached")
+	runMakeFuzzTarget(sFuzzCleanupReq, func(at *T) {
+		at.Cleanup(func() {
+			at.RequireReached("fuzz_cleanup_gate")
+		})
+	}, []byte{1})
+	sFuzzCleanupReq.requireFail(t, spyFailMakeFuzz, "contract error: "+wantPrologueContractErr)
+
+	// Concurrent child-goroutine prologue serialization against Gen.Draw / Filter:
+	// Either "child_gate" registers before closePrologue (surviving Filter rewind and failing post-search
+	// coverage gate evaluation since "child_gate" is never hit), or it runs after closePrologue and fails
+	// immediately as a non-shrinkable contract error, never passing or silently dropping "child_gate".
+	for round := range 18 {
+		yieldMode := round % 3
+		sRaceReq := newSpyTB(t, fmt.Sprintf("ConcurrentChildReqReached_%d", round))
+		stRaceReq := Check(sRaceReq, func(at *T) {
+			start := make(chan struct{})
+			childDone := make(chan struct{})
+			go func() {
+				defer close(childDone)
+				<-start
+				if yieldMode == 1 {
+					runtime.Gosched()
+				}
+				at.RequireReached("child_gate")
+			}()
+			close(start)
+			if yieldMode == 2 {
+				runtime.Gosched()
+			}
+			attempt := 0
+			v := Custom(func(inner *T) int64 {
+				attempt++
+				x := inner.chooseInt(0, 5, 0, choicetree.DistBiased)
+				if attempt == 1 {
+					return -1
+				}
+				return x
+			}).Filter(func(x int64) bool { return x >= 0 }).Draw(at, "filtered")
+			if v < 0 {
+				at.Fatalf("negative v=%d escaped Filter", v)
+			}
+			<-childDone
+		}, WithChecks(4), WithSeed(uint64(round+1)), WithEnv(nil))
+		if stRaceReq.ShrinkTrials != 0 {
+			t.Fatalf("round %d ran %d shrink trials on concurrent RequireReached", round, stRaceReq.ShrinkTrials)
+		}
+		switch sRaceReq.failureKind() {
+		case spyFailCoverageGate:
+			sRaceReq.requireFail(t, spyFailCoverageGate, `RequireReached("child_gate"): 0/`)
+		case spyFailContract:
+			sRaceReq.requireFail(t, spyFailContract, wantPrologueContractErr)
+		default:
+			t.Fatalf("round %d concurrent child RequireReached unexpected outcome %s:\n%s",
+				round, sRaceReq.failureKind(), sRaceReq.joinedErrors())
+		}
+	}
+
+	// Post-close child goroutine RequireReached on a discarding trial MUST fail as a contract error
+	// rather than silently appending onto a discarded trial.
+	sPostCloseDiscChild := newSpyTB(t, "PostCloseChildReqReachedOnDiscardedTrial")
+	trialSeqChild := 0
+	stPostCloseDisc := Check(sPostCloseDiscChild, func(at *T) {
+		trialSeqChild++
+		afterDraw := make(chan struct{})
+		childDone := make(chan struct{})
+		if trialSeqChild == 1 {
+			go func() {
+				defer close(childDone)
+				<-afterDraw
+				at.RequireReached("child_gate")
+			}()
+		} else {
+			close(childDone)
+		}
+		_ = intG.Draw(at, "x")
+		close(afterDraw)
+		<-childDone
+		if trialSeqChild == 1 {
+			at.Discard("drop-after-post-close-child")
+		}
+	}, WithChecks(3), WithEnv(nil))
+	sPostCloseDiscChild.requireFail(t, spyFailContract, wantPrologueContractErr)
+	if stPostCloseDisc.ShrinkTrials != 0 {
+		t.Fatalf("post-close child RequireReached ran %d shrink trials", stPostCloseDisc.ShrinkTrials)
+	}
 }
 
 func TestAssertShrinksFaultMatrix(t *testing.T) {
@@ -776,6 +996,13 @@ func TestAssertShrinksFaultMatrix(t *testing.T) {
 	AssertShrinks(sASContract, Custom(func(at *T) int64 { at.Target("x", 1); return 0 }),
 		func(int64) bool { return true }, func(int64) bool { return true }, MustExhaust(5), WithEnv(nil))
 	sASContract.requireFail(t, spyFailContract, "forbidden under MustExhaust")
+
+	sASReqReached := newSpyTB(t, "ASReqReachedInGen")
+	AssertShrinks(sASReqReached, Custom(func(at *T) int64 {
+		at.RequireReached("assert_shrinks_gate")
+		return 0
+	}), func(int64) bool { return true }, func(int64) bool { return true }, WithChecks(5), WithEnv(nil))
+	sASReqReached.requireFail(t, spyFailContract, "RequireReached must be called in the trial prologue before any Draw, Driver, or Cleanup execution")
 
 	sASUnexp := newSpyTB(t, "ASUnexp")
 	AssertShrinks(sASUnexp, intG, func(int64) bool { panic("fault-boom") }, func(int64) bool { return false }, WithChecks(5), WithEnv(nil))
@@ -1220,12 +1447,57 @@ func TestHealthCheckCoverageGateAndStrictReplayFaultMatrix(t *testing.T) {
 		sFlaky.requireFail(t, spyFailHealthFlakyReplay, wantSub)
 	}
 
-	// 5. Coverage gates failure: isolated RequireReached failure (empty "(none)" table) AND isolated RequireCoverage failure (5/10 < 50.1%).
+	// 5. Coverage gates failure: isolated RequireReached failure (empty "(none)" table),
+	//    pre-draw (*T).RequireReached failure, variadic/cross-source deduplication in first-seen order,
+	//    AND isolated RequireCoverage failure (5/10 < 50.1%).
 	sGateReached := newSpyTB(t, "CovGateReachedOnly")
 	Check(sGateReached, func(at *T) {
 		_ = intG.Draw(at, "x")
 	}, WithChecks(10), RequireReached("missing"), WithEnv(nil))
 	sGateReached.requireFail(t, spyFailCoverageGate, `RequireReached("missing")`, "(none)")
+
+	for _, tc := range []struct {
+		name      string
+		opt       Option
+		wantCount string
+	}{
+		{"Auto", WithChecks(10), "10"},
+		{"MustExhaust", MustExhaust(25), "21"},
+	} {
+		sGateTrialReached := newSpyTB(t, "CovGateTrialReached_"+tc.name)
+		Check(sGateTrialReached, func(at *T) {
+			at.RequireReached("reached_ok", "missing_from_trial")
+			_ = intG.Draw(at, "x")
+			at.Event("reached_ok")
+		}, tc.opt, WithEnv(nil))
+		sGateTrialReached.requireFail(t, spyFailCoverageGate,
+			`RequireReached("missing_from_trial"): 0/`+tc.wantCount+` hits`,
+			"reached_ok: "+tc.wantCount+"/"+tc.wantCount,
+		)
+	}
+
+	sGateDedup := newSpyTB(t, "CovGateReachedDedup")
+	Check(sGateDedup, func(at *T) {
+		at.RequireReached("shared_unreached", "trial_unreached", "shared_unreached")
+		_ = intG.Draw(at, "x")
+	}, WithChecks(5), RequireReached("opt_first", "shared_unreached", "opt_first"), RequireReached("shared_unreached"), WithEnv(nil))
+	dedupMsg := sGateDedup.requireFail(t, spyFailCoverageGate,
+		`RequireReached("opt_first"): 0/5 hits`,
+		`RequireReached("shared_unreached"): 0/5 hits`,
+		`RequireReached("trial_unreached"): 0/5 hits`,
+	)
+	for _, lbl := range []string{"opt_first", "shared_unreached", "trial_unreached"} {
+		needle := fmt.Sprintf("RequireReached(%q):", lbl)
+		if c := strings.Count(dedupMsg, needle); c != 1 {
+			t.Fatalf("RequireReached(%q) appeared %d times, want exact 1:\n%s", lbl, c, dedupMsg)
+		}
+	}
+	idxOpt := strings.Index(dedupMsg, `RequireReached("opt_first")`)
+	idxShared := strings.Index(dedupMsg, `RequireReached("shared_unreached")`)
+	idxTrial := strings.Index(dedupMsg, `RequireReached("trial_unreached")`)
+	if !(idxOpt < idxShared && idxShared < idxTrial) {
+		t.Fatalf("deduplicated RequireReached gates out of first-seen order:\n%s", dedupMsg)
+	}
 
 	sGatePctOnly := newSpyTB(t, "CovGatePctOnly")
 	pctTrial := 0
@@ -1236,6 +1508,30 @@ func TestHealthCheckCoverageGateAndStrictReplayFaultMatrix(t *testing.T) {
 		at.Classify("half", pctTrial <= 5)
 	}, WithChecks(10), RequireCoverage("half", 50.1), WithEnv(nil))
 	sGatePctOnly.requireFail(t, spyFailCoverageGate, `RequireCoverage("half", 50.10%): 5/10 (50.00%)`)
+
+	// Same-label RequireReached("half") (satisfied at 5/10 hits) combined with RequireCoverage("half", 50.1)
+	// (failing at 5/10 < 50.1%) MUST evaluate RequireCoverage independently of seenReached deduplication.
+	sGateSameLabelReachedAndPct := newSpyTB(t, "CovGateSameLabelReachedThenPct")
+	sameLabelTrial := 0
+	Check(sGateSameLabelReachedAndPct, func(at *T) {
+		at.RequireReached("half")
+		_ = intG.Draw(at, "x")
+		sameLabelTrial++
+		at.Classify("half", sameLabelTrial <= 5)
+	}, WithChecks(10), RequireReached("half"), RequireCoverage("half", 50.1), WithEnv(nil))
+	sameLabelMsg := sGateSameLabelReachedAndPct.requireFail(t, spyFailCoverageGate, `RequireCoverage("half", 50.10%): 5/10 (50.00%)`)
+	if strings.Contains(sameLabelMsg, `RequireReached("half")`) {
+		t.Fatalf("satisfied RequireReached(\"half\") falsely reported alongside RequireCoverage:\n%s", sameLabelMsg)
+	}
+
+	sGatePctThenReachedZero := newSpyTB(t, "CovGateSameLabelPctThenReachedZero")
+	Check(sGatePctThenReachedZero, func(at *T) {
+		_ = intG.Draw(at, "x")
+	}, WithChecks(10), RequireCoverage("unhit", 50.0), RequireReached("unhit"), WithEnv(nil))
+	sGatePctThenReachedZero.requireFail(t, spyFailCoverageGate,
+		`RequireCoverage("unhit", 50.00%): 0/10 (0.00%)`,
+		`RequireReached("unhit"): 0/10 hits`,
+	)
 
 	// 6. Strict ASSAY_REPLAY decode error, target mismatch (all 4 TestName combinations), and divergence matrix.
 	var capturedID ir.TargetID
@@ -1522,6 +1818,13 @@ func TestHealthCheckCoverageGateAndStrictReplayFaultMatrix(t *testing.T) {
 	}, tokEarlyFail)
 	sRepContract.requireFail(t, spyFailContract, "Draw is forbidden")
 
+	sRepPostReq := newSpyTB(t, "ReplayTarget")
+	_ = runReplayTarget(sRepPostReq, func(at *T) {
+		_ = intG.Draw(at, "x")
+		at.RequireReached("post_draw_in_replay")
+	}, tokEarlyFail)
+	sRepPostReq.requireFail(t, spyFailContract, "RequireReached must be called in the trial prologue before any Draw, Driver, or Cleanup execution")
+
 	// Closed Matrix D: Stats invariants (Checks, Labels, Targets, Driver, Seed) preserved across
 	// every Check exit path (normal pass, early exhaustion, property failure, discardCap, contractErr,
 	// HealthChecks, and coverage gates).
@@ -1623,12 +1926,13 @@ func TestTLifecycleAndGoroutinePhaseMatrix(t *testing.T) {
 		br.OnFailure(func() string { return "ne-diag" })
 		gotVal = forbiddenGen.Draw(br, "x")
 		br.Discard("ne-discard")
+		br.RequireReached("ne-req")
 		br.Fatal("ne-fatal")
 		br.Fatalf("ne-fatalf-%d", 1)
 		br.FailNow()
 	})
 	neSpy.requireCallerSitesExternal(t)
-	if drawBodyCalled || gotVal != 0 || !neSpy.Failed() || len(neSpy.errors) != 4 || !strings.Contains(neSpy.joinedLogs(), "ne-diag") {
+	if drawBodyCalled || gotVal != 0 || !neSpy.Failed() || len(neSpy.errors) != 5 || !strings.Contains(neSpy.joinedLogs(), "ne-diag") {
 		t.Fatalf("non-exiting standalone TB failed: drawCalled=%v gotVal=%d errors=%v logs=%q",
 			drawBodyCalled, gotVal, neSpy.errors, neSpy.joinedLogs())
 	}
@@ -1859,6 +2163,7 @@ func TestTLifecycleAndGoroutinePhaseMatrix(t *testing.T) {
 			{"Verdict", func() { deadT.Verdict("v") }},
 			{"Classify", func() { deadT.Classify("c", true) }},
 			{"Classify", func() { deadT.Event("e") }},
+			{"RequireReached", func() { deadT.RequireReached("r") }},
 			{"Target", func() { deadT.Target("tg", 1.0) }},
 			{"OnFailure", func() { deadT.OnFailure(func() string { return "" }) }},
 			{"FlushRepro", func() { deadT.FlushRepro() }},
@@ -2369,6 +2674,7 @@ func TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix(t *testing.T) {
 	forbiddenActions := []forbiddenAction{
 		{"Draw", func(et *T) { _ = Bool().Draw(et, "illegal") }, "Draw is forbidden inside Driver executor or invariant callback"},
 		{"Discard", func(et *T) { et.Discard("illegal") }, "Discard is forbidden inside Driver executor or invariant callback"},
+		{"RequireReached", func(et *T) { et.RequireReached("illegal") }, "RequireReached must be called in the trial prologue before any Draw, Driver, or Cleanup execution"},
 		{"DriverRun", func(et *T) { m, s := 0, 0; validDrv.Run(et, &m, &s) }, "Driver.Run is forbidden inside Driver executor or invariant callback"},
 		{"DriverProperty", func(et *T) { validProp(et) }, "Driver.Property is forbidden inside Driver executor or invariant callback"},
 	}
@@ -2770,7 +3076,7 @@ func TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix(t *testing.T) {
 			spyStCleanFail.joinedErrors(), spyStCleanFail.joinedLogs())
 	}
 
-	// (iii) Draw and Discard remain forbidden inside standalone Cleanup callbacks!
+	// (iii) Draw, Discard, and RequireReached remain forbidden inside standalone Cleanup callbacks!
 	for _, badClean := range []struct {
 		name string
 		fn   func(*T)
@@ -2778,6 +3084,7 @@ func TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix(t *testing.T) {
 	}{
 		{"Draw", func(et *T) { _ = Bool().Draw(et, "bad") }, "Draw is forbidden"},
 		{"Discard", func(et *T) { et.Discard("bad") }, "Discard is forbidden"},
+		{"RequireReached", func(et *T) { et.RequireReached("bad") }, "RequireReached must be called in the trial prologue before any Draw, Driver, or Cleanup execution"},
 	} {
 		bcOp := Op("BadClean_"+badClean.name, noopModel, func(et *T, _ *int) {
 			et.Cleanup(func() { badClean.fn(et) })
@@ -3523,6 +3830,7 @@ func TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix(t *testing.T) {
 		}{
 			{"Draw", func(et *T) { _ = Bool().Draw(et, "bad") }, "Draw is forbidden"},
 			{"Discard", func(et *T) { et.Discard("bad") }, "Discard is forbidden"},
+			{"RequireReached", func(et *T) { et.RequireReached("bad") }, "RequireReached must be called in the trial prologue before any Draw, Driver, or Cleanup execution"},
 		} {
 			acOp := Op("ActiveClean_"+badActClean.name, noopModel, func(et *T, _ *int) {
 				et.Cleanup(func() { badActClean.fn(et) })

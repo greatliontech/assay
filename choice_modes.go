@@ -35,7 +35,16 @@ func (t *T) checkDrawAllowed() bool {
 	return t.execGuardDepth.Load() == 0
 }
 
+func (t *T) closePrologue() {
+	if !t.prologueClosed.Load() {
+		t.mu.Lock()
+		t.prologueClosed.Store(true)
+		t.mu.Unlock()
+	}
+}
+
 func (t *T) noteDrawCall() {
+	t.closePrologue()
 	t.drawCalls++
 }
 
@@ -52,6 +61,7 @@ func (t *T) trackTelemetry() bool {
 }
 
 func (t *T) noteDriverPhase(siteHint string, layers []driverLayerID, maxSteps int) int {
+	t.closePrologue()
 	if !t.trackPhases {
 		return -1
 	}
@@ -150,6 +160,7 @@ func (t *T) setWalkHintEnabled(enabled bool) {
 }
 
 func (t *T) pushSpan(kind ir.SpanKind, tag string, meta shrink.EventMeta) {
+	t.closePrologue()
 	switch t.mode {
 	case modeMakeFuzz:
 		if kind == ir.SpanRecursive {
@@ -315,6 +326,7 @@ func (t *T) rewindFilterRetryState(cp filterCheckpoint, tMark int) {
 //
 //go:noinline
 func (t *T) filterRetry(origin discardOrigin, tryOnce func() bool) {
+	t.closePrologue()
 	t.enterUnwindScope(filterRetryFunc)
 	cp := t.saveFilterCheckpoint()
 	keepAttempt := false
@@ -464,6 +476,7 @@ func describeEvent(ev ir.Event) string {
 // --- The Seven Choice-IR Primitive Operations on *T ---
 
 func (t *T) chooseBool(p float64) bool {
+	t.closePrologue()
 	if p <= 0 {
 		return false
 	}
@@ -500,6 +513,7 @@ func (t *T) choosePermDigit(maxDigit int64, permGroup uint32) int64 {
 }
 
 func (t *T) chooseIntWithMeta(minV, maxV, target int64, dist choicetree.NumDist, meta shrink.EventMeta, isPerm bool) int64 {
+	t.closePrologue()
 	if minV == maxV {
 		return minV
 	}
@@ -533,6 +547,7 @@ func (t *T) chooseIntWithMeta(minV, maxV, target int64, dist choicetree.NumDist,
 }
 
 func (t *T) chooseLen(minLen, maxLen int, dist choicetree.LenDist) int {
+	t.closePrologue()
 	if minLen == maxLen {
 		return minLen
 	}
@@ -567,6 +582,7 @@ func (t *T) chooseLen(minLen, maxLen int, dist choicetree.LenDist) int {
 }
 
 func (t *T) chooseUint(minV, maxV, target uint64, dist choicetree.NumDist) uint64 {
+	t.closePrologue()
 	if minV == maxV {
 		return minV
 	}
@@ -596,6 +612,7 @@ func (t *T) chooseUint(minV, maxV, target uint64, dist choicetree.NumDist) uint6
 }
 
 func (t *T) chooseFloatRank(bits uint8, flags ir.FloatFlags, minRank, maxRank uint64, dist choicetree.NumDist) uint64 {
+	t.closePrologue()
 	if minRank == maxRank {
 		return minRank
 	}
@@ -663,6 +680,7 @@ func (t *T) chooseChoice(weights []uint32, swarmInstID *byte, isRecursiveBranch 
 }
 
 func (t *T) chooseChoiceWithSwarm(weights, swarmWeights []uint32, swarmInstID *byte, forceSwarm, isRecursiveBranch bool) uint64 {
+	t.closePrologue()
 	firstPos, posArms := ir.PositiveArms(weights)
 	if posArms == 0 {
 		panic("assay: Choice requires at least one positive weight")
@@ -710,6 +728,7 @@ func (t *T) chooseChoiceWithSwarm(weights, swarmWeights []uint32, swarmInstID *b
 }
 
 func (t *T) chooseBytes(minBytes, maxBytes int, dist choicetree.LenDist, alpha *ir.ByteAlphabet) []byte {
+	t.closePrologue()
 	var a ir.ByteAlphabet
 	if alpha != nil {
 		a = *alpha
@@ -763,6 +782,7 @@ func (t *T) chooseBytes(minBytes, maxBytes int, dist choicetree.LenDist, alpha *
 }
 
 func (t *T) chooseRunes(minRunes, maxRunes int, dist choicetree.LenDist, alpha *ir.RuneAlphabet) string {
+	t.closePrologue()
 	var a ir.RuneAlphabet
 	if alpha != nil {
 		a = *alpha
@@ -813,6 +833,7 @@ func (t *T) chooseRunes(minRunes, maxRunes int, dist choicetree.LenDist, alpha *
 }
 
 func (t *T) chooseRune(alpha *ir.RuneAlphabet) rune {
+	t.closePrologue()
 	var a ir.RuneAlphabet
 	if alpha != nil {
 		a = *alpha

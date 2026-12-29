@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/greatliontech/assay/internal/choicetree"
@@ -190,14 +191,24 @@ func WithEnv(lookup func(string) (string, bool)) Option {
 	})
 }
 
-// RequireReached registers a declarative coverage gate requiring label to be
-// hit on at least one non-discarded trial. Panics if label == "".
-func RequireReached(label string) Option {
-	if label == "" {
-		panic("assay: RequireReached requires non-empty label")
+// RequireReached registers declarative coverage gates requiring every label in
+// labels to be hit on at least one non-discarded trial. The labels slice is
+// cloned at construction, and repeated labels are deduplicated in first-seen
+// order. Panics if len(labels) == 0 or any label == "".
+func RequireReached(labels ...string) Option {
+	if len(labels) == 0 {
+		panic("assay: RequireReached requires at least one label")
 	}
+	for _, label := range labels {
+		if label == "" {
+			panic("assay: RequireReached requires non-empty label")
+		}
+	}
+	cloned := slices.Clone(labels)
 	return funcRunOption(func(cfg *runConfig) {
-		cfg.gates = append(cfg.gates, coverageGate{label: label, reachedOnly: true})
+		for _, label := range cloned {
+			cfg.gates = append(cfg.gates, coverageGate{label: label, reachedOnly: true})
+		}
 	})
 }
 

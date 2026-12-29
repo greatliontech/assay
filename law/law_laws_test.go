@@ -113,6 +113,63 @@ func TestCodecLawsPositiveAndSingleAxiomNegativeDuality(t *testing.T) {
 		},
 	)
 
+	// 1b. BijectionRoundTrip: valid typed A <-> B bijection + 3 single-axiom negative controls.
+	type splitU16 struct {
+		Hi byte
+		Lo byte
+	}
+	goodBij := law.Bijection[uint16, splitU16]{
+		Forward: func(v uint16) (splitU16, error) {
+			return splitU16{Hi: byte(v >> 8), Lo: byte(v)}, nil
+		},
+		Reverse: func(s splitU16) (uint16, error) {
+			return (uint16(s.Hi) << 8) | uint16(s.Lo), nil
+		},
+	}
+	verifyLawDuality(t, "BijectionRoundTrip",
+		law.BijectionRoundTrip(u16Gen, goodBij, u16Diff),
+		[]lawAxiomFault{
+			{
+				axiom: "forward-succeeds",
+				prop: law.BijectionRoundTrip(u16Gen, law.Bijection[uint16, splitU16]{
+					Forward: func(v uint16) (splitU16, error) {
+						if v >= 10 {
+							return splitU16{}, errTestEncode
+						}
+						return goodBij.Forward(v)
+					},
+					Reverse: goodBij.Reverse,
+				}, u16Diff),
+				wantSubstring: "BijectionRoundTrip: Forward",
+			},
+			{
+				axiom: "reverse-succeeds",
+				prop: law.BijectionRoundTrip(u16Gen, law.Bijection[uint16, splitU16]{
+					Forward: goodBij.Forward,
+					Reverse: func(s splitU16) (uint16, error) {
+						v, _ := goodBij.Reverse(s)
+						if v >= 10 {
+							return 0, errTestDecode
+						}
+						return v, nil
+					},
+				}, u16Diff),
+				wantSubstring: "BijectionRoundTrip: Reverse",
+			},
+			{
+				axiom: "value-preserved",
+				prop: law.BijectionRoundTrip(u16Gen, law.Bijection[uint16, splitU16]{
+					Forward: goodBij.Forward,
+					Reverse: func(s splitU16) (uint16, error) {
+						v, _ := goodBij.Reverse(s)
+						return v ^ 1, nil
+					},
+				}, u16Diff),
+				wantSubstring: "BijectionRoundTrip: reversed value mismatch",
+			},
+		},
+	)
+
 	// 2. Canonical: valid + 16 single-axiom negative controls isolating every check.
 	type altByte struct {
 		Val byte
@@ -1090,6 +1147,19 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 					return nil
 				}, winErrDiff, winFaults...),
 				wantSubstring: "error mismatch",
+			},
+			{
+				axiom: "every-declared-fault-arm-reached",
+				prop: law.SingleFault(winGen, validWindow, winErrDiff,
+					winFaults[0],
+					law.Fault[boundedWindow]{
+						Name:  "unreachable-arm",
+						Pre:   func(boundedWindow) bool { return false },
+						Apply: winFaults[1].Apply,
+						Want:  errWinInverted,
+					},
+				),
+				wantSubstring: `RequireReached("unreachable-arm")`,
 			},
 		},
 		assay.WithChecks(60),

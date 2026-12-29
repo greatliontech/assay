@@ -1117,6 +1117,12 @@ func TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels(t *testing.T) {
 			return taggedVal{val: int(b[0]), tag: "decoded"}, 1, nil
 		},
 	}
+	dirBijection := law.Bijection[taggedVal, int]{
+		Forward: func(v taggedVal) (int, error) { return v.val, nil },
+		Reverse: func(n int) (taggedVal, error) {
+			return taggedVal{val: n, tag: "decoded"}, nil
+		},
+	}
 
 	errSUT := errors.New("sut-err")
 	errRef := errors.New("ref-err")
@@ -1163,6 +1169,11 @@ func TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels(t *testing.T) {
 		{
 			name: "RoundTrip_GotDecodedWantOrig",
 			prop: law.RoundTrip(origGen, dirCodec, decVsOrigDiff),
+			opts: []assay.Option{assay.MustExhaust(10)},
+		},
+		{
+			name: "BijectionRoundTrip_GotReversedWantOrig",
+			prop: law.BijectionRoundTrip(origGen, dirBijection, decVsOrigDiff),
 			opts: []assay.Option{assay.MustExhaust(10)},
 		},
 		{
@@ -1343,11 +1354,7 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 		baseTemp,
 		"SingleFault_DefensiveClone",
 		clonedProp,
-		[]assay.Option{
-			assay.MustExhaust(16),
-			assay.RequireReached("arm-0"),
-			assay.RequireReached("arm-1"),
-		},
+		[]assay.Option{assay.MustExhaust(16)},
 	)
 	if fClone || pClone || !stClone.Exhausted || stClone.Checks != 4 || stClone.Discards != 0 ||
 		stClone.Labels["arm-0"] != 2 || stClone.Labels["arm-1"] != 2 || stClone.Labels["mutated-after-ctor"] != 0 {
@@ -1383,7 +1390,7 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 		baseTemp,
 		"SingleFault_OneArmMustExhaust",
 		oneFaultProp,
-		[]assay.Option{assay.MustExhaust(16), assay.RequireReached("only-positive")},
+		[]assay.Option{assay.MustExhaust(16)},
 	)
 	if fOne || pOne || !stOne.Exhausted || stOne.Checks != 6 || stOne.Discards != 1 || stOne.Labels["only-positive"] != 6 {
 		t.Fatalf("1-fault SingleFault MustExhaust mismatch: failed=%v panicked=%v stats=%+v diag=%s",
@@ -1450,12 +1457,7 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 		baseTemp,
 		"SingleFault_MultiArmMustExhaust",
 		multiExhaustProp,
-		[]assay.Option{
-			assay.MustExhaust(32),
-			assay.RequireReached("fault-a"),
-			assay.RequireReached("fault-b"),
-			assay.RequireReached("fault-c"),
-		},
+		[]assay.Option{assay.MustExhaust(32)},
 	)
 	if fMulti || pMulti || !stMulti.Exhausted || stMulti.Checks != 7 || stMulti.Discards != 1 ||
 		stMulti.Labels["fault-a"] != 4 || stMulti.Labels["fault-b"] != 1 || stMulti.Labels["fault-c"] != 2 {
@@ -1522,15 +1524,56 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 			assay.WithSwarm(),
 			assay.WithChecks(80),
 			assay.WithSeed(17),
-			assay.RequireReached("swarm-0"),
-			assay.RequireReached("swarm-1"),
-			assay.RequireReached("swarm-2"),
-			assay.RequireReached("swarm-3"),
 		},
 	)
 	if fSwarm || pSwarm || stSwarm.Checks != 80 {
 		t.Fatalf("SingleFault WithSwarm failed=%v panicked=%v stats=%+v diag=%s",
 			fSwarm, pSwarm, stSwarm, dSwarm)
+	}
+
+	// 4b. Self-contained SingleFault arm reachability: a 2-arm SingleFault whose second
+	//     arm has Pre returning false (while arm 1 passes every trial) automatically fails
+	//     assay.Check with RequireReached("dead-arm-2") across default search, WithSwarm(),
+	//     and MustExhaust(N) even when the caller supplies zero assay.RequireReached options.
+	unreachedSecondArmProp := law.SingleFault(
+		assay.Range(1, 4),
+		func(v int) error {
+			if v < 0 {
+				return errFaultA
+			}
+			return nil
+		},
+		fullErrDiff,
+		law.Fault[int]{
+			Name:  "reachable-arm-1",
+			Apply: func(_ *assay.T, v int) int { return -v },
+			Want:  errFaultA,
+		},
+		law.Fault[int]{
+			Name:  "dead-arm-2",
+			Pre:   func(int) bool { return false },
+			Apply: func(_ *assay.T, _ int) int { return -999 },
+			Want:  errFaultB,
+		},
+	)
+	for _, reachCase := range []struct {
+		name string
+		opts []assay.Option
+	}{
+		{"DefaultSearch", []assay.Option{assay.WithChecks(20), assay.WithSeed(1)}},
+		{"WithSwarm", []assay.Option{assay.WithSwarm(), assay.WithChecks(20), assay.WithSeed(1)}},
+		{"MustExhaust", []assay.Option{assay.MustExhaust(16)}},
+	} {
+		fUnr, pUnr, dUnr := runIsolatedCheck(
+			baseTemp,
+			"SingleFault_AutoRequireReached_"+reachCase.name,
+			unreachedSecondArmProp,
+			reachCase.opts,
+		)
+		if !fUnr || pUnr || !strings.Contains(dUnr, `RequireReached("dead-arm-2")`) {
+			t.Fatalf("SingleFault automatic arm reachability (%s) failed=%v panicked=%v, want RequireReached(\"dead-arm-2\"):\n%s",
+				reachCase.name, fUnr, pUnr, dUnr)
+		}
 	}
 
 	// 5. Permissive custom ErrDiff returning "" on (nil, wantErr) still fails when validate(faulted) == nil.

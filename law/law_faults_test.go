@@ -49,6 +49,24 @@ func TestLawConstructorNilPanicPreconditionMatrix(t *testing.T) {
 		law.RoundTrip(intGen, goodCodec, nilDiff)
 	}, "RoundTrip requires non-nil Diff")
 
+	// BijectionRoundTrip
+	goodBijection := law.Bijection[int, uint64]{
+		Forward: func(v int) (uint64, error) { return uint64(v), nil },
+		Reverse: func(u uint64) (int, error) { return int(u), nil },
+	}
+	assertLawPanics(t, "BijectionRoundTrip nil gen", func() {
+		law.BijectionRoundTrip(nilGen, goodBijection, intDiff)
+	}, "BijectionRoundTrip requires non-nil *assay.Gen")
+	assertLawPanics(t, "BijectionRoundTrip nil Forward", func() {
+		law.BijectionRoundTrip(intGen, law.Bijection[int, uint64]{Reverse: goodBijection.Reverse}, intDiff)
+	}, "BijectionRoundTrip requires non-nil Bijection.Forward")
+	assertLawPanics(t, "BijectionRoundTrip nil Reverse", func() {
+		law.BijectionRoundTrip(intGen, law.Bijection[int, uint64]{Forward: goodBijection.Forward}, intDiff)
+	}, "BijectionRoundTrip requires non-nil Bijection.Reverse")
+	assertLawPanics(t, "BijectionRoundTrip nil Diff", func() {
+		law.BijectionRoundTrip(intGen, goodBijection, nilDiff)
+	}, "BijectionRoundTrip requires non-nil Diff")
+
 	// Canonical
 	assertLawPanics(t, "Canonical nil gen", func() {
 		law.Canonical(nilGen, goodCodec)
