@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then echo "$unformatted"; exit 1; fi
+      - run: go mod tidy -diff
+      - run: go build ./...
+      - name: Cross-platform and 32-bit go vet
+        run: |
+          for platform in linux/amd64 linux/arm64 linux/386 darwin/amd64 darwin/arm64 freebsd/amd64 freebsd/arm64 windows/amd64 windows/arm64 windows/386; do
+            CGO_ENABLED=0 GOOS=${platform%/*} GOARCH=${platform#*/} go vet ./...
+          done
+      - run: go test -race ./... -count=1 -timeout=20m
+      - name: 32-bit test suite
+        run: GOARCH=386 go test ./... -count=1 -timeout=15m
+      - name: Property tests, varying seed
+        run: go test ./... -count=1 -timeout=15m
+        env:
+          ASSAY_SEED: ${{ github.run_id }}
+          ASSAY_CHECKS: "200"
+
+  # Verify that the requirement corpus compiles, records are clean, and every
+  # binding resolves to a current symbol at a consented pin.
+  records:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Install the spec verifier
+        run: GOTOOLCHAIN=auto go install github.com/greatliontech/stipulator/cmd/stipulator@v0.78.0
+      - name: Warm Go build cache
+        run: go test -exec=true ./...
+      - name: Compile corpus and check record hygiene
+        run: |
+          "$(go env GOPATH)/bin/stipulator" compile
+          "$(go env GOPATH)/bin/stipulator" prune --no-test --check
+      - name: Every binding current and resolved
+        run: |
+          "$(go env GOPATH)/bin/stipulator" verify --no-test --view bindings > "$RUNNER_TEMP/bindings.txt"
+          bad=$(grep -E '^REQ-' "$RUNNER_TEMP/bindings.txt" | grep -vE ' current +resolved ' || true)
+          if [ -n "$bad" ]; then
+            echo "bindings not current and resolved:" >&2
+            printf '%s\n' "$bad" >&2
+            exit 1
+          fi
+          grep -cE ' current +resolved ' "$RUNNER_TEMP/bindings.txt"
+
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then echo "$unformatted"; exit 1; fi
+        shell: bash
+      - run: go build ./...
+      - run: go vet ./...
+      - run: go test ./... -count=1 -timeout=15m
+        shell: bash

@@ -1,0 +1,2 @@
+# Preserve LF line endings on every platform so gofmt stays consistent across checkouts.
+* text=auto eol=lf
