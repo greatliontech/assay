@@ -410,7 +410,11 @@ func classifySpyErrorMessage(msg string) spyFailKind {
 	case strings.HasPrefix(msg, "assay: invalid ASSAY_"),
 		strings.HasPrefix(msg, "assay: MustExhaust cannot be combined"),
 		strings.HasPrefix(msg, "assay: MustExhaust(") && strings.Contains(msg, "WithMinChecks("),
-		strings.HasPrefix(msg, "assay: configured checks ("):
+		strings.HasPrefix(msg, "assay: MustExhaust(") && strings.Contains(msg, "WithMaxChecks("),
+		strings.HasPrefix(msg, "assay: WithMinChecks(") && strings.Contains(msg, "WithMaxChecks("),
+		strings.HasPrefix(msg, "assay: WithChecks(") && strings.Contains(msg, "WithMaxChecks("),
+		strings.HasPrefix(msg, "assay: configured checks ("),
+		strings.HasPrefix(msg, "assay: AssertShrinks does not support "):
 		return spyFailConfig
 	case strings.HasPrefix(msg, "assay: property failed"):
 		return spyFailProperty
@@ -1423,6 +1427,10 @@ func TestRunnerSpyAndMultiModeAuditorsDetectInjectedFaults(t *testing.T) {
 			{"assay: coverage gate failed: missing label", spyFailCoverageGate},
 			{"assay: contract error: bad draw", spyFailContract},
 			{"assay: invalid ASSAY_CHECKS=\"0\": bad", spyFailConfig},
+			{"assay: WithMinChecks(50) exceeds WithMaxChecks(20)", spyFailConfig},
+			{"assay: WithChecks(50) exceeds WithMaxChecks(20)", spyFailConfig},
+			{"assay: MustExhaust(50) exceeds WithMaxChecks(20)", spyFailConfig},
+			{"assay: AssertShrinks does not support RequireReached or RequireCoverage options", spyFailConfig},
 			{"assay: property failed on check #1", spyFailProperty},
 			{"assay: MakeFuzz property failed", spyFailMakeFuzz},
 			{"assay: AssertShrinks never triggered fault", spyFailAssertShrinks},

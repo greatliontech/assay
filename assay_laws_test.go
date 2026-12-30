@@ -503,7 +503,7 @@ func TestMakeFuzzSplitEndsLaws(t *testing.T) {
 		if fd.chooseBool(0) || !fd.chooseBool(1) {
 			t.Fatalf("endpoint chooseBool violated")
 		}
-		arm := fd.chooseChoice([]uint32{0, 2, 0, 5})
+		arm := fd.chooseChoice([]uint32{0, 2, 0, 5}, 1, 0, 16)
 		if arm != 1 && arm != 3 {
 			t.Fatalf("MakeFuzz chooseChoice picked illegal arm %d", arm)
 		}
@@ -566,14 +566,66 @@ func TestMakeFuzzSplitEndsLaws(t *testing.T) {
 	if gotTail := fdLE.choosePermDigit(0x1FF); gotTail != 0x0102 || fdLE.tail != 2 {
 		t.Fatalf("2B LE tail decode: got=0x%x tail=%d, want 0x0102 tail=2", gotTail, fdLE.tail)
 	}
-	if newFuzzDecoder([]byte{0}).chooseBool(0.5) || !newFuzzDecoder([]byte{1}).chooseBool(0.5) {
+	fdBool0 := newFuzzDecoder([]byte{0})
+	fdBool1 := newFuzzDecoder([]byte{1})
+	if fdBool0.chooseBool(0.5) || !fdBool1.chooseBool(0.5) {
 		t.Fatalf("chooseBool tail LSB parity failed")
 	}
 	sparseW := []uint32{0, 2, 0, 5}
-	if newFuzzDecoder([]byte{0}).chooseChoice(sparseW) != 1 || newFuzzDecoder([]byte{1}).chooseChoice(sparseW) != 3 {
-		t.Fatalf("chooseChoice positive-arm indexing failed")
+	for raw := byte(0); raw < 7; raw++ {
+		wantArm := uint64(1)
+		if raw >= 2 {
+			wantArm = 3
+		}
+		fdChoice := newFuzzDecoder([]byte{raw})
+		if got := fdChoice.chooseChoice(sparseW, 1, 0, 16); got != wantArm {
+			t.Fatalf("weighted chooseChoice(raw=%d) = %d, want %d", raw, got, wantArm)
+		}
 	}
-	if gotVerbatim := newFuzzDecoder([]byte{'a', 'f'}).chooseBytes(2, 2, asciiB); string(gotVerbatim) != "af" {
+	fdChoiceWrap := newFuzzDecoder([]byte{7})
+	if fdChoiceWrap.chooseChoice(sparseW, 1, 0, 16) != 1 {
+		t.Fatalf("weighted chooseChoice wraparound raw=7 != arm 1")
+	}
+	fdW256 := newFuzzDecoder([]byte{9, 8, 200})
+	if got256 := fdW256.chooseChoice([]uint32{128, 128}, 0, 0, 16); got256 != 1 || fdW256.tail != 2 {
+		t.Fatalf("total=256 chooseChoice consumed %d tail bytes (got=%d), want 1 tail byte (got=1)", 3-fdW256.tail, got256)
+	}
+	fdW257 := newFuzzDecoder([]byte{9, 1, 0})
+	if got257 := fdW257.chooseChoice([]uint32{128, 129}, 0, 0, 16); got257 != 0 || fdW257.tail != 1 {
+		t.Fatalf("total=257 chooseChoice consumed %d tail bytes (got=%d), want 2 tail bytes (got=0)", 3-fdW257.tail, got257)
+	}
+
+	// Recursive Weighted tree under MakeFuzz with 4096-byte 0xff seed and mixed byte patterns
+	// remains strictly bounded via weight-proportional recursion-biased chooseChoice.
+	sumInts := func(xs []int) int {
+		s := 0
+		for _, x := range xs {
+			s += x
+		}
+		return s
+	}
+	recWeightedFuzz := Recursive(func(self *Gen[int]) *Gen[int] {
+		return Weighted(
+			Alt(4, Just(1)),
+			Alt(1, Map(Slice(self, 1, 4), sumInts)),
+		)
+	})
+	for _, fuzzBuf := range [][]byte{
+		bytes.Repeat([]byte{0xff}, 4096),
+		bytes.Repeat([]byte{0x04, 0x03, 0x02, 0x01}, 1024),
+	} {
+		var leafCount int
+		spyRecFuzz := newSpyTB(t, "FuzzWeightedRecursiveBounded")
+		runMakeFuzzTarget(spyRecFuzz, func(at *T) {
+			leafCount = recWeightedFuzz.Draw(at, "rw_tree")
+		}, fuzzBuf)
+		spyRecFuzz.requirePass(t)
+		if leafCount < 1 || leafCount > 4096 {
+			t.Fatalf("MakeFuzz recursive Weighted leafCount = %d outside [1, 4096]", leafCount)
+		}
+	}
+	fdVerbatim := newFuzzDecoder([]byte{'a', 'f'})
+	if gotVerbatim := fdVerbatim.chooseBytes(2, 2, asciiB); string(gotVerbatim) != "af" {
 		t.Fatalf("chooseBytes did not preserve in-alphabet head bytes verbatim: got %q, want \"af\"", gotVerbatim)
 	}
 	// Singleton draws on a non-empty fuzzDecoder MUST consume ZERO bytes (preserving head == 0 && tail == 4).
@@ -614,25 +666,34 @@ func TestMakeFuzzSplitEndsLaws(t *testing.T) {
 		t.Fatalf("modeMakeFuzz PermSlice split-ends mismatch: hp0=%d hp1=%d ps=%v, want (42, 99, [30 20])",
 			psHead0, psHead1, psTailOut)
 	}
-	// Recursive SpanRecursive grammar in modeMakeFuzz with all-1 tail bytes MUST force termination at exact depth 16!
-	var fuzzRecDepth int
-	runMakeFuzzTarget(newSpyTB(t, "FuzzRecForce16"), func(at *T) {
-		var recF *Gen[int]
-		recF = Custom(func(inner *T) int {
-			inner.pushSpan(ir.SpanRecursive, "RF", shrink.RecursiveMeta(1))
-			arm := inner.chooseChoice([]uint32{1, 1}, nil, true)
-			inner.pushSpan(ir.SpanBranch, itoaArm(arm), shrink.EventMeta{})
-			d := 1
-			if arm == 1 {
-				d = 1 + recF.draw(inner)
-			}
-			inner.popSpan()
-			inner.popSpan()
-			return d
-		})
-		fuzzRecDepth = recF.Draw(at, "rf")
-	}, bytes.Repeat([]byte{0x01}, 32))
-	if fuzzRecDepth != 16 {
+	// Recursive SpanRecursive grammar in modeMakeFuzz applies proportional termination bias
+	// starting at biasStart = 4 (so all-0x01 tail bytes terminate at depth 4 once effFirst > 1)
+	// and forces hard termination at exact depth 16 when tail bytes (25) select the recursive arm
+	// across depths 1..15!
+	runRecFuzz := func(name string, seed []byte) int {
+		var depth int
+		runMakeFuzzTarget(newSpyTB(t, name), func(at *T) {
+			var recF *Gen[int]
+			recF = Custom(func(inner *T) int {
+				inner.pushSpan(ir.SpanRecursive, "RF", shrink.RecursiveMeta(1))
+				arm := inner.chooseChoice([]uint32{1, 1}, nil, true)
+				inner.pushSpan(ir.SpanBranch, itoaArm(arm), shrink.EventMeta{})
+				d := 1
+				if arm == 1 {
+					d = 1 + recF.draw(inner)
+				}
+				inner.popSpan()
+				inner.popSpan()
+				return d
+			})
+			depth = recF.Draw(at, "rf")
+		}, seed)
+		return depth
+	}
+	if dBias := runRecFuzz("FuzzRecBiasStart4", bytes.Repeat([]byte{0x01}, 32)); dBias != 4 {
+		t.Fatalf("modeMakeFuzz 0x01 recursion bias termination depth = %d, want exact 4", dBias)
+	}
+	if fuzzRecDepth := runRecFuzz("FuzzRecForce16", bytes.Repeat([]byte{25}, 32)); fuzzRecDepth != 16 {
 		t.Fatalf("modeMakeFuzz recursion forcing depth = %d, want exact 16", fuzzRecDepth)
 	}
 
@@ -659,6 +720,13 @@ func TestMakeFuzzSplitEndsLaws(t *testing.T) {
 	}
 	if dEmpty := fdPartialTail.choosePermDigit(1000); dEmpty != 0 {
 		t.Fatalf("empty tail PermDigit defaulted to %d, want 0", dEmpty)
+	}
+	fdRecForce := newFuzzDecoder([]byte{0xff})
+	if arm1 := fdRecForce.chooseChoice([]uint32{0, 5, 0}, 1, 0, 0); arm1 != 1 || fdRecForce.tail != 1 {
+		t.Fatalf("1-positive-arm chooseChoice consumed tail or returned wrong arm: arm=%d tail=%d", arm1, fdRecForce.tail)
+	}
+	if armMax := fdRecForce.chooseChoice([]uint32{1, 1}, 0, 16, 16); armMax != 0 || fdRecForce.tail != 1 {
+		t.Fatalf("recDepth==maxRecDepth chooseChoice consumed tail or returned wrong arm: arm=%d tail=%d", armMax, fdRecForce.tail)
 	}
 	// Literal 3-byte UTF-8 U+FFFD ("\uFFFD" = 0xef 0xbf 0xbd, width == 3 != 1) MUST be consumed directly
 	// as '\uFFFD' rather than treated as a 1-byte invalid UTF-8 error!
@@ -1703,6 +1771,77 @@ func TestGeneratorSixModeUniversalContractLaws(t *testing.T) {
 		},
 		fault:   func(tr *recContractTree) bool { return tr.Leaf >= 9 },
 		minimal: func(tr *recContractTree) bool { return tr.Next == nil && tr.Leaf == 9 },
+	})
+
+	recFixedGen := Recursive(func(self *Gen[*recContractTree]) *Gen[*recContractTree] {
+		return OneOf(
+			Map(Range(0, 30), func(n int) *recContractTree { return &recContractTree{Leaf: n} }),
+			Map(self, func(ch *recContractTree) *recContractTree { return &recContractTree{Leaf: ch.Leaf, Next: ch} }),
+		)
+	}, WithMaxDepth(4))
+	verifyGenContract(t, genContractSpec[*recContractTree]{
+		name:            "Recursive_WithMaxDepth_4",
+		gen:             recFixedGen,
+		inDomain:        func(tr *recContractTree) bool { return tr != nil && tr.Leaf >= 0 && tr.Leaf <= 30 },
+		forbidInnerDraw: true,
+		exactCard:       31 * 4,
+		checkTape: func(t *testing.T, evs []ir.Event, _ *recContractTree) {
+			if n := countSpanKind(evs, ir.SpanRecursive); n < 1 || n > 4 {
+				t.Fatalf("Recursive WithMaxDepth(4) SpanRecursive count = %d, want in [1, 4]", n)
+			}
+		},
+		fault:   func(tr *recContractTree) bool { return tr.Leaf >= 9 },
+		minimal: func(tr *recContractTree) bool { return tr.Next == nil && tr.Leaf == 9 },
+	})
+
+	recDepth1Gen := Recursive(func(self *Gen[int]) *Gen[int] {
+		return OneOf(Range(1, 5), Map(self, func(x int) int { return x + 10 }))
+	}, WithMaxDepth(1))
+	verifyGenContract(t, genContractSpec[int]{
+		name:            "Recursive_WithMaxDepth_1_forced_base",
+		gen:             recDepth1Gen,
+		inDomain:        func(v int) bool { return v >= 1 && v <= 5 },
+		forbidInnerDraw: true,
+		exactCard:       5,
+		checkTape: func(t *testing.T, evs []ir.Event, _ int) {
+			if countSpanKind(evs, ir.SpanRecursive) != 1 || countSpanKind(evs, ir.SpanBranch) != 1 {
+				t.Fatalf("WithMaxDepth(1) framing mismatch: %+v", evs)
+			}
+			for _, ev := range evs {
+				if ev.Kind == ir.EvChoice {
+					t.Fatalf("WithMaxDepth(1) unexpectedly emitted Choice event: %+v", evs)
+				}
+			}
+		},
+		fault:   func(v int) bool { return v >= 3 },
+		minimal: func(v int) bool { return v == 3 },
+	})
+
+	verifyGenContract(t, genContractSpec[rune]{
+		name:            "Rune_RuneRange_straddling_surrogates",
+		gen:             Rune(RuneRange(0xD7FE, 0xE001)),
+		inDomain:        func(r rune) bool { return (r >= 0xD7FE && r <= 0xD7FF) || (r >= 0xE000 && r <= 0xE001) },
+		forbidInnerDraw: true,
+		exactCard:       4,
+		fault:           func(r rune) bool { return r >= 0xE000 },
+		minimal:         func(r rune) bool { return r == 0xE000 },
+	})
+	verifyGenContract(t, genContractSpec[string]{
+		name:            "String_RuneRange_containing_a",
+		gen:             String(1, 2, RuneRange('Z', 'b')),
+		inDomain:        func(s string) bool { return utf8.ValidString(s) && len(s) >= 1 && len(s) <= 2 },
+		forbidInnerDraw: true,
+		exactCard:       9 + 81,
+		fault:           func(s string) bool { return len(s) == 2 },
+		minimal:         func(s string) bool { return s == "aa" },
+	})
+	verifyGenContract(t, genContractSpec[rune]{
+		name:            "Rune_RuneRange_singleton",
+		gen:             Rune(RuneRange('q', 'q')),
+		inDomain:        func(r rune) bool { return r == 'q' },
+		isSingleton:     true,
+		forbidInnerDraw: true,
+		exactCard:       1,
 	})
 }
 

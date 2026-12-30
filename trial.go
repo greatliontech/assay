@@ -76,6 +76,17 @@ type rawDriverPhase struct {
 	executed    int
 }
 
+type recCeiling struct {
+	origin int
+	ceil   int
+}
+
+type targetUndoEntry struct {
+	label     string
+	prevScore float64
+	hadPrev   bool
+}
+
 // T is the per-trial execution context passed to property functions, [Custom]
 // generators, and state-machine callbacks. T implements [TB] without embedding
 // [testing.TB] and intentionally omits Skip, Skipf, SkipNow, Setenv, Chdir, and
@@ -101,7 +112,7 @@ type T struct {
 	hintSpanDepth  int
 	adaptive       *shrink.ReplayCursor
 	strict         *strictReplayCursor
-	fuzz           *fuzzDecoder
+	fuzz           fuzzDecoder
 	tape           shrink.Tape
 	recordMeta     bool
 	swarmEnabled   bool
@@ -110,6 +121,8 @@ type T struct {
 	drawDepth      int
 	drawCalls      int
 	recSpanDepth   int
+	recCeilStack   []recCeiling
+	recCeilBuf     [16]recCeiling
 	spanKindStack  []ir.SpanKind
 	spanKindBuf    [16]ir.SpanKind
 	choiceScratch  []uint32
@@ -152,6 +165,9 @@ type T struct {
 
 	trialLabels     map[string]struct{}
 	trialTargets    map[string]float64
+	filterDepth     int
+	labelUndoLog    []string
+	targetUndoLog   []targetUndoEntry
 	trialReqReached []string
 	onFailure       []func() string
 	standaloneFired int
@@ -163,6 +179,9 @@ const trialGoroutineEntryFunc = "github.com/greatliontech/assay.(*T).runTrialGor
 var _ TB = (*T)(nil)
 
 func (t *T) requireActive(op string) {
+	if t == nil {
+		panic("assay: " + op + " called on nil *T")
+	}
 	if !t.active.Load() {
 		panic("assay: " + op + " called on inactive *T")
 	}
@@ -450,15 +469,15 @@ func (t *T) Verdict(class string) {
 
 // Discard aborts the current trial as inapplicable due to precondition
 // rejection and unwinds via runtime.Goexit(). Fails immediately as a
-// non-shrinkable contract error if called inside a [Driver] executor or
-// invariant callback. Panics if t is inactive.
+// non-shrinkable contract error if called inside [T.WithoutDraws] or a [Driver]
+// executor or invariant callback. Panics if t is nil or inactive.
 func (t *T) Discard(reason string) {
 	t.requireActive("Discard")
 	if !t.checkDrawAllowed() {
 		if t.standalone {
 			t.outerTB.Helper()
 		}
-		t.failContract("Discard is forbidden inside Driver executor or invariant callback")
+		t.failContract("Discard is forbidden inside Driver executor or invariant callback or WithoutDraws")
 		return
 	}
 	t.mu.Lock()
@@ -488,7 +507,7 @@ func (t *T) discardWithOrigin(origin discardOrigin) {
 }
 
 // Classify records a boolean coverage label hit for the current trial,
-// deduplicated per trial. Panics if label == "" or t is inactive.
+// deduplicated per trial. Panics if label == "" or t is nil or inactive.
 func (t *T) Classify(label string, hit bool) {
 	if label == "" {
 		panic("assay: Classify label must not be empty")
@@ -498,16 +517,54 @@ func (t *T) Classify(label string, hit bool) {
 		return
 	}
 	t.mu.Lock()
-	if t.trialLabels == nil {
-		t.trialLabels = make(map[string]struct{}, 4)
+	if _, exists := t.trialLabels[label]; !exists {
+		if t.trialLabels == nil {
+			t.trialLabels = make(map[string]struct{}, 4)
+		}
+		t.trialLabels[label] = struct{}{}
+		if t.filterDepth > 0 {
+			t.labelUndoLog = append(t.labelUndoLog, label)
+		}
 	}
-	t.trialLabels[label] = struct{}{}
 	t.mu.Unlock()
 }
 
-// Event is exact shorthand for t.Classify(label, true). Panics if label == "" or t is inactive.
+// Event is exact shorthand for t.Classify(label, true). Panics if label == "" or t is nil or inactive.
 func (t *T) Event(label string) {
 	t.Classify(label, true)
+}
+
+// HasReached reports whether label has already been recorded on at least one
+// prior completed non-discarded trial of the current default-search [Check]
+// run. HasReached returns false across [MustExhaust], shrinking, flaky-replay
+// verification, ASSAY_REPLAY, [AssertShrinks], [MakeFuzz], and standalone
+// [Driver] bridges. Panics if label == "" or t is nil or inactive.
+func (t *T) HasReached(label string) bool {
+	if label == "" {
+		panic("assay: HasReached label must not be empty")
+	}
+	t.requireActive("HasReached")
+	return t.mode == modeAuto && t.env != nil && t.env.hasCommittedLabel(label)
+}
+
+// WithoutDraws closes the pre-draw trial prologue and executes fn(t) inside a
+// draw-locked scope shared with [Driver] executors and invariants (inheriting
+// the guard into any [T.Cleanup] callback registered while active), failing
+// immediately as a non-shrinkable contract error if [Gen.Draw], [Driver.Run],
+// [Driver.Property], [T.Discard], or [T.RequireReached] is invoked inside fn.
+// Panics if t is nil or inactive or fn == nil.
+func (t *T) WithoutDraws(fn func(*T)) {
+	t.requireActive("WithoutDraws")
+	if fn == nil {
+		panic("assay: WithoutDraws requires non-nil callback")
+	}
+	if t.standalone {
+		t.outerTB.Helper()
+	}
+	t.closePrologue()
+	t.execGuardDepth.Add(1)
+	defer t.execGuardDepth.Add(-1)
+	fn(t)
 }
 
 // RequireReached registers coverage gates requiring every label in labels to be
@@ -561,7 +618,17 @@ func (t *T) Target(label string, score float64) {
 		return
 	}
 	t.mu.Lock()
+	prevScore, hadPrev := t.trialTargets[label]
 	t.trialTargets = shrink.RecordTrialScore(t.trialTargets, label, score)
+	if t.filterDepth > 0 {
+		if newScore, hasNow := t.trialTargets[label]; hasNow && (!hadPrev || newScore != prevScore) {
+			t.targetUndoLog = append(t.targetUndoLog, targetUndoEntry{
+				label:     label,
+				prevScore: prevScore,
+				hadPrev:   hadPrev,
+			})
+		}
+	}
 	t.mu.Unlock()
 }
 
@@ -886,7 +953,7 @@ type trialSpec struct {
 	hintCursor    *shrink.ReplayCursor
 	adaptive      *shrink.ReplayCursor
 	strict        *strictReplayCursor
-	fuzz          *fuzzDecoder
+	fuzz          fuzzDecoder
 	recordMeta    bool
 	swarmEnabled  bool
 	captureDraws  bool
@@ -925,6 +992,7 @@ func (env *runnerEnv) runOneTrial(spec trialSpec, prop func(*T)) trialResult {
 		swarmEnabled:  spec.swarmEnabled,
 		captureDraws:  spec.captureDraws,
 	}
+	at.recCeilStack = at.recCeilBuf[:0]
 	at.spanKindStack = at.spanKindBuf[:0]
 	at.choiceScratch = at.choiceBuf[:0]
 	at.active.Store(true)
@@ -1093,10 +1161,10 @@ func runWithExecutorTB(tb TB, fn func(*T)) {
 		if existing == nil || !existing.active.Load() {
 			panic("assay: Driver callback invoked with nil or inactive *assay.T")
 		}
-		existing.closePrologue()
-		existing.execGuardDepth.Add(1)
-		defer existing.execGuardDepth.Add(-1)
-		fn(existing)
+		if existing.standalone {
+			existing.outerTB.Helper()
+		}
+		existing.WithoutDraws(fn)
 		return
 	}
 	tb.Helper()

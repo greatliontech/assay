@@ -182,15 +182,14 @@ func ExampleOneOf() {
 	tb := newExampleTB("ExampleOneOf")
 	defer tb.close()
 
-	var treeGen *assay.Gen[int]
-	treeGen = assay.OneOf(
-		assay.Just(1),
-		assay.Deferred(func() *assay.Gen[int] {
-			return assay.Custom(func(t *assay.T) int {
-				return treeGen.Draw(t, "left") + treeGen.Draw(t, "right")
-			})
-		}),
-	)
+	treeGen := assay.Recursive(func(self *assay.Gen[int]) *assay.Gen[int] {
+		return assay.OneOf(
+			assay.Just(1),
+			assay.Custom(func(t *assay.T) int {
+				return self.Draw(t, "left") + self.Draw(t, "right")
+			}),
+		)
+	})
 
 	stats := assay.Check(tb, func(t *assay.T) {
 		leaves := treeGen.Draw(t, "tree")

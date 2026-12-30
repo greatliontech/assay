@@ -5342,3 +5342,539 @@ func TestCompositionalMetaPropertyOracle(t *testing.T) {
 			sawExecuted, sawIneligible, sawEarlyStop, sawMidShrinkTightening)
 	}
 }
+
+type recLiftExpr struct {
+	Leaf     int
+	Children []recLiftExpr
+}
+
+func TestHasReachedMakeFuzzCaptureRecursiveCeilingAndUndoRollbackModels(t *testing.T) {
+	// 1. (*T).HasReached across all execution modes:
+	//    - AUTO search: false on trial 1 (including after in-trial Event and rejected Filter attempts),
+	//      false after discarded trials hitting the label, true on subsequent trials after a prior
+	//      completed non-discarded trial committed the label (including inside WithoutDraws and Driver exec),
+	//      and drives adaptive unreached-arm search to hit all 16 arms in 16 checks!
+	//    - MustExhaust, shrinking, flaky-replay, ASSAY_REPLAY, AssertShrinks, MakeFuzz, and standalone Driver:
+	//      always false!
+	spyHR := newSpyTB(t, "TestHasReachedLifecycleAndModes")
+	trialOrd := 0
+	sawTrueAfterCommit := false
+	sawTrueInWithoutDraws := false
+	sawTrueInDriverExec := false
+	hrDrv := NewDriver([]Operation[int, *int]{
+		Op("ProbeHR", func(m *int) { *m++ }, func(et *T, _ *int) {
+			if et.HasReached("committed_lbl") {
+				sawTrueInDriverExec = true
+			}
+		}),
+	}, WithSteps(1, 1))
+	Check(spyHR, func(at *T) {
+		trialOrd++
+		_ = Range(0, 100).Draw(at, "x")
+		switch trialOrd {
+		case 1:
+			// Trial 1 hits "disc_only" then discards -> MUST NOT commit to HasReached!
+			if at.HasReached("disc_only") || at.HasReached("committed_lbl") {
+				at.Fatalf("trial 1 HasReached unexpectedly true")
+			}
+			at.Event("disc_only")
+			if at.HasReached("disc_only") {
+				at.Fatalf("in-progress trial 1 leaked Event into HasReached before commit")
+			}
+			at.Discard("drop-trial-1")
+		case 2:
+			if at.HasReached("disc_only") || at.HasReached("committed_lbl") {
+				at.Fatalf("trial 2 saw discarded or uncommitted label in HasReached")
+			}
+			at.Event("committed_lbl")
+			if at.HasReached("committed_lbl") {
+				at.Fatalf("in-progress trial 2 leaked Event into HasReached before trial completion")
+			}
+		default:
+			if at.HasReached("disc_only") {
+				at.Fatalf("discarded label leaked into HasReached on trial %d", trialOrd)
+			}
+			if !at.HasReached("committed_lbl") {
+				at.Fatalf("committed label missing from HasReached on trial %d", trialOrd)
+			}
+			sawTrueAfterCommit = true
+			at.WithoutDraws(func(gt *T) {
+				if gt.HasReached("committed_lbl") {
+					sawTrueInWithoutDraws = true
+				}
+			})
+			m, s := 0, 0
+			hrDrv.Run(at, &m, &s)
+		}
+	}, WithChecks(3), WithSeed(11), WithEnv(nil))
+	spyHR.requirePass(t)
+	if !sawTrueAfterCommit || !sawTrueInWithoutDraws || !sawTrueInDriverExec {
+		t.Fatalf("HasReached true observations = (%v, %v, %v), want all true",
+			sawTrueAfterCommit, sawTrueInWithoutDraws, sawTrueInDriverExec)
+	}
+
+	// Adaptive unreached-arm search bias via HasReached hits 16/16 arms in exact 16 checks.
+	spyBias16 := newSpyTB(t, "TestHasReachedUnreachedArmBias16")
+	stBias16 := Check(spyBias16, func(at *T) {
+		weights := make([]WeightedAlt[int], 16)
+		for i := range 16 {
+			lbl := fmt.Sprintf("arm_%02d", i)
+			w := uint32(1)
+			if !at.HasReached(lbl) {
+				w = 64
+			}
+			weights[i] = Alt(w, Just(i))
+		}
+		picked := Weighted(weights...).Draw(at, "arm")
+		at.Event(fmt.Sprintf("arm_%02d", picked))
+	}, WithChecks(48), WithSeed(5), RequireReached(
+		"arm_00", "arm_01", "arm_02", "arm_03", "arm_04", "arm_05", "arm_06", "arm_07",
+		"arm_08", "arm_09", "arm_10", "arm_11", "arm_12", "arm_13", "arm_14", "arm_15",
+	), WithEnv(nil))
+	spyBias16.requirePass(t)
+	if len(stBias16.Labels) != 16 {
+		t.Fatalf("expected all 16 arms reached, got %d", len(stBias16.Labels))
+	}
+
+	// MustExhaust, shrinking, flaky-replay, ASSAY_REPLAY, AssertShrinks, MakeFuzz, and standalone Driver
+	// always observe HasReached == false even after prior trials hit the label.
+	spyHRMust := newSpyTB(t, "TestHasReachedFalseInMustExhaust")
+	Check(spyHRMust, func(at *T) {
+		_ = Bool().Draw(at, "b")
+		at.Event("me_lbl")
+		if at.HasReached("me_lbl") {
+			at.Fatalf("MustExhaust returned HasReached=true")
+		}
+	}, MustExhaust(4), WithEnv(nil))
+	spyHRMust.requirePass(t)
+
+	var sawHRDuringShrinkOrFlaky bool
+	spyHRShrink := newSpyTB(t, "TestHasReachedFalseDuringShrinkAndFlakyReplay")
+	hrShrinkMsg := func() string {
+		Check(spyHRShrink, func(at *T) {
+			v := Range(0, 20).Draw(at, "v")
+			at.Event("hit_before_fail")
+			if at.mode != modeAuto && at.HasReached("hit_before_fail") {
+				sawHRDuringShrinkOrFlaky = true
+			}
+			if v >= 5 {
+				at.Fatalf("fail-at-%d", v)
+			}
+		}, WithChecks(10), WithSeed(2), WithEnv(nil))
+		return spyHRShrink.requireFail(t, spyFailProperty, "fail-at-5")
+	}()
+	if sawHRDuringShrinkOrFlaky {
+		t.Fatalf("HasReached returned true during shrinking or flaky-replay")
+	}
+	hrTok, ok := extractReplayToken(hrShrinkMsg)
+	if !ok {
+		t.Fatalf("missing replay token: %s", hrShrinkMsg)
+	}
+	spyHRReplay := newSpyTB(t, "TestHasReachedFalseDuringShrinkAndFlakyReplay")
+	Check(spyHRReplay, func(at *T) {
+		_ = Range(0, 20).Draw(at, "v")
+		at.Event("hit_before_fail")
+		if at.HasReached("hit_before_fail") {
+			t.Errorf("ASSAY_REPLAY returned HasReached=true")
+		}
+	}, mapEnv(map[string]string{"ASSAY_REPLAY": hrTok}))
+	spyHRReplay.requirePass(t)
+
+	spyHRAssertShrinks := newSpyTB(t, "TestHasReachedFalseInAssertShrinks")
+	AssertShrinks(spyHRAssertShrinks, Custom(func(at *T) int {
+		at.Event("as_lbl")
+		if at.HasReached("as_lbl") {
+			t.Errorf("AssertShrinks returned HasReached=true")
+		}
+		return int(at.chooseInt(0, 20, 0, choicetree.DistBiased))
+	}), func(v int) bool { return v >= 4 }, func(v int) bool { return v == 4 }, WithSeed(3), WithEnv(nil))
+	spyHRAssertShrinks.requirePass(t)
+
+	spyHRFuzz := newSpyTB(t, "TestHasReachedFalseInMakeFuzz")
+	runMakeFuzzTarget(spyHRFuzz, func(at *T) {
+		at.Event("fuzz_lbl")
+		if at.HasReached("fuzz_lbl") {
+			at.Fatalf("MakeFuzz returned HasReached=true")
+		}
+	}, []byte{1, 2})
+	spyHRFuzz.requirePass(t)
+
+	spyHRStandalone := newSpyTB(t, "TestHasReachedFalseInStandaloneReplay")
+	stOp := Op("StandaloneHR", func(*int) {}, func(et *T, _ *int) {
+		et.Event("st_lbl")
+		if et.HasReached("st_lbl") {
+			t.Errorf("standalone Replay returned HasReached=true")
+		}
+	})
+	stm, sts := 0, 0
+	NewDriver([]Operation[int, *int]{stOp}).Replay(spyHRStandalone, &stm, &sts, stOp.Call())
+	spyHRStandalone.requirePass(t)
+
+	// 2. MakeFuzz failing-seed draw capture (depth-0 draw <label> = ... + Driver OnFailure replay)
+	//    with zero capture on passing seeds, plus non-deterministic fallback to initial failure.
+	passingCaptureObserved := false
+	spyFuzzPassZeroCap := newSpyTB(t, "TestMakeFuzzPassingSkipsCapture")
+	runMakeFuzzTarget(spyFuzzPassZeroCap, func(at *T) {
+		if at.captureDraws {
+			passingCaptureObserved = true
+		}
+		_ = Range(0, 50).Draw(at, "cfg")
+	}, []byte{12})
+	spyFuzzPassZeroCap.requirePass(t)
+	if passingCaptureObserved {
+		t.Fatalf("passing MakeFuzz enabled captureDraws on hot path")
+	}
+
+	fuzzCapOp := OpIn("Add",
+		func(*int) *Gen[int] { return Range(1, 20) },
+		func(m *int, v int) { *m += v },
+		func(et *T, s *int, v int) {
+			*s += v
+			if *s >= 10 {
+				et.Errorf("makefuzz-sum=%d", *s)
+			}
+		},
+	)
+	fuzzCapDrv := NewDriver([]Operation[int, *int]{fuzzCapOp}, WithSteps(1, 2))
+	spyFuzzFailCap := newSpyTB(t, "TestMakeFuzzFailureCapturesDrawsAndDriverReplay")
+	runMakeFuzzTarget(spyFuzzFailCap, func(at *T) {
+		tag := String(2, 2, Alphabet("xy")).Draw(at, "tag")
+		_ = tag
+		m, s := 0, 0
+		fuzzCapDrv.Run(at, &m, &s)
+	}, []byte{'x', 'y', 15, 0})
+	spyFuzzFailCap.requireFail(t, spyFailMakeFuzz,
+		"makefuzz-sum=",
+		`draw tag = "xy"`,
+		"drv.Replay(t, &m, s, Add.Call(",
+	)
+
+	// Non-deterministic MakeFuzz target failing on run 1 and passing on run 2 falls back to run 1 failure!
+	nonDetRuns := 0
+	spyFuzzNonDet := newSpyTB(t, "TestMakeFuzzNonDeterministicFallback")
+	runMakeFuzzTarget(spyFuzzNonDet, func(at *T) {
+		nonDetRuns++
+		runNum := nonDetRuns
+		_ = Range(0, 10).Draw(at, "v")
+		at.OnFailure(func() string { return fmt.Sprintf("nondet-run-%d", runNum) })
+		if runNum == 1 {
+			at.Error("transient-first-run-fuzz-bug")
+		}
+	}, []byte{5})
+	spyFuzzNonDet.requireFail(t, spyFailMakeFuzz, "transient-first-run-fuzz-bug", "nondet-run-1")
+	if nonDetRuns != 2 {
+		t.Fatalf("non-deterministic MakeFuzz ran %d times, want exact 2", nonDetRuns)
+	}
+
+	// 3. Recursive 1-step leaf lifting from Slice(self, 1, 2) + WithMaxDepth ceiling stack
+	//    across direct, mutually-recursive, and sequentially-nested grammars + Filter rollback + last-wins.
+	//    First verify sequentially nested tighter ceiling (WithMaxDepth(8), biasStart=2) entered at outer
+	//    SpanRecursive depth d == 3 inside WithMaxDepth(16) rebases origin = d - 1 so its root draw runs
+	//    at unbiased (effRecDepth=1, effMaxDepth=8).
+	innerUnbiasedRoot8 := Recursive(func(*Gen[int]) *Gen[int] {
+		return OneOf(Just(10), Just(20))
+	}, WithMaxDepth(8))
+	spyOriginRebase := newSpyTB(t, "TestNestedTighterCeilingOriginRebaseUnbiasedRoot")
+	var gotOriginRebase int
+	runMakeFuzzTarget(spyOriginRebase, func(at *T) {
+		outerStep := 0
+		outer16 := Recursive(func(self *Gen[int]) *Gen[int] {
+			return OneOf(
+				Just(-1),
+				Custom(func(inner *T) int {
+					outerStep++
+					if outerStep < 3 {
+						return self.draw(inner)
+					}
+					return innerUnbiasedRoot8.draw(inner)
+				}),
+			)
+		}, WithMaxDepth(16))
+		gotOriginRebase = outer16.Draw(at, "rebased")
+	}, []byte{0x01, 0x01, 0x01, 0x01})
+	spyOriginRebase.requirePass(t)
+	if gotOriginRebase != 20 {
+		t.Fatalf("nested WithMaxDepth(8) root at outer d=3 selected %d, want 20 (unbiased effRecDepth=1)", gotOriginRebase)
+	}
+
+	// At exact ceiling equality (ownCeil == parent.ceil: inner WithMaxDepth(8) entered at outer d=8 -> global d=9,
+	// ownCeil = 9 + 8 - 1 = 16 == 16), pushRecCeiling MUST keep parent.origin == 0 rather than rebasing to unbiased (1, 8).
+	spyOriginEqualCeil := newSpyTB(t, "TestNestedEqualCeilingPreservesParentOriginBias")
+	var gotOriginEqualCeil int
+	runMakeFuzzTarget(spyOriginEqualCeil, func(at *T) {
+		outerStep := 0
+		outer16Eq := Recursive(func(self *Gen[int]) *Gen[int] {
+			return OneOf(
+				Just(-1),
+				Custom(func(inner *T) int {
+					outerStep++
+					if outerStep < 8 {
+						return self.draw(inner)
+					}
+					return innerUnbiasedRoot8.draw(inner)
+				}),
+			)
+		}, WithMaxDepth(16))
+		gotOriginEqualCeil = outer16Eq.Draw(at, "equal_ceil")
+	}, []byte{0x01, 25, 25, 25, 25, 25, 0x01, 0x01, 0x01})
+	spyOriginEqualCeil.requirePass(t)
+	if gotOriginEqualCeil != 10 {
+		t.Fatalf("nested WithMaxDepth(8) at exact ceiling equality (d=9, ownCeil=16==16) selected %d, want 10 (parent origin=0 bias)",
+			gotOriginEqualCeil)
+	}
+
+	recExprGen := Recursive(func(self *Gen[recLiftExpr]) *Gen[recLiftExpr] {
+		return Weighted(
+			Alt(1, Map(Range(0, 20), func(n int) recLiftExpr { return recLiftExpr{Leaf: n} })),
+			Alt(4, Map(Slice(self, 1, 2), func(ch []recLiftExpr) recLiftExpr { return recLiftExpr{Children: ch} })),
+		)
+	})
+	var exprMaxLeaf func(e recLiftExpr) int
+	exprMaxLeaf = func(e recLiftExpr) int {
+		best := e.Leaf
+		for _, c := range e.Children {
+			best = max(best, exprMaxLeaf(c))
+		}
+		return best
+	}
+	spyRecLift := newSpyTB(t, "TestRecursiveOneStepLeafLiftingFromMin1Slice")
+	AssertShrinks(spyRecLift,
+		recExprGen,
+		func(e recLiftExpr) bool { return exprMaxLeaf(e) >= 7 },
+		func(e recLiftExpr) bool { return len(e.Children) == 0 && e.Leaf == 7 },
+		WithChecks(60), WithSeed(17), WithEnv(nil),
+	)
+	spyRecLift.requirePass(t)
+
+	// Left-to-right last-wins precedence on WithMaxDepth and direct depth=64 support:
+	chainDepthGen := func(opts ...DeferredOption) *Gen[int] {
+		return Recursive(func(self *Gen[int]) *Gen[int] {
+			return Weighted(
+				Alt(1, Just(1)),
+				Alt(1000, Map(self, func(d int) int { return d + 1 })),
+			)
+		}, opts...)
+	}
+	gLast3 := chainDepthGen(WithMaxDepth(12), WithMaxDepth(3))
+	gLast40 := chainDepthGen(WithMaxDepth(2), WithMaxDepth(40))
+	maxSeen3, maxSeen40 := 0, 0
+	spyDepthLW := newSpyTB(t, "TestWithMaxDepthLastWinsAndAbove16")
+	Check(spyDepthLW, func(at *T) {
+		d3 := gLast3.Draw(at, "d3")
+		d40 := gLast40.Draw(at, "d40")
+		if d3 > 3 || d40 > 40 {
+			at.Fatalf("exceeded configured WithMaxDepth: d3=%d d40=%d", d3, d40)
+		}
+		maxSeen3 = max(maxSeen3, d3)
+		maxSeen40 = max(maxSeen40, d40)
+	}, WithChecks(40), WithSeed(23), WithEnv(nil))
+	spyDepthLW.requirePass(t)
+	if maxSeen3 != 3 || maxSeen40 <= 16 {
+		t.Fatalf("WithMaxDepth last-wins / >16 depth failed: maxSeen3=%d (want 3), maxSeen40=%d (want > 16)",
+			maxSeen3, maxSeen40)
+	}
+
+	// Mutual recursion A(maxDepth=10) <-> B(maxDepth=4) enforces B's tighter ceiling (1 + 4 = 5 total frames!),
+	// while sequential field nesting inside Outer(maxDepth=12) grants Field(maxDepth=3) its 3-level budget
+	// when outer remaining budget permits, and clamps Field(maxDepth=5) when outer remaining budget is tighter,
+	// preserving exact recCeilStack across Filter retry rewinds!
+	var mutA, mutB *Gen[int]
+	mutA = Deferred(func() *Gen[int] {
+		return Weighted(Alt(1, Just(1)), Alt(1000, Map(mutB, func(d int) int { return d + 1 })))
+	}, WithMaxDepth(10))
+	mutB = Deferred(func() *Gen[int] {
+		return Weighted(Alt(1, Just(1)), Alt(1000, Map(mutA, func(d int) int { return d + 1 })))
+	}, WithMaxDepth(4))
+
+	field3 := chainDepthGen(WithMaxDepth(3))
+	field5 := chainDepthGen(WithMaxDepth(5))
+	filteredField3 := Custom(func(at *T) int {
+		attempt := 0
+		var out int
+		at.filterRetry(discardOrigin{reason: "ceil-rewind", taintID: "ceil-rewind"}, func() bool {
+			attempt++
+			d := field3.draw(at)
+			if attempt == 1 && at.mode == modeAuto {
+				return false
+			}
+			out = d
+			return true
+		})
+		return out
+	})
+	type nestedBudgets struct {
+		outerDepth int
+		sub3       int
+		sub5AtEnd  int
+	}
+	var outer6 *Gen[nestedBudgets]
+	outer6 = Recursive(func(self *Gen[nestedBudgets]) *Gen[nestedBudgets] {
+		return Weighted(
+			Alt(1, Custom(func(at *T) nestedBudgets {
+				// At outer terminal forced base arm (d == 6, outer ceiling == 6), remaining outer budget is 0,
+				// so nested field5 enters at d == 7 > parent.ceil (6) and is clamped to depth 1!
+				s5 := field5.draw(at)
+				return nestedBudgets{outerDepth: 1, sub3: 1, sub5AtEnd: s5}
+			})),
+			Alt(1000, Custom(func(at *T) nestedBudgets {
+				s3 := filteredField3.draw(at)
+				ch := self.draw(at)
+				return nestedBudgets{
+					outerDepth: ch.outerDepth + 1,
+					sub3:       max(s3, ch.sub3),
+					sub5AtEnd:  ch.sub5AtEnd,
+				}
+			})),
+		)
+	}, WithMaxDepth(6))
+
+	maxMutDepth, maxSub3 := 0, 0
+	spyCeilStack := newSpyTB(t, "TestMutualAndSequentialCeilingStackWithFilterRewind")
+	Check(spyCeilStack, func(at *T) {
+		md := mutA.Draw(at, "mut")
+		if md > 5 {
+			at.Fatalf("mutual recursion A(10)<->B(4) exceeded ceiling 5: got %d", md)
+		}
+		maxMutDepth = max(maxMutDepth, md)
+
+		nb := outer6.Draw(at, "outer6")
+		wantMaxSub5 := max(1, 6-nb.outerDepth)
+		if nb.outerDepth > 6 || nb.sub3 > 3 || nb.sub5AtEnd > wantMaxSub5 {
+			at.Fatalf("sequential ceiling violated: %+v (want outer<=6, sub3<=3, sub5AtEnd<=%d)", nb, wantMaxSub5)
+		}
+		if len(at.recCeilStack) != 0 || at.recSpanDepth != 0 {
+			at.Fatalf("leaked recCeilStack=%v recSpanDepth=%d", at.recCeilStack, at.recSpanDepth)
+		}
+		maxSub3 = max(maxSub3, nb.sub3)
+	}, WithChecks(35), WithSeed(31), WithEnv(nil))
+	spyCeilStack.requirePass(t)
+	if maxMutDepth != 5 || maxSub3 != 3 {
+		t.Fatalf("ceiling budgets under-explored: maxMutDepth=%d (want 5), maxSub3=%d (want 3)", maxMutDepth, maxSub3)
+	}
+
+	// 4. Undo-logged Filter / UniqueSlice rollback & preservation of Classify/Event and Target:
+	//    - Rejected inner and outer Filter attempts undo newly added labels, restore overwritten peak targets,
+	//      delete newly inserted target keys, and reset trialTargets back to nil when rewound to len == 0
+	//      (so Stats.Targets remains nil when all Target calls were rolled back!).
+	spyUndoNilTargets := newSpyTB(t, "TestUndoLogResetsTargetsToNilWhenAllRolledBack")
+	stUndoNil := Check(spyUndoNilTargets, func(at *T) {
+		attempt := 0
+		v := Custom(func(inner *T) int {
+			attempt++
+			x := int(inner.chooseInt(0, 10, 0, choicetree.DistBiased))
+			if attempt == 1 {
+				inner.Event("rolled_back_outer_lbl")
+				inner.Target("rolled_back_tgt", 42.0)
+				inner.Target("rolled_back_tgt", math.NaN())
+				// Nested Filter that ACCEPTS on attempt 1 before outer Filter rejects!
+				_ = Custom(func(deep *T) int {
+					deep.Event("rolled_back_nested_accepted_lbl")
+					deep.Target("rolled_back_nested_tgt", 99.0)
+					return 1
+				}).Filter(func(int) bool { return true }).draw(inner)
+				return -1
+			}
+			return x
+		}).Filter(func(x int) bool { return x >= 0 }).Draw(at, "v")
+		if v < 0 {
+			at.Fatalf("negative v=%d", v)
+		}
+		if at.trialTargets != nil {
+			at.Fatalf("rewound trialTargets was non-nil empty map: %#v", at.trialTargets)
+		}
+	}, WithChecks(5), WithSeed(9), WithEnv(nil))
+	spyUndoNilTargets.requirePass(t)
+	if stUndoNil.Targets != nil || len(stUndoNil.Labels) != 0 {
+		t.Fatalf("rolled-back undo log leaked Targets=%#v or Labels=%#v (want both nil/empty)",
+			stUndoNil.Targets, stUndoNil.Labels)
+	}
+
+	spyUndoOverwrite := newSpyTB(t, "TestUndoLogRestoresOverwrittenTargetAndPreExistingLabel")
+	stUndoOver := Check(spyUndoOverwrite, func(at *T) {
+		at.Event("pre_existing_lbl")
+		at.Target("shared_score", 10.0)
+		attempt := 0
+		_ = Custom(func(inner *T) int {
+			attempt++
+			_ = inner.chooseInt(0, 10, 0, choicetree.DistBiased)
+			if attempt == 1 {
+				inner.Event("pre_existing_lbl")
+				inner.Event("speculative_lbl")
+				inner.Target("shared_score", 5.0)   // lower than 10.0 (no-op)
+				inner.Target("shared_score", 100.0) // overwrites 10.0 -> 100.0
+				inner.Target("shared_score", 250.0) // overwrites 100.0 -> 250.0 (LIFO must restore 10.0!)
+				inner.Target("speculative_only", 88.0)
+				return -1
+			}
+			inner.Event("accepted_lbl")
+			inner.Target("shared_score", 25.0)
+			return 1
+		}).Filter(func(x int) bool { return x > 0 }).Draw(at, "f")
+	}, WithChecks(4), WithSeed(12), WithEnv(nil))
+	spyUndoOver := spyUndoOverwrite
+	spyUndoOver.requirePass(t)
+	if stUndoOver.Labels["pre_existing_lbl"] != 4 || stUndoOver.Labels["accepted_lbl"] != 4 ||
+		stUndoOver.Labels["speculative_lbl"] != 0 || stUndoOver.Targets["shared_score"] != 25.0 {
+		t.Fatalf("overwritten undo rollback mismatch: Labels=%+v Targets=%+v",
+			stUndoOver.Labels, stUndoOver.Targets)
+	}
+	if _, leaked := stUndoOver.Targets["speculative_only"]; leaked {
+		t.Fatalf("leaked speculative_only target key: %+v", stUndoOver.Targets)
+	}
+
+	// 5. Rejected post-replay EvalResult.Realized deduplication in both Check and AssertShrinks:
+	//    When gate == 0 clamps x from >10 down to 10 (realizing [gate=0, x=10]), memoizing Realized
+	//    ensures that once the incumbent shrinks to [gate=1, x=10], the subsequent [gate=0, x=10]
+	//    candidate hits s.visited and is never re-evaluated!
+	clampingDepGen := Custom(func(at *T) [2]int64 {
+		gate := at.chooseInt(0, 1, 0, choicetree.DistBiased)
+		maxX := int64(10)
+		if gate == 1 {
+			maxX = 11
+		}
+		x := at.chooseInt(0, maxX, 0, choicetree.DistBiased)
+		return [2]int64{gate, x}
+	})
+
+	gate0X10HitsAS := 0
+	shrinkingAS := false
+	spyRealizedAS := newSpyTB(t, "TestAssertShrinksRealizedTapeMemoization")
+	AssertShrinks(spyRealizedAS,
+		clampingDepGen,
+		func(pair [2]int64) bool {
+			if shrinkingAS && pair == [2]int64{0, 10} {
+				gate0X10HitsAS++
+			}
+			isFault := pair[0] == 1 && pair[1] >= 10
+			if isFault && pair[1] > 10 {
+				shrinkingAS = true
+			}
+			return isFault
+		},
+		func(pair [2]int64) bool {
+			return pair == [2]int64{1, 10}
+		},
+		WithChecks(40), WithSeed(7), WithEnv(nil),
+	)
+	spyRealizedAS.requirePass(t)
+	if gate0X10HitsAS != 1 {
+		t.Fatalf("AssertShrinks evaluated realized [0, 10] %d times during shrinking, want exact 1", gate0X10HitsAS)
+	}
+
+	gate0X10HitsCheck := 0
+	spyRealizedCheck := newSpyTB(t, "TestCheckRealizedTapeMemoization")
+	Check(spyRealizedCheck, func(at *T) {
+		pair := clampingDepGen.Draw(at, "pair")
+		if at.mode == modeAdaptiveReplay && pair == [2]int64{0, 10} {
+			gate0X10HitsCheck++
+		}
+		if pair[0] == 1 && ((at.mode == modeAuto && pair[1] == 11) || (at.mode != modeAuto && pair[1] >= 10)) {
+			at.Verdict("dep-clamp-bug")
+			at.Fatalf("dep fail: %v", pair)
+		}
+	}, WithChecks(40), WithSeed(7), WithEnv(nil))
+	spyRealizedCheck.requireFail(t, spyFailProperty, "draw pair = [2]int64{1, 10}")
+	if gate0X10HitsCheck != 1 {
+		t.Fatalf("Check evaluated realized [0, 10] %d times during shrinking, want exact 1", gate0X10HitsCheck)
+	}
+}

@@ -603,6 +603,13 @@ type driverLayerID struct {
 	origin layerOrigin
 }
 
+// newLayerInstID allocates a dedicated non-tiny (>= 24B > 16B maxTinySize)
+// heap object so weak.Pointer[byte] tracking in stateful-vacuity aggregation
+// is never pinned by Go tiny-allocator slot batching.
+func newLayerInstID() *byte {
+	return &new([24]byte)[0]
+}
+
 // Driver is an immutable, concurrency-safe typed model-based state-machine
 // driver supporting inline Run, Property, pre-evaluated GenPlan, and
 // zero-draw Replay execution.
@@ -671,7 +678,7 @@ func NewDriver[M, S any](ops []Operation[M, S], opts ...DriverOption) *Driver[M,
 	}
 
 	disc, origin := captureLayerOrigin("driver-ineligible")
-	instID := new(byte)
+	instID := newLayerInstID()
 	return &Driver[M, S]{
 		instID:        instID,
 		layers:        []driverLayerID{{instID: instID, origin: origin}},
@@ -708,7 +715,7 @@ func WithInvariant[M, S, Snap any](drv *Driver[M, S], snapFn func(*M) Snap, chec
 		}
 	}
 	_, origin := captureLayerOrigin("")
-	instID := new(byte)
+	instID := newLayerInstID()
 	layers := make([]driverLayerID, len(drv.layers)+1)
 	copy(layers, drv.layers)
 	layers[len(drv.layers)] = driverLayerID{
@@ -973,14 +980,14 @@ func (drv *Driver[M, S]) Run(t *T, m *M, s S) {
 		if t.standalone {
 			t.outerTB.Helper()
 		}
-		t.failContract("Driver.Run is forbidden inside Driver executor or invariant callback")
+		t.failContract("Driver.Run is forbidden inside Driver executor or invariant callback or WithoutDraws")
 		return
 	}
 	drv.runWithLayers(t, m, s, drv.layers)
 }
 
 func (drv *Driver[M, S]) runWithLayers(t *T, m *M, s S, layers []driverLayerID) {
-	captureReplay := t.captureDraws || t.mode == modeMakeFuzz
+	captureReplay := t.captureDraws
 	var executedSteps []drawnStep[M, S]
 	var onChosenStep func(drawnStep[M, S])
 	if captureReplay {
@@ -1022,7 +1029,7 @@ func (drv *Driver[M, S]) Property(newModel func() M, newSUT func(*T) S) func(*T)
 	propLayers := make([]driverLayerID, len(drv.layers)+1)
 	copy(propLayers, drv.layers)
 	propLayers[len(drv.layers)] = driverLayerID{
-		instID: new(byte),
+		instID: newLayerInstID(),
 		origin: origin,
 	}
 	return func(t *T) {
@@ -1034,7 +1041,7 @@ func (drv *Driver[M, S]) Property(newModel func() M, newSUT func(*T) S) func(*T)
 			if t.standalone {
 				t.outerTB.Helper()
 			}
-			t.failContract("Driver.Property is forbidden inside Driver executor or invariant callback")
+			t.failContract("Driver.Property is forbidden inside Driver executor or invariant callback or WithoutDraws")
 			return
 		}
 		t.closePrologue()
@@ -1056,7 +1063,7 @@ func (drv *Driver[M, S]) GenPlan(newModel func() M) *Gen[Plan[M, S]] {
 	planLayers := make([]driverLayerID, len(drv.layers)+1)
 	copy(planLayers, drv.layers)
 	planLayers[len(drv.layers)] = driverLayerID{
-		instID: new(byte),
+		instID: newLayerInstID(),
 		origin: origin,
 	}
 	return newGen(func(t *T) Plan[M, S] {

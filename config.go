@@ -39,6 +39,8 @@ type runConfig struct {
 	hasShrinkTrials bool
 	minChecks       int
 	hasMinChecks    bool
+	maxChecks       int
+	hasMaxChecks    bool
 	mustExhaust     bool
 	maxCases        int
 	swarm           bool
@@ -54,8 +56,6 @@ type resolvedConfig struct {
 	seed         uint64
 	randomSeeded bool
 	shrinkTrials int
-	minChecks    int
-	hasMinChecks bool
 	mustExhaust  bool
 	swarm        bool
 	eagerRepro   bool
@@ -67,12 +67,10 @@ type resolvedConfig struct {
 }
 
 type runIdentity struct {
-	testName       string
-	testedPkgArg   string
-	propFuncName   string
-	callerFuncName string
-	targetID       ir.TargetID
-	defaultSeed    uint64
+	testName     string
+	testedPkgArg string
+	targetID     ir.TargetID
+	defaultSeed  uint64
 }
 
 // isAssayProdFrame reports whether fr belongs to production code in root
@@ -419,18 +417,77 @@ func captureLayerOrigin(discardKind string) (disc discardOrigin, origin layerOri
 	}
 }
 
-func captureTrialInvokeStack() string {
-	var stackBuilder strings.Builder
-	walkStackFramesFrom(2, func(fr runtime.Frame) bool {
-		if fr.Function == trialAnchorBoundaryFunc {
-			return false
+func (env *runnerEnv) truncateAtTrialBoundary(pcs []uintptr) ([]uintptr, bool) {
+	bpc := env.boundaryReturnPC.Load()
+	for i, pc := range pcs {
+		if bpc != 0 {
+			if pc == bpc {
+				return pcs[:i], true
+			}
+			continue
 		}
+		if funcNameForPC(pc) == trialAnchorBoundaryFunc {
+			env.boundaryReturnPC.Store(pc)
+			return pcs[:i], true
+		}
+	}
+	return pcs, false
+}
+
+func hashCallerPCs(pcs []uintptr) [32]byte {
+	var inlineBuf [64 * 8]byte
+	var raw []byte
+	if len(pcs) <= 64 {
+		raw = inlineBuf[:len(pcs)*8]
+	} else {
+		raw = make([]byte, len(pcs)*8)
+	}
+	for i, pc := range pcs {
+		binary.LittleEndian.PutUint64(raw[i*8:], uint64(pc))
+	}
+	return sha256.Sum256(raw)
+}
+
+func symbolizeInvokeStackPCs(pcs []uintptr) string {
+	cloned := make([]uintptr, len(pcs))
+	copy(cloned, pcs)
+	var stackBuilder strings.Builder
+	frames := runtime.CallersFrames(cloned)
+	for {
+		fr, more := frames.Next()
 		if !strings.HasPrefix(fr.Function, "runtime.") && !isAssayProdFrame(fr) {
 			appendStackFrameIdentity(&stackBuilder, fr)
 		}
-		return true
-	})
+		if !more {
+			break
+		}
+	}
 	return stackBuilder.String()
+}
+
+func (env *runnerEnv) captureTrialInvokeStack() string {
+	var stackBuf [64]uintptr
+	n := runtime.Callers(2, stackBuf[:])
+	pcs, found := env.truncateAtTrialBoundary(stackBuf[:n])
+	if !found && n == len(stackBuf) {
+		pcs, _ = env.truncateAtTrialBoundary(collectOverflowCallerPCs(3, len(stackBuf)*2))
+	}
+	key := hashCallerPCs(pcs)
+	env.stackMu.Lock()
+	if s, ok := env.invokeStackCache[key]; ok {
+		env.stackMu.Unlock()
+		return s
+	}
+	env.stackMu.Unlock()
+
+	s := symbolizeInvokeStackPCs(pcs)
+	env.stackMu.Lock()
+	if env.invokeStackCache == nil {
+		env.invokeStackCache = make(map[[32]byte]string, 4)
+	}
+	env.invokeStackCache[key] = s
+	env.stackMu.Unlock()
+	return s
 }
 
 func extractRunIdentity(outerTB TB, propPC uintptr) runIdentity {
@@ -441,12 +498,10 @@ func extractRunIdentity(outerTB TB, propPC uintptr) runIdentity {
 		callerFunc = fr.Function
 	}
 	return runIdentity{
-		testName:       testName,
-		testedPkgArg:   currentTestedPkgArg(),
-		propFuncName:   propFunc,
-		callerFuncName: callerFunc,
-		targetID:       ir.MakeTargetID(testName, callerFunc),
-		defaultSeed:    ir.DefaultSeed(testName, propFunc, callerFunc),
+		testName:     testName,
+		testedPkgArg: currentTestedPkgArg(),
+		targetID:     ir.MakeTargetID(testName, callerFunc),
+		defaultSeed:  ir.DefaultSeed(testName, propFunc, callerFunc),
 	}
 }
 
@@ -652,8 +707,6 @@ func resolveRunConfig(raw runConfig, id runIdentity, ignoreReplayEnv bool) (reso
 		seed:         seed,
 		randomSeeded: randomSeeded,
 		shrinkTrials: shrinkTrials,
-		minChecks:    raw.minChecks,
-		hasMinChecks: raw.hasMinChecks,
 		mustExhaust:  raw.mustExhaust,
 		swarm:        raw.swarm,
 		eagerRepro:   eagerRepro,
@@ -664,7 +717,7 @@ func resolveRunConfig(raw runConfig, id runIdentity, ignoreReplayEnv bool) (reso
 		gates:        raw.gates,
 	}
 
-	// ASSAY_REPLAY skips multi-trial gates MustExhaust, WithMinChecks, RequireReached, and RequireCoverage.
+	// ASSAY_REPLAY skips multi-trial gates MustExhaust, WithMinChecks, WithMaxChecks, RequireReached, and RequireCoverage.
 	if hasReplay {
 		res.checks = 1
 		res.mustExhaust = false
@@ -672,24 +725,47 @@ func resolveRunConfig(raw runConfig, id runIdentity, ignoreReplayEnv bool) (reso
 		return res, ""
 	}
 
-	// Class 1 proof contracts never weaken from environment overrides.
+	// Class 1 proof and bound contracts never weaken from environment overrides.
+	if raw.hasMinChecks && raw.hasMaxChecks && raw.minChecks > raw.maxChecks {
+		return resolvedConfig{}, "WithMinChecks(" + strconv.Itoa(raw.minChecks) + ") exceeds WithMaxChecks(" + strconv.Itoa(raw.maxChecks) + ")"
+	}
 	if raw.mustExhaust {
 		if raw.swarm {
 			return resolvedConfig{}, "MustExhaust cannot be combined with WithSwarm()"
 		}
+		if raw.hasChecks {
+			return resolvedConfig{}, "MustExhaust cannot be combined with WithChecks()"
+		}
 		if raw.hasMinChecks && raw.maxCases < raw.minChecks {
 			return resolvedConfig{}, "MustExhaust(" + strconv.Itoa(raw.maxCases) + ") is smaller than WithMinChecks(" + strconv.Itoa(raw.minChecks) + ")"
+		}
+		if raw.hasMaxChecks && raw.maxCases > raw.maxChecks {
+			return resolvedConfig{}, "MustExhaust(" + strconv.Itoa(raw.maxCases) + ") exceeds WithMaxChecks(" + strconv.Itoa(raw.maxChecks) + ")"
 		}
 		res.checks = raw.maxCases
 		return res, ""
 	}
 
+	if raw.hasChecks && raw.hasMaxChecks && raw.checks > raw.maxChecks {
+		return resolvedConfig{}, "WithChecks(" + strconv.Itoa(raw.checks) + ") exceeds WithMaxChecks(" + strconv.Itoa(raw.maxChecks) + ")"
+	}
+
 	checks := defaultChecks
 	if raw.hasChecks {
 		checks = raw.checks
+	} else {
+		if raw.hasMinChecks && raw.minChecks > checks {
+			checks = raw.minChecks
+		}
+		if raw.hasMaxChecks && raw.maxChecks < checks {
+			checks = raw.maxChecks
+		}
 	}
 	if hasEnvChecks {
 		checks = envChecks
+		if raw.hasMaxChecks && checks > raw.maxChecks {
+			checks = raw.maxChecks
+		}
 	}
 	if raw.hasMinChecks && checks < raw.minChecks {
 		return resolvedConfig{}, "configured checks (" + strconv.Itoa(checks) + ") is smaller than WithMinChecks(" + strconv.Itoa(raw.minChecks) + ")"

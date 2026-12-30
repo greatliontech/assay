@@ -134,3 +134,98 @@ func BenchmarkDriverGenPlan(b *testing.B) {
 	}
 	runtime.KeepAlive(sink)
 }
+
+func BenchmarkFilterRetryUndoLogSoak(b *testing.B) {
+	valGen := Range(0, 63)
+	evenGen := Custom(func(at *T) int {
+		v := valGen.Draw(at, "v")
+		at.Classify("cand-drawn", true)
+		at.Target("cand-mag", float64(v))
+		return v
+	}).Filter(func(v int) bool {
+		return v%2 == 0
+	})
+	uniqGen := UniqueSlice(evenGen, 4, 8)
+	spy := newSpyTB(b, "BenchFilterUndoSoak")
+	b.ReportAllocs()
+	var sink int
+	for b.Loop() {
+		st := Check(spy, func(at *T) {
+			at.Classify("outer-start", true)
+			at.Target("outer-score", 1.0)
+			xs := uniqGen.Draw(at, "xs")
+			sink ^= len(xs)
+		}, WithChecks(100), WithSeed(19), WithEnv(nil))
+		sink ^= st.Checks
+	}
+	runtime.KeepAlive(sink)
+}
+
+func BenchmarkDriverVacuityAndStackCacheSoak(b *testing.B) {
+	outerFix := buildKVParityFixture(WithSteps(2, 5))
+	spy := newSpyTB(b, "BenchDriverVacuitySoak")
+	b.ReportAllocs()
+	var sink int
+	for b.Loop() {
+		st := Check(spy, func(at *T) {
+			m1 := newKVParityModel()
+			s1 := newKVParitySUT()
+			outerFix.drv.Run(at, &m1, s1)
+
+			trialFix := buildKVParityFixture(WithSteps(1, 3))
+			m2 := newKVParityModel()
+			s2 := newKVParitySUT()
+			trialFix.drv.Run(at, &m2, s2)
+			sink ^= len(s1.trace) ^ len(s2.trace)
+		}, WithChecks(100), WithSeed(88), WithEnv(nil))
+		sink ^= st.Checks
+	}
+	runtime.KeepAlive(sink)
+}
+
+func BenchmarkRecursiveWithMaxDepth(b *testing.B) {
+	treeGen := Recursive(func(self *Gen[int]) *Gen[int] {
+		return Weighted(
+			Alt(1, Range(1, 16)),
+			Alt(3, Custom(func(at *T) int {
+				return self.Draw(at, "l") + self.Draw(at, "r")
+			})),
+		)
+	}, WithMaxDepth(5))
+	spy := newSpyTB(b, "BenchRecursiveDepth")
+	b.ReportAllocs()
+	var sink int
+	for b.Loop() {
+		st := Check(spy, func(at *T) {
+			sink ^= treeGen.Draw(at, "tree")
+		}, WithChecks(50), WithSeed(31), WithEnv(nil))
+		sink ^= st.Checks
+	}
+	runtime.KeepAlive(sink)
+}
+
+func BenchmarkMakeFuzzWeightedRecursiveTarget(b *testing.B) {
+	treeGen := Recursive(func(self *Gen[int]) *Gen[int] {
+		return Weighted(
+			Alt(1, Range(1, 32)),
+			Alt(4, Custom(func(at *T) int {
+				return self.Draw(at, "l") + self.Draw(at, "r")
+			})),
+		)
+	}, WithMaxDepth(5))
+	strGen := String(1, 12, RuneRange('a', 'z'))
+	seed := []byte("fuzz-recursive-seed-payload-0123456789abcdef")
+	spy := newSpyTB(b, "BenchMakeFuzzTarget")
+	b.ReportAllocs()
+	b.SetBytes(int64(len(seed)))
+	var sink int
+	prop := func(at *T) {
+		n := treeGen.Draw(at, "tree")
+		s := strGen.Draw(at, "ident")
+		sink ^= n ^ len(s)
+	}
+	for b.Loop() {
+		runMakeFuzzTarget(spy, prop, seed)
+	}
+	runtime.KeepAlive(sink)
+}

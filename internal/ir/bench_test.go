@@ -86,3 +86,48 @@ func BenchmarkRuneAlphabetRankRoundTrip(b *testing.B) {
 	}
 	runtime.KeepAlive(sink)
 }
+
+func BenchmarkRuneRangeAlphabetRankRoundTrip(b *testing.B) {
+	alpha := RuneRangeAlphabet(0x0020, 0xFFFD)
+	n := alpha.Len()
+	b.ReportAllocs()
+	var sink uint64
+	for i := 0; b.Loop(); i++ {
+		got := alpha.At(uint64(i) % n)
+		idx, _ := alpha.IndexOf(got)
+		sink ^= idx
+	}
+	runtime.KeepAlive(sink)
+}
+
+func BenchmarkFormatTapeSummaryDriver(b *testing.B) {
+	events := make([]Event, 0, 140)
+	events = append(events,
+		PushSpanEvent(SpanDraw, "seedCfg"),
+		IntEvent(42),
+		PopSpanEvent(),
+		PushSpanEvent(SpanCollection, ""),
+		IntEvent(16),
+	)
+	for step := range 16 {
+		events = append(events,
+			PushSpanEvent(SpanAction, ""),
+			ChoiceEvent(uint64(step&3)),
+			PushSpanEvent(SpanDraw, "key"),
+			RunesEvent("alpha"),
+			PopSpanEvent(),
+			PushSpanEvent(SpanDraw, "val"),
+			IntEvent(int64(step*10)),
+			PopSpanEvent(),
+			PopSpanEvent(),
+		)
+	}
+	events = append(events, PopSpanEvent())
+	b.ReportAllocs()
+	var sink int
+	for b.Loop() {
+		s := FormatTapeSummary(events)
+		sink ^= len(s)
+	}
+	runtime.KeepAlive(sink)
+}

@@ -2,6 +2,8 @@ package assay
 
 import (
 	"fmt"
+	"math"
+	"math/bits"
 	"slices"
 	"strconv"
 	"strings"
@@ -190,9 +192,116 @@ func renderDiscardExhaustion(checks, discards int, exhausted bool, reasons map[s
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
+func formatAssertShrinksUnexpectedErrors(prefix string, diags []recordedDiag) string {
+	var b strings.Builder
+	b.WriteString(prefix)
+	for _, d := range diags {
+		b.WriteString("\n  failure: ")
+		if d.site != "" {
+			b.WriteString(d.site)
+			b.WriteString(": ")
+		}
+		b.WriteString(d.msg)
+	}
+	return b.String()
+}
+
+func isZeroFormattedPct(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '0' && s[i] != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+func minPositiveFixedPrec(v float64) int {
+	if v > 0 {
+		if p := int(-math.Log10(v)); p > 2 {
+			return p
+		}
+	}
+	return 2
+}
+
+// scaledHitBelowPct reports whether 100*hit < pct*checks over exact real
+// numbers for 1 <= hit < checks and finite IEEE-754 pct in (0, 100].
+func scaledHitBelowPct(hit, checks uint64, pct float64) bool {
+	b := math.Float64bits(pct)
+	exp := int((b >> 52) & 0x7ff)
+	shift := 1075 - exp
+	hiL, loL := bits.Mul64(hit, 100)
+	bitLenL := bits.Len64(loL)
+	if hiL != 0 {
+		bitLenL = 64 + bits.Len64(hiL)
+	}
+	if bitLenL+shift > 117 {
+		return false
+	}
+	mant := (uint64(1) << 52) | (b & ((1 << 52) - 1))
+	hiR, loR := bits.Mul64(checks, mant)
+	if shift >= 64 {
+		hiL = loL << (shift - 64)
+		loL = 0
+	} else {
+		hiL = (hiL << shift) | (loL >> (64 - shift))
+		loL <<= shift
+	}
+	return hiL < hiR || (hiL == hiR && loL < loR)
+}
+
+func coverageRatioBelow(hit, checks int, pct float64) bool {
+	if checks <= 0 || hit <= 0 {
+		return true
+	}
+	if hit >= checks {
+		return false
+	}
+	return scaledHitBelowPct(uint64(hit), uint64(checks), pct)
+}
+
+func formatCoveragePcts(hit, checks int, wantPct float64) (wantStr, gotStr string) {
+	gotPct := 0.0
+	if hit > 0 && checks > 0 {
+		gotPct = (float64(hit) * 100.0) / float64(checks)
+		if gotPct >= wantPct {
+			gotPct = math.Nextafter(wantPct, 0)
+		}
+	}
+	scaleRef := gotPct
+	if scaleRef == 0 {
+		scaleRef = wantPct
+	}
+	prec := minPositiveFixedPrec(scaleRef)
+	for {
+		wantStr = strconv.FormatFloat(wantPct, 'f', prec, 64)
+		gotStr = strconv.FormatFloat(gotPct, 'f', prec, 64)
+		if wantStr != gotStr && (gotPct == 0 || !isZeroFormattedPct(gotStr)) {
+			return wantStr, gotStr
+		}
+		prec++
+	}
+}
+
+func formatTablePct(hit, checks int) string {
+	pct := 0.0
+	if hit > 0 && checks > 0 {
+		pct = (float64(hit) * 100.0) / float64(checks)
+	}
+	prec := minPositiveFixedPrec(pct)
+	for {
+		s := strconv.FormatFloat(pct, 'f', prec, 64)
+		if pct == 0 || !isZeroFormattedPct(s) {
+			return s
+		}
+		prec++
+	}
+}
+
 func evaluateCoverageGates(gates []coverageGate, checks int, labels map[string]int) string {
 	var failures []string
 	var seenReached map[string]struct{}
+	reachedFailed := false
 	for _, g := range gates {
 		hit := labels[g.label]
 		if g.reachedOnly {
@@ -204,17 +313,15 @@ func evaluateCoverageGates(gates []coverageGate, checks int, labels map[string]i
 			}
 			seenReached[g.label] = struct{}{}
 			if hit < 1 {
+				reachedFailed = true
 				failures = append(failures, fmt.Sprintf("RequireReached(%q): 0/%d hits", g.label, checks))
 			}
 			continue
 		}
-		if checks == 0 || float64(hit)/float64(checks) < g.pct/100.0 {
-			gotPct := 0.0
-			if checks > 0 {
-				gotPct = (float64(hit) * 100.0) / float64(checks)
-			}
-			failures = append(failures, fmt.Sprintf("RequireCoverage(%q, %.2f%%): %d/%d (%.2f%%)",
-				g.label, g.pct, hit, checks, gotPct))
+		if coverageRatioBelow(hit, checks, g.pct) {
+			wantStr, gotStr := formatCoveragePcts(hit, checks, g.pct)
+			failures = append(failures, fmt.Sprintf("RequireCoverage(%q, %s%%): %d/%d (%s%%)",
+				g.label, wantStr, hit, checks, gotStr))
 		}
 	}
 	if len(failures) == 0 {
@@ -226,6 +333,10 @@ func evaluateCoverageGates(gates []coverageGate, checks int, labels map[string]i
 		b.WriteString("  ")
 		b.WriteString(f)
 		b.WriteByte('\n')
+	}
+	if reachedFailed && len(seenReached) > checks {
+		fmt.Fprintf(&b, "  hint: %d distinct RequireReached labels exceed %d executed checks, consider WithMinChecks(%d)\n",
+			len(seenReached), checks, len(seenReached))
 	}
 	b.WriteString("  labels:\n")
 	b.WriteString(formatSortedLabelTable(checks, labels, "    "))
@@ -244,11 +355,7 @@ func formatSortedLabelTable(checks int, labels map[string]int, indent string) st
 	var b strings.Builder
 	for _, k := range keys {
 		c := labels[k]
-		pct := 0.0
-		if checks > 0 {
-			pct = (float64(c) * 100.0) / float64(checks)
-		}
-		fmt.Fprintf(&b, "%s%s: %d/%d (%.1f%%)\n", indent, k, c, checks, pct)
+		fmt.Fprintf(&b, "%s%s: %d/%d (%s%%)\n", indent, k, c, checks, formatTablePct(c, checks))
 	}
 	return b.String()
 }

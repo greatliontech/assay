@@ -4,10 +4,6 @@ Tracked defects, vacuity hazards, scaling bottlenecks, and ergonomic consolidati
 
 | Issue | Summary | Lands |
 | :--- | :--- | :--- |
-| [runner-check-bounds-assertshrinks-hasreached.md](runner-check-bounds-assertshrinks-hasreached.md) | `WithMaxChecks`, `WithMinChecks` floor, `MustExhaust`+`WithChecks` refusal, `AssertShrinks` hardening, `(*T).HasReached`, and `(*T).WithoutDraws` | Chunk 4 |
-| [deferred-panic-poisoning-recursive-depth-runerange.md](deferred-panic-poisoning-recursive-depth-runerange.md) | `Deferred` `sync.Once` panic poisoning, `WithMaxDepth` / `Recursive`, and `RuneRange` | Chunk 4 |
-| [makefuzz-diagnostics-and-weighted-recursion.md](makefuzz-diagnostics-and-weighted-recursion.md) | `MakeFuzz` zero drawn-value capture on failure and unweighted recursive choice blowup | Chunk 4 |
-| [filter-checkpoint-and-driver-phase-scaling.md](filter-checkpoint-and-driver-phase-scaling.md) | Eager map cloning in `saveFilterCheckpoint` and per-trial symbolication/retention in `Driver` vacuity tracking | Chunk 4 |
 | [counterexample-pointer-and-driver-rendering.md](counterexample-pointer-and-driver-rendering.md) | Exported pointer-safe `FormatValue`, `WithRequireOpsReached`, pre-mutation `Driver` replay, `InputOp.Format` decoupling, and step attribution | Chunk 5 |
 | [law-erris-vacuity-and-errtarget.md](law-erris-vacuity-and-errtarget.md) | `law.ErrIs` unclassified-error vacuous pass and missing directional `law.ErrTarget` | Chunk 6 |
 | [law-equaler-promotion-and-map-diffs.md](law-equaler-promotion-and-map-diffs.md) | `law.Equaler` value-addressability panic, nil-`want` false mismatch, sibling-field vacuity, `FormatValue` adoption, and `MapsEqual`/`MapDiff` | Chunk 6 |

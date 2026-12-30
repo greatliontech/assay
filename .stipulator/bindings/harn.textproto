@@ -953,3 +953,36 @@ bindings {
   shape_hash: "cb897186d6b59977f9f582a3aac73870d4659418ef97a3909d0b78ceaeedcf5a"
   clause_label: "level-3-consumer"
 }
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "a795db2bd3a2c574b686920515b9c56050f32dba21287ec730fa7b703e6942e1"
+  source_hash: "29f02bf71187bd1c0cb6b461389844b44e9e94a7eac399abe4a92165addd6c35"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "8298d370fa1b6d5968ef1a43cf7f37783c42a07c9d94a41b0e02d76193f0000a"
+  clause_label: "level-2-runner"
+}
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "a795db2bd3a2c574b686920515b9c56050f32dba21287ec730fa7b703e6942e1"
+  source_hash: "29f02bf71187bd1c0cb6b461389844b44e9e94a7eac399abe4a92165addd6c35"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestSoak50kUniqueSliceAndDriverAllocationAndRetentionBudget"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "ea7ca9a24c411ad885af78676aea16e1d8a441c88911b941468d8c82e328a7a4"
+  clause_label: "level-2-runner"
+}
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "a795db2bd3a2c574b686920515b9c56050f32dba21287ec730fa7b703e6942e1"
+  source_hash: "29f02bf71187bd1c0cb6b461389844b44e9e94a7eac399abe4a92165addd6c35"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestHasReachedMakeFuzzCaptureRecursiveCeilingAndUndoRollbackModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "dae13cddeabbf2d000dda487490e19fc6e361c0ab77e5ef4836092bde8cbbcf3"
+  clause_label: "level-2-runner"
+}

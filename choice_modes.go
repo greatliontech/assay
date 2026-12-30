@@ -2,7 +2,7 @@ package assay
 
 import (
 	"fmt"
-	"maps"
+	"math"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -69,7 +69,7 @@ func (t *T) noteDriverPhase(siteHint string, layers []driverLayerID, maxSteps in
 	t.driverPhases = append(t.driverPhases, rawDriverPhase{
 		layers:      layers,
 		siteHint:    siteHint,
-		invokeStack: captureTrialInvokeStack(),
+		invokeStack: t.env.captureTrialInvokeStack(),
 		maxSteps:    maxSteps,
 	})
 	return idx
@@ -169,15 +169,34 @@ func (t *T) setWalkHintEnabled(enabled bool) {
 	t.walk.SetHintEnabled(enabled)
 }
 
+func (t *T) pushRecCeiling(ownMaxDepth int) {
+	parent := recCeiling{origin: 0, ceil: math.MaxInt}
+	if n := len(t.recCeilStack); n > 0 {
+		parent = t.recCeilStack[n-1]
+	}
+	t.recSpanDepth++
+	d := t.recSpanDepth
+	ceil := parent.ceil
+	origin := parent.origin
+	if ownCeil := d + ownMaxDepth - 1; ownCeil < ceil {
+		ceil = ownCeil
+		origin = d - 1
+	}
+	t.recCeilStack = append(t.recCeilStack, recCeiling{origin: origin, ceil: ceil})
+}
+
 func (t *T) pushSpan(kind ir.SpanKind, tag string, meta shrink.EventMeta) {
+	t.pushSpanWithMaxDepth(kind, tag, meta, choicetree.DefaultMaxRecDepth)
+}
+
+func (t *T) pushRecursiveSpan(tag string, meta shrink.EventMeta, maxDepth int) {
+	t.pushSpanWithMaxDepth(ir.SpanRecursive, tag, meta, maxDepth)
+}
+
+func (t *T) pushSpanWithMaxDepth(kind ir.SpanKind, tag string, meta shrink.EventMeta, maxDepth int) {
 	t.closePrologue()
 	switch t.mode {
 	case modeMakeFuzz:
-		if kind == ir.SpanRecursive {
-			t.recSpanDepth++
-		}
-		t.spanKindStack = append(t.spanKindStack, kind)
-		return
 	case modeAdaptiveReplay:
 		t.adaptive.EnterSpan(kind, tag)
 	case modeAuto:
@@ -200,10 +219,12 @@ func (t *T) pushSpan(kind ir.SpanKind, tag string, meta shrink.EventMeta) {
 		}
 	}
 	if kind == ir.SpanRecursive {
-		t.recSpanDepth++
+		t.pushRecCeiling(maxDepth)
 	}
 	t.spanKindStack = append(t.spanKindStack, kind)
-	t.recordEvent(ir.PushSpanEvent(kind, tag), meta)
+	if t.mode != modeMakeFuzz {
+		t.recordEvent(ir.PushSpanEvent(kind, tag), meta)
+	}
 }
 
 func (t *T) popSpan() {
@@ -213,6 +234,7 @@ func (t *T) popSpan() {
 		t.spanKindStack = t.spanKindStack[:n-1]
 		if poppedKind == ir.SpanRecursive && t.recSpanDepth > 0 {
 			t.recSpanDepth--
+			t.recCeilStack = t.recCeilStack[:t.recSpanDepth]
 		}
 	}
 	switch t.mode {
@@ -259,8 +281,8 @@ type filterCheckpoint struct {
 	logLen             int
 	explicitVerdict    string
 	hasExplicitVerdict bool
-	labels             map[string]struct{}
-	targets            map[string]float64
+	labelUndoLen       int
+	targetUndoLen      int
 	onFailure          int
 	permSeq            uint32
 	drvPhases          int
@@ -272,8 +294,8 @@ func (t *T) saveFilterCheckpoint() filterCheckpoint {
 	logLen := t.logBuf.Len()
 	expVerdict := t.explicitVerdict
 	hasExpVerdict := t.hasExplicitVerdict
-	labels := maps.Clone(t.trialLabels)
-	targets := maps.Clone(t.trialTargets)
+	labelUndoLen := len(t.labelUndoLog)
+	targetUndoLen := len(t.targetUndoLog)
 	onFailLen := len(t.onFailure)
 	t.mu.Unlock()
 	return filterCheckpoint{
@@ -286,8 +308,8 @@ func (t *T) saveFilterCheckpoint() filterCheckpoint {
 		logLen:             logLen,
 		explicitVerdict:    expVerdict,
 		hasExplicitVerdict: hasExpVerdict,
-		labels:             labels,
-		targets:            targets,
+		labelUndoLen:       labelUndoLen,
+		targetUndoLen:      targetUndoLen,
 		onFailure:          onFailLen,
 		permSeq:            t.permGroupSeq,
 		drvPhases:          len(t.driverPhases),
@@ -305,8 +327,24 @@ func (t *T) rewindFilterTelemetry(cp filterCheckpoint) {
 	t.logBuf.Truncate(cp.logLen)
 	t.explicitVerdict = cp.explicitVerdict
 	t.hasExplicitVerdict = cp.hasExplicitVerdict
-	t.trialLabels = maps.Clone(cp.labels)
-	t.trialTargets = maps.Clone(cp.targets)
+	for i := len(t.labelUndoLog) - 1; i >= cp.labelUndoLen; i-- {
+		delete(t.trialLabels, t.labelUndoLog[i])
+		t.labelUndoLog[i] = ""
+	}
+	t.labelUndoLog = t.labelUndoLog[:cp.labelUndoLen]
+	for i := len(t.targetUndoLog) - 1; i >= cp.targetUndoLen; i-- {
+		ent := t.targetUndoLog[i]
+		if ent.hadPrev {
+			t.trialTargets[ent.label] = ent.prevScore
+		} else {
+			delete(t.trialTargets, ent.label)
+		}
+		t.targetUndoLog[i] = targetUndoEntry{}
+	}
+	t.targetUndoLog = t.targetUndoLog[:cp.targetUndoLen]
+	if len(t.trialTargets) == 0 {
+		t.trialTargets = nil
+	}
 	clear(t.onFailure[cp.onFailure:])
 	t.onFailure = t.onFailure[:cp.onFailure]
 	t.mu.Unlock()
@@ -317,6 +355,7 @@ func (t *T) rewindFilterRetryState(cp filterCheckpoint, tMark int) {
 	t.rewindHintSpans(cp.hintDepth)
 	t.spanKindStack = t.spanKindStack[:cp.spanLen]
 	t.recSpanDepth = cp.recDepth
+	t.recCeilStack = t.recCeilStack[:cp.recDepth]
 	t.drawDepth = cp.drawDepth
 	t.permGroupSeq = cp.permSeq
 	t.rewindFilterTelemetry(cp)
@@ -338,6 +377,9 @@ func (t *T) rewindFilterRetryState(cp filterCheckpoint, tMark int) {
 func (t *T) filterRetry(origin discardOrigin, tryOnce func() bool) {
 	t.closePrologue()
 	t.enterUnwindScope(filterRetryFunc)
+	t.mu.Lock()
+	t.filterDepth++
+	t.mu.Unlock()
 	cp := t.saveFilterCheckpoint()
 	keepAttempt := false
 	inAttempt := false
@@ -346,6 +388,15 @@ func (t *T) filterRetry(origin discardOrigin, tryOnce func() bool) {
 		if !keepAttempt && !t.scopeFailed(mark, inAttempt, filterRetryFunc) {
 			t.rewindFilterTelemetry(cp)
 		}
+		t.mu.Lock()
+		t.filterDepth--
+		if t.filterDepth == 0 {
+			clear(t.labelUndoLog)
+			t.labelUndoLog = t.labelUndoLog[:0]
+			clear(t.targetUndoLog)
+			t.targetUndoLog = t.targetUndoLog[:0]
+		}
+		t.mu.Unlock()
 	}()
 
 	switch {
@@ -680,9 +731,9 @@ func (t *T) chooseFloat64(flags ir.FloatFlags, minRank, maxRank uint64, dist cho
 	return v
 }
 
-func (t *T) walkChooseChoice(weights []uint32, mask []bool, recDepth int) (uint64, error) {
+func (t *T) walkChooseChoice(weights []uint32, mask []bool, recDepth, maxRecDepth int) (uint64, error) {
 	t.choiceScratch = append(t.choiceScratch[:0], weights...)
-	return t.walk.ChooseChoice(t.choiceScratch, mask, recDepth, choicetree.DefaultMaxRecDepth)
+	return t.walk.ChooseChoice(t.choiceScratch, mask, recDepth, maxRecDepth)
 }
 
 func (t *T) chooseLeafChoice(weights []uint32, swarmInstID *byte) uint64 {
@@ -706,10 +757,13 @@ func (t *T) chooseChoiceCore(weights, swarmWeights []uint32, swarmInstID *byte, 
 	if posArms == 1 {
 		return uint64(firstPos)
 	}
-	recDepth := 0
-	if isRecursiveBranch {
-		recDepth = t.recSpanDepth
-		if recDepth >= choicetree.DefaultMaxRecDepth {
+	effRecDepth := 0
+	effMaxDepth := choicetree.DefaultMaxRecDepth
+	if isRecursiveBranch && t.recSpanDepth > 0 {
+		top := t.recCeilStack[t.recSpanDepth-1]
+		effRecDepth = t.recSpanDepth - top.origin
+		effMaxDepth = top.ceil - top.origin
+		if effRecDepth >= effMaxDepth {
 			return uint64(firstPos)
 		}
 	}
@@ -719,17 +773,17 @@ func (t *T) chooseChoiceCore(weights, swarmWeights []uint32, swarmInstID *byte, 
 	case modeAuto:
 		mask := t.getOrDrawSwarmMaskFor(swarmInstID, swarmWeights, forceSwarm)
 		var err error
-		chosen, err = t.walkChooseChoice(weights, mask, recDepth)
+		chosen, err = t.walkChooseChoice(weights, mask, effRecDepth, effMaxDepth)
 		t.handleWalkErr(err)
 	case modeMustExhaust:
 		var err error
-		chosen, err = t.walkChooseChoice(weights, nil, recDepth)
+		chosen, err = t.walkChooseChoice(weights, nil, effRecDepth, effMaxDepth)
 		t.handleWalkErr(err)
 	case modeAdaptiveReplay:
 		chosen, _ = t.adaptive.Choice(weights)
 	case modeStrictReplay:
 		if t.strict.inContinuation() {
-			chosen, _ = choicetree.SampleWeightedChoice(t.rng, weights, firstPos, recDepth, choicetree.DefaultMaxRecDepth, nil)
+			chosen, _ = choicetree.SampleWeightedChoice(t.rng, weights, firstPos, effRecDepth, effMaxDepth, nil)
 		} else {
 			ev := t.consumeStrictEvent(ir.EvChoice)
 			if ev.UintVal >= uint64(len(weights)) || weights[ev.UintVal] == 0 {
@@ -739,7 +793,7 @@ func (t *T) chooseChoiceCore(weights, swarmWeights []uint32, swarmInstID *byte, 
 			chosen = ev.UintVal
 		}
 	case modeMakeFuzz:
-		return t.fuzz.chooseChoice(weights)
+		return t.fuzz.chooseChoice(weights, firstPos, effRecDepth, effMaxDepth)
 	}
 	t.recordChoiceEventWithMeta(chosen, weights, isLeaf)
 	return chosen

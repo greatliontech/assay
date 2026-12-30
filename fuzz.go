@@ -6,6 +6,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/greatliontech/assay/internal/choicetree"
 	"github.com/greatliontech/assay/internal/ir"
 )
 
@@ -19,8 +20,8 @@ type fuzzDecoder struct {
 	tail int
 }
 
-func newFuzzDecoder(data []byte) *fuzzDecoder {
-	return &fuzzDecoder{
+func newFuzzDecoder(data []byte) fuzzDecoder {
+	return fuzzDecoder{
 		buf:  data,
 		head: 0,
 		tail: len(data),
@@ -91,25 +92,49 @@ func (f *fuzzDecoder) chooseBool(p float64) bool {
 	return (raw & 1) == 1
 }
 
-func (f *fuzzDecoder) chooseChoice(weights []uint32) uint64 {
-	var pos []uint64
-	for i, w := range weights {
-		if w > 0 {
-			pos = append(pos, uint64(i))
+func (f *fuzzDecoder) chooseChoice(weights []uint32, firstPos, recDepth, maxRecDepth int) uint64 {
+	var firstWt, otherTotal uint64
+	posArms := 0
+	for i, wt := range weights {
+		if wt == 0 {
+			continue
+		}
+		posArms++
+		if i == firstPos {
+			firstWt = uint64(wt)
+		} else {
+			otherTotal += uint64(wt)
 		}
 	}
-	if len(pos) == 0 {
+	if posArms == 0 {
 		return 0
 	}
-	if len(pos) == 1 {
-		return pos[0]
+	if posArms == 1 || (recDepth > 0 && maxRecDepth > 0 && recDepth >= maxRecDepth) {
+		return uint64(firstPos)
 	}
-	span := uint64(len(pos) - 1)
-	raw, ok := f.drawTailRaw(minByteWidth(span))
+	effFirst, otherScale := choicetree.RecursionEffectiveWeights(firstWt, otherTotal, recDepth, maxRecDepth)
+	total := effFirst + otherScale*otherTotal
+	raw, ok := f.drawTailRaw(minByteWidth(total - 1))
 	if !ok {
-		return pos[0]
+		return uint64(firstPos)
 	}
-	return pos[int(raw%uint64(len(pos)))]
+	target := raw % total
+	var acc, picked uint64
+	for i, wt := range weights {
+		if wt == 0 {
+			continue
+		}
+		eff := otherScale * uint64(wt)
+		if i == firstPos {
+			eff = effFirst
+		}
+		acc += eff
+		if target < acc {
+			picked = uint64(i)
+			break
+		}
+	}
+	return picked
 }
 
 func (f *fuzzDecoder) choosePermDigit(maxDigit int64) int64 {
@@ -265,6 +290,14 @@ func runMakeFuzzTarget(tb TB, prop func(*T), data []byte) {
 		fuzz: newFuzzDecoder(data),
 	}, prop)
 	if tr.outcome == outcomeFail || tr.outcome == outcomeUnexpectedGoexit {
+		capTr := env.runOneTrial(trialSpec{
+			mode:         modeMakeFuzz,
+			fuzz:         newFuzzDecoder(data),
+			captureDraws: true,
+		}, prop)
+		if capTr.outcome == outcomeFail || capTr.outcome == outcomeUnexpectedGoexit {
+			tr = capTr
+		}
 		cbOutputs := invokeOnFailureCallbacks(tr.onFailure)
 		tb.Errorf("%s", renderFuzzFailure(tr, cbOutputs))
 	}

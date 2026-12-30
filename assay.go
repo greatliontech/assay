@@ -127,8 +127,8 @@ func WithShrinkTrials(n int) Option {
 }
 
 // WithMinChecks enforces a minimum configured checks floor that operator
-// environment overrides cannot weaken below m. Repeated calls take max.
-// Panics if m <= 0.
+// environment overrides cannot weaken below m, raising unset default checks to
+// max(100, m). Repeated calls take max. Panics if m <= 0.
 func WithMinChecks(m int) Option {
 	if m <= 0 {
 		panic("assay: WithMinChecks requires m > 0")
@@ -137,6 +137,22 @@ func WithMinChecks(m int) Option {
 		if !cfg.hasMinChecks || m > cfg.minChecks {
 			cfg.minChecks = m
 			cfg.hasMinChecks = true
+		}
+	})
+}
+
+// WithMaxChecks enforces a maximum configured checks ceiling, clamping
+// ASSAY_CHECKS down to n, clamping unset default checks down to min(default, n),
+// and failing the run if explicit [WithChecks], [WithMinChecks], or
+// [MustExhaust] exceeds n. Repeated calls take min. Panics if n <= 0.
+func WithMaxChecks(n int) Option {
+	if n <= 0 {
+		panic("assay: WithMaxChecks requires n > 0")
+	}
+	return funcRunOption(func(cfg *runConfig) {
+		if !cfg.hasMaxChecks || n < cfg.maxChecks {
+			cfg.maxChecks = n
+			cfg.hasMaxChecks = true
 		}
 	})
 }
@@ -254,9 +270,9 @@ func Custom[V any](fn func(*T) V) *Gen[V] {
 // Draw generates a value from g inside t under label. Top-level Draw calls
 // (outside nested Draw calls or [InputOp] input generation) are formatted on
 // the final minimized counterexample. Fails immediately as a non-shrinkable
-// contract error if called inside a [Driver] executor or invariant callback.
-// Panics if g is nil or uninitialized, t is nil or inactive, or label is not
-// valid UTF-8.
+// contract error if called inside [T.WithoutDraws] or a [Driver] executor or
+// invariant callback. Panics if g is nil or uninitialized, t is nil or
+// inactive, or label is not valid UTF-8.
 func (g *Gen[V]) Draw(t *T, label string) V {
 	if !g.valid() {
 		panic("assay: Draw called on nil or uninitialized *Gen")
@@ -272,7 +288,7 @@ func (g *Gen[V]) Draw(t *T, label string) V {
 		if t.standalone {
 			t.outerTB.Helper()
 		}
-		t.failContract("Draw is forbidden inside Driver executor or invariant callback")
+		t.failContract("Draw is forbidden inside Driver executor or invariant callback or WithoutDraws")
 		var zero V
 		return zero
 	}

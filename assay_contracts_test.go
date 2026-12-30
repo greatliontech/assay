@@ -64,8 +64,9 @@ func TestTBSurfaceAndTMethodExclusionContract(t *testing.T) {
 	slices.Sort(tMethods)
 	wantT := []string{
 		"Classify", "Cleanup", "Context", "Discard", "Error", "Errorf", "Event",
-		"Fail", "FailNow", "Failed", "Fatal", "Fatalf", "FlushRepro", "Helper",
-		"Log", "Logf", "Name", "OnFailure", "Output", "RequireReached", "Target", "TempDir", "Verdict",
+		"Fail", "FailNow", "Failed", "Fatal", "Fatalf", "FlushRepro", "HasReached", "Helper",
+		"Log", "Logf", "Name", "OnFailure", "Output", "RequireReached", "Target", "TempDir",
+		"Verdict", "WithoutDraws",
 	}
 	if !slices.Equal(tMethods, wantT) {
 		t.Fatalf("*T exported methods = %v, want exact %v", tMethods, wantT)
@@ -361,8 +362,11 @@ func TestInternalHelperTotalityAndEdgeContracts(t *testing.T) {
 		}
 	}
 	fdEmpty := newFuzzDecoder(nil)
-	if fdEmpty.chooseChoice(nil) != 0 || fdEmpty.chooseChoice([]uint32{0, 5}) != 1 {
-		t.Fatalf("fuzzDecoder chooseChoice 0/1-arm edge failed")
+	if fdEmpty.chooseChoice(nil, 0, 0, 16) != 0 ||
+		fdEmpty.chooseChoice([]uint32{0, 5}, 1, 0, 16) != 1 ||
+		fdEmpty.chooseChoice([]uint32{0, 2, 5}, 1, 0, 16) != 1 ||
+		fdEmpty.chooseChoice([]uint32{0, 2, 5}, 1, 4, 4) != 1 {
+		t.Fatalf("fuzzDecoder chooseChoice 0/1/empty/forced-depth edge failed")
 	}
 	if fdEmpty.choosePermDigit(0) != 0 || fdEmpty.choosePermDigit(5) != 0 {
 		t.Fatalf("fuzzDecoder choosePermDigit empty/0 edge failed")
@@ -569,8 +573,8 @@ type (
 )
 
 func TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract(t *testing.T) {
-	// 1. Closed 12x12 compile-time option subtyping adjacency matrix
-	//    plus closed 27x12 concrete-option & static-signature verification.
+	// 1. Closed 13x13 compile-time option subtyping adjacency matrix
+	//    plus closed 30x13 concrete-option & static-signature verification.
 	tRunOpt := reflect.TypeFor[Option]()
 	tDrvOpt := reflect.TypeFor[DriverOption]()
 	tSwarmOpt := reflect.TypeFor[SwarmOption]()
@@ -579,6 +583,7 @@ func TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract(t *testing.T) 
 	tFloatRangeOpt := reflect.TypeFor[FloatRangeOption]()
 	tBytesOpt := reflect.TypeFor[BytesOption]()
 	tStringOpt := reflect.TypeFor[StringOption]()
+	tDefOpt := reflect.TypeFor[DeferredOption]()
 	tLenOpt := reflect.TypeFor[LenOption]()
 	tRuneOpt := reflect.TypeFor[RuneOption]()
 	tUnifOpt := reflect.TypeFor[UniformOption]()
@@ -587,7 +592,7 @@ func TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract(t *testing.T) 
 	allOptionIfaces := []reflect.Type{
 		tRunOpt, tDrvOpt, tSwarmOpt,
 		tIntOpt, tFloatOpt, tFloatRangeOpt,
-		tBytesOpt, tStringOpt, tLenOpt, tRuneOpt,
+		tBytesOpt, tStringOpt, tDefOpt, tLenOpt, tRuneOpt,
 		tUnifOpt, tSubOpt,
 	}
 	wantEmbeds := map[reflect.Type][]reflect.Type{
@@ -601,7 +606,7 @@ func TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract(t *testing.T) 
 		for _, sup := range allOptionIfaces {
 			want := sub == sup || slices.Contains(wantEmbeds[sub], sup)
 			if got := sub.Implements(sup); got != want {
-				t.Fatalf("closed 12x12 matrix: %v.Implements(%v) = %v, want %v", sub, sup, got, want)
+				t.Fatalf("closed 13x13 matrix: %v.Implements(%v) = %v, want %v", sub, sup, got, want)
 			}
 		}
 	}
@@ -623,9 +628,9 @@ func TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract(t *testing.T) 
 		t.Fatalf("SmallLen.applyDriverOption lenDist = %v, want LenSmall", dCfg.lenDist)
 	}
 
-	// Every concrete option value across all 27 option constructors must implement strictly
+	// Every concrete option value across all 30 option constructors must implement strictly
 	// the exact supertype closure of its constructor's exported static return interface across
-	// all 12 option interfaces (<==>).
+	// all 13 option interfaces (<==>).
 	optionConstructors := []struct {
 		name string
 		fn   any
@@ -637,6 +642,7 @@ func TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract(t *testing.T) 
 		{"WithNaN", WithNaN, WithNaN(), tFloatOpt},
 		{"WithInf", WithInf, WithInf(), tFloatOpt},
 		{"WithSubnormal", WithSubnormal, WithSubnormal(), tSubOpt},
+		{"WithMaxDepth", WithMaxDepth, WithMaxDepth(16), tDefOpt},
 		{"SmallLen", SmallLen, SmallLen(), tLenOpt},
 		{"BoundaryLen", BoundaryLen, BoundaryLen(), tLenOpt},
 		{"UniformLen", UniformLen, UniformLen(), tLenOpt},
@@ -646,6 +652,7 @@ func TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract(t *testing.T) 
 		{"ASCII", ASCII, ASCII(), tRuneOpt},
 		{"AdversarialUTF8", AdversarialUTF8, AdversarialUTF8(), tRuneOpt},
 		{"Alphabet", Alphabet, Alphabet("ab"), tRuneOpt},
+		{"RuneRange", RuneRange, RuneRange('a', 'z'), tRuneOpt},
 		{"RuneTable", RuneTable, RuneTable(unicode.ASCII_Hex_Digit), tRuneOpt},
 		{"WithSwarm", WithSwarm, WithSwarm(), tSwarmOpt},
 		{"WithSteps", WithSteps, WithSteps(1, 5), tDrvOpt},
@@ -653,6 +660,7 @@ func TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract(t *testing.T) 
 		{"WithSeed", WithSeed, WithSeed(1), tRunOpt},
 		{"WithShrinkTrials", WithShrinkTrials, WithShrinkTrials(0), tRunOpt},
 		{"WithMinChecks", WithMinChecks, WithMinChecks(1), tRunOpt},
+		{"WithMaxChecks", WithMaxChecks, WithMaxChecks(10), tRunOpt},
 		{"MustExhaust", MustExhaust, MustExhaust(1), tRunOpt},
 		{"WithEagerRepro", WithEagerRepro, WithEagerRepro(), tRunOpt},
 		{"WithEagerOutput", WithEagerOutput, WithEagerOutput(os.Stderr), tRunOpt},
@@ -675,7 +683,7 @@ func TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract(t *testing.T) 
 		}
 	}
 
-	// Verify exact variadic option parameter types across all 17 option-accepting constructors/entrypoints
+	// Verify exact variadic option parameter types across all 19 option-accepting constructors/entrypoints
 	// using uncallable reflect.Type descriptors.
 	optionConsumers := []struct {
 		name string
@@ -692,6 +700,8 @@ func TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract(t *testing.T) 
 		{"Bytes", reflect.TypeOf(Bytes), tBytesOpt},
 		{"String", reflect.TypeOf(String), tStringOpt},
 		{"Rune", reflect.TypeOf(Rune), tRuneOpt},
+		{"Deferred", reflect.TypeOf(Deferred[int]), tDefOpt},
+		{"Recursive", reflect.TypeOf(Recursive[int]), tDefOpt},
 		{"Slice", reflect.TypeOf(Slice[int]), tLenOpt},
 		{"DepSlice", reflect.TypeOf(DepSlice[int]), tLenOpt},
 		{"UniqueSlice", reflect.TypeOf(UniqueSlice[int]), tLenOpt},
@@ -1832,7 +1842,7 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		"ASCII", "AdversarialUTF8", "Alphabet", "Alt", "AssertShrinks",
 		"Bool", "BoundaryLen", "ByteAlphabet", "ByteRange", "Bytes", "BytesOption",
 		"Call", "Chance", "Check", "Custom",
-		"Deferred", "DepSlice", "Driver", "DriverOption", "DriverStats",
+		"Deferred", "DeferredOption", "DepSlice", "Driver", "DriverOption", "DriverStats",
 		"Float", "FloatOption", "FloatRange", "FloatRangeOption", "Frac", "Fraction",
 		"Gen",
 		"InputOp", "Int", "IntOption", "Integer",
@@ -1842,12 +1852,12 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		"NewDriver",
 		"OneOf", "Op", "OpIn", "OpInOut", "OpOut", "Operation", "Option",
 		"Perm", "PermSlice", "Plan",
-		"Range", "RequireCoverage", "RequireReached", "Rune", "RuneOption", "RuneTable",
+		"Range", "Recursive", "RequireCoverage", "RequireReached", "Rune", "RuneOption", "RuneRange", "RuneTable",
 		"Sample", "ShrinkTo", "Slice", "SmallLen", "Stats", "Step", "String", "StringOption", "SubnormalOption", "Subslice", "SwarmOption",
 		"T", "TB",
 		"UTF8", "Uniform", "UniformLen", "UniformOption", "UniqueSlice", "UniqueSliceBy", "UnitOp",
 		"Weighted", "WeightedAlt", "WithChecks", "WithEagerOutput", "WithEagerRepro", "WithEnv",
-		"WithInf", "WithInvariant", "WithMinChecks", "WithNaN", "WithSeed", "WithShrinkTrials",
+		"WithInf", "WithInvariant", "WithMaxChecks", "WithMaxDepth", "WithMinChecks", "WithNaN", "WithSeed", "WithShrinkTrials",
 		"WithSteps", "WithSubnormal", "WithSwarm",
 	}
 	slices.Sort(wantAssayExports)
@@ -2037,8 +2047,9 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 	}
 	wantTMethods := []string{
 		"Classify", "Cleanup", "Context", "Discard", "Error", "Errorf", "Event",
-		"Fail", "FailNow", "Failed", "Fatal", "Fatalf", "FlushRepro", "Helper",
-		"Log", "Logf", "Name", "OnFailure", "Output", "RequireReached", "Target", "TempDir", "Verdict",
+		"Fail", "FailNow", "Failed", "Fatal", "Fatalf", "FlushRepro", "HasReached", "Helper",
+		"Log", "Logf", "Name", "OnFailure", "Output", "RequireReached", "Target", "TempDir",
+		"Verdict", "WithoutDraws",
 	}
 	type methodClosureWant struct {
 		valMethods []string
@@ -2055,6 +2066,7 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		"FloatRangeOption": {},
 		"BytesOption":      {},
 		"StringOption":     {},
+		"DeferredOption":   {},
 		"LenOption":        {},
 		"RuneOption":       {},
 		"UniformOption":    {},
@@ -2155,15 +2167,19 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		}
 	}
 
-	// Verify exact signatures of the 8 property-specific methods on *assay.T.
+	// Verify exact signatures of the 10 property-specific methods on *assay.T.
 	strToVoid := types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", types.Typ[types.String])), nil, false)
+	strToBool := types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", types.Typ[types.String])), types.NewTuple(types.NewVar(0, nil, "", types.Typ[types.Bool])), false)
 	strVariadicToVoid := types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", types.NewSlice(types.Typ[types.String]))), nil, true)
 	fnVoidToStr := types.NewSignatureType(nil, nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", types.Typ[types.String])), false)
+	fnTPtrToVoid := types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", tPtr)), nil, false)
 	wantTSpecificSigs := map[string]*types.Signature{
 		"Verdict":        strToVoid,
 		"Discard":        strToVoid,
 		"Event":          strToVoid,
+		"HasReached":     strToBool,
 		"RequireReached": strVariadicToVoid,
+		"WithoutDraws":   types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", fnTPtrToVoid)), nil, false),
 		"Classify":       types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", types.Typ[types.String]), types.NewVar(0, nil, "", types.Typ[types.Bool])), nil, false),
 		"Target":         types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", types.Typ[types.String]), types.NewVar(0, nil, "", types.Typ[types.Float64])), nil, false),
 		"OnFailure":      types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", fnVoidToStr)), nil, false),
@@ -2182,12 +2198,12 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		}
 	}
 
-	// 4. Complete 12-interface sealed option subtyping matrix, closed 27 option constructors,
-	//    and closed 17 variadic option consumers.
+	// 4. Complete 13-interface sealed option subtyping matrix, closed 30 option constructors,
+	//    and closed 19 variadic option consumers.
 	optIfaceNames := []string{
 		"Option", "DriverOption", "SwarmOption",
 		"IntOption", "FloatOption", "FloatRangeOption",
-		"BytesOption", "StringOption", "LenOption", "RuneOption",
+		"BytesOption", "StringOption", "DeferredOption", "LenOption", "RuneOption",
 		"UniformOption", "SubnormalOption",
 	}
 	optNamed := make(map[string]types.Type, len(optIfaceNames))
@@ -2239,6 +2255,7 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		"WithSeed":         "Option",
 		"WithShrinkTrials": "Option",
 		"WithMinChecks":    "Option",
+		"WithMaxChecks":    "Option",
 		"MustExhaust":      "Option",
 		"WithEagerRepro":   "Option",
 		"WithEagerOutput":  "Option",
@@ -2250,6 +2267,7 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		"ShrinkTo":         "IntOption",
 		"WithNaN":          "FloatOption",
 		"WithInf":          "FloatOption",
+		"WithMaxDepth":     "DeferredOption",
 		"ByteAlphabet":     "BytesOption",
 		"ByteRange":        "BytesOption",
 		"SmallLen":         "LenOption",
@@ -2259,6 +2277,7 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		"ASCII":            "RuneOption",
 		"AdversarialUTF8":  "RuneOption",
 		"Alphabet":         "RuneOption",
+		"RuneRange":        "RuneOption",
 		"RuneTable":        "RuneOption",
 		"Uniform":          "UniformOption",
 		"WithSubnormal":    "SubnormalOption",
@@ -2274,6 +2293,8 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		"Bytes":         "BytesOption",
 		"String":        "StringOption",
 		"Rune":          "RuneOption",
+		"Deferred":      "DeferredOption",
+		"Recursive":     "DeferredOption",
 		"Slice":         "LenOption",
 		"DepSlice":      "LenOption",
 		"UniqueSlice":   "LenOption",
@@ -4671,7 +4692,7 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 		"math": true, "math/bits": true, "math/rand/v2": true, "reflect": true,
 		"runtime": true, "slices": true, "sort": true, "strconv": true,
 		"strings": true, "sync": true, "sync/atomic": true, "unicode": true,
-		"unicode/utf8": true,
+		"unicode/utf8": true, "weak": true,
 	}
 	allowedRootOnlyProdStdlib := map[string]bool{
 		"crypto/rand": true, "os": true, "path/filepath": true, "runtime/debug": true, "testing": true,
@@ -4841,7 +4862,7 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 		"New": true, "NewPCG": true, "PCG": true, "Rand": true,
 	}
 	allowedSyncPkgUses := map[string]bool{
-		"Mutex": true, "Once": true,
+		"Mutex": true,
 	}
 	allowedContextPkgUses := map[string]bool{
 		"Background": true, "CancelFunc": true, "Context": true, "WithCancel": true,
@@ -4895,20 +4916,69 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 	}
 
 	auditCheckScopeClaimOrder := func(fn *ast.FuncDecl, info *types.Info) error {
-		if fn.Body == nil || fn.Type.Params == nil || len(fn.Type.Params.List) < 2 ||
-			len(fn.Type.Params.List[0].Names) == 0 || len(fn.Type.Params.List[1].Names) == 0 {
-			return fmt.Errorf("REQ-run-entrypoints: Check missing outer TB/prop parameters or body")
+		fnName := fn.Name.Name
+		var (
+			outerTBParamObj types.Object
+			nilParamLabels  map[types.Object]string
+			genValidObj     types.Object
+			wantSteps       []string
+		)
+		switch fnName {
+		case "Check":
+			if fn.Body == nil || fn.Type.Params == nil || len(fn.Type.Params.List) < 2 ||
+				len(fn.Type.Params.List[0].Names) == 0 || len(fn.Type.Params.List[1].Names) == 0 {
+				return fmt.Errorf("REQ-run-entrypoints: Check missing outer TB/prop parameters or body")
+			}
+			outerTBParamObj = info.Defs[fn.Type.Params.List[0].Names[0]]
+			propParamObj := info.Defs[fn.Type.Params.List[1].Names[0]]
+			nilParamLabels = map[types.Object]string{propParamObj: "prop==nil"}
+			wantSteps = []string{
+				"validateOuterTB",
+				"prop==nil",
+				"applyRunOptions",
+				"claimTestingTScope",
+				"extractRunIdentity",
+				"resolveRunConfig",
+			}
+		case "AssertShrinks":
+			if fn.Body == nil || fn.Type.Params == nil || len(fn.Type.Params.List) < 4 ||
+				len(fn.Type.Params.List[0].Names) == 0 || len(fn.Type.Params.List[1].Names) == 0 ||
+				len(fn.Type.Params.List[2].Names) == 0 || len(fn.Type.Params.List[3].Names) == 0 {
+				return fmt.Errorf("REQ-run-entrypoints: AssertShrinks missing outer TB/gen/fault/minimal parameters or body")
+			}
+			outerTBParamObj = info.Defs[fn.Type.Params.List[0].Names[0]]
+			genValidObj = info.Defs[fn.Type.Params.List[1].Names[0]]
+			faultParamObj := info.Defs[fn.Type.Params.List[2].Names[0]]
+			minParamObj := info.Defs[fn.Type.Params.List[3].Names[0]]
+			nilParamLabels = map[types.Object]string{
+				faultParamObj: "fault==nil",
+				minParamObj:   "minimal==nil",
+			}
+			wantSteps = []string{
+				"validateOuterTB",
+				"!gen.valid()",
+				"fault==nil",
+				"minimal==nil",
+				"applyRunOptions",
+				"claimTestingTScope",
+				"extractRunIdentity",
+				"resolveRunConfig",
+			}
+		default:
+			return fmt.Errorf("REQ-run-entrypoints: unexpected entrypoint %s", fnName)
 		}
-		outerTBParamObj := info.Defs[fn.Type.Params.List[0].Names[0]]
-		propParamObj := info.Defs[fn.Type.Params.List[1].Names[0]]
 		nilObj := types.Universe.Lookup("nil")
-		wantSteps := []string{
-			"validateOuterTB",
-			"prop==nil",
-			"applyRunOptions",
-			"claimTestingTScope",
-			"extractRunIdentity",
-			"resolveRunConfig",
+		hasTopLevelPanic := func(block *ast.BlockStmt) bool {
+			for _, bs := range block.List {
+				if es, okES := bs.(*ast.ExprStmt); okES {
+					if pce, okCE := es.X.(*ast.CallExpr); okCE {
+						if pid := resolveExprIdent(pce.Fun); pid != nil && info.Uses[pid] == types.Universe.Lookup("panic") {
+							return true
+						}
+					}
+				}
+			}
+			return false
 		}
 		var gotSteps []string
 		recordCall := func(ce *ast.CallExpr, inAssign bool) {
@@ -4958,23 +5028,26 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 					}
 				}
 			case *ast.IfStmt:
-				if s.Init == nil && s.Else == nil && s.Body != nil {
-					if be, ok := s.Cond.(*ast.BinaryExpr); ok && be.Op == token.EQL {
-						idX := resolveExprIdent(be.X)
-						idY := resolveExprIdent(be.Y)
-						if idX != nil && idY != nil && info.Uses[idX] == propParamObj && info.Uses[idY] == nilObj {
-							hasTopPanic := false
-							for _, bs := range s.Body.List {
-								if es, okES := bs.(*ast.ExprStmt); okES {
-									if pce, okCE := es.X.(*ast.CallExpr); okCE {
-										if pid := resolveExprIdent(pce.Fun); pid != nil && info.Uses[pid] == types.Universe.Lookup("panic") {
-											hasTopPanic = true
-										}
-									}
+				if s.Init == nil && s.Else == nil && s.Body != nil && hasTopLevelPanic(s.Body) {
+					switch cond := s.Cond.(type) {
+					case *ast.BinaryExpr:
+						if cond.Op == token.EQL {
+							idX := resolveExprIdent(cond.X)
+							idY := resolveExprIdent(cond.Y)
+							if idX != nil && idY != nil && info.Uses[idY] == nilObj {
+								if stepLbl, ok := nilParamLabels[info.Uses[idX]]; ok {
+									gotSteps = append(gotSteps, stepLbl)
 								}
 							}
-							if hasTopPanic {
-								gotSteps = append(gotSteps, "prop==nil")
+						}
+					case *ast.UnaryExpr:
+						if cond.Op == token.NOT && genValidObj != nil {
+							if vce, okCE := cond.X.(*ast.CallExpr); okCE && len(vce.Args) == 0 {
+								if sel, okSel := vce.Fun.(*ast.SelectorExpr); okSel && sel.Sel.Name == "valid" {
+									if recvID := resolveExprIdent(sel.X); recvID != nil && info.Uses[recvID] == genValidObj {
+										gotSteps = append(gotSteps, "!gen.valid()")
+									}
+								}
 							}
 						}
 					}
@@ -4982,22 +5055,23 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 			}
 		}
 		if !slices.Equal(gotSteps, wantSteps) {
-			return fmt.Errorf("REQ-run-entrypoints: Check prologue steps = %v, want %v", gotSteps, wantSteps)
+			return fmt.Errorf("REQ-run-entrypoints: %s prologue steps = %v, want %v", fnName, gotSteps, wantSteps)
 		}
-		claimRefsInCheck := 0
+		claimRefsInFn := 0
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			if id, ok := n.(*ast.Ident); ok && id.Name == "claimTestingTScope" && info.Uses[id] != nil {
-				claimRefsInCheck++
+				claimRefsInFn++
 			}
 			return true
 		})
-		if claimRefsInCheck != 1 {
-			return fmt.Errorf("REQ-run-entrypoints: Check references claimTestingTScope %d times, want 1", claimRefsInCheck)
+		if claimRefsInFn != 1 {
+			return fmt.Errorf("REQ-run-entrypoints: %s references claimTestingTScope %d times, want 1", fnName, claimRefsInFn)
 		}
 		return nil
 	}
 
 	sawCheckDecl := false
+	sawAssertShrinksDecl := false
 	var activeCheckScopesObj types.Object
 	for _, pkgPath := range topoOrder {
 		p := corpus.pkgs[pkgPath]
@@ -5009,8 +5083,13 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 					if d.Recv == nil && d.Name.Name == "init" {
 						return fmt.Errorf("REQ-arch-purity: %s/%s declares forbidden init() function", pkgPath, fileName)
 					}
-					if pkgPath == assayModulePath && fileName == "runner.go" && d.Recv == nil && d.Name.Name == "Check" {
-						sawCheckDecl = true
+					if pkgPath == assayModulePath && fileName == "runner.go" && d.Recv == nil &&
+						(d.Name.Name == "Check" || d.Name.Name == "AssertShrinks") {
+						if d.Name.Name == "Check" {
+							sawCheckDecl = true
+						} else {
+							sawAssertShrinksDecl = true
+						}
 						if err := auditCheckScopeClaimOrder(d, info); err != nil {
 							return err
 						}
@@ -5120,8 +5199,8 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 			}
 		}
 	}
-	if !sawCheckDecl {
-		return fmt.Errorf("REQ-run-entrypoints: missing Check declaration in %s/runner.go", assayModulePath)
+	if !sawCheckDecl || !sawAssertShrinksDecl {
+		return fmt.Errorf("REQ-run-entrypoints: missing Check or AssertShrinks declaration in %s/runner.go", assayModulePath)
 	}
 	if activeCheckScopesObj == nil {
 		return fmt.Errorf("REQ-run-entrypoints: missing activeCheckScopes declaration in %s/runner.go", assayModulePath)
@@ -5160,8 +5239,8 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 					} else if fnObj, isFn := u.(*types.Func); isFn && fnObj.Pkg() != nil &&
 						fnObj.Pkg().Path() == assayModulePath && fnObj.Type().(*types.Signature).Recv() == nil &&
 						fnObj.Name() == "claimTestingTScope" {
-						if fileName != "runner.go" || curFnName != "Check" {
-							scopeUseErr = fmt.Errorf("REQ-run-entrypoints: %s/%s references claimTestingTScope outside runner.go Check (%s)",
+						if fileName != "runner.go" || (curFnName != "Check" && curFnName != "AssertShrinks") {
+							scopeUseErr = fmt.Errorf("REQ-run-entrypoints: %s/%s references claimTestingTScope outside runner.go Check/AssertShrinks (%s)",
 								assayModulePath, fileName, corpus.fset.Position(id.Pos()))
 							return false
 						}
@@ -5174,8 +5253,8 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 				}
 			}
 		}
-		if activeVarUses != 1 || claimFnUses != 1 {
-			return fmt.Errorf("REQ-arch-purity: runner.go scope-guard use counts = (activeCheckScopes=%d, claimTestingTScope=%d), want (1, 1)",
+		if activeVarUses != 1 || claimFnUses != 2 {
+			return fmt.Errorf("REQ-arch-purity: runner.go scope-guard use counts = (activeCheckScopes=%d, claimTestingTScope=%d), want (1, 2)",
 				activeVarUses, claimFnUses)
 		}
 	}
@@ -5226,6 +5305,7 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 		"Caller": true, "Callers": true, "CallersFrames": true,
 		"Frame": true, "Frames": true, "FuncForPC": true,
 		"GC": true, "Goexit": true, "Gosched": true, "KeepAlive": true,
+		"MemStats": true, "ReadMemStats": true,
 	}
 	allowedTestContextPkgUses := map[string]bool{
 		"Background": true, "CancelFunc": true, "Context": true,
@@ -7122,8 +7202,8 @@ func TestModuleArchitecturePurityScopeAndStratificationAnalyzers(t *testing.T) {
 	})
 	mustReject("prod_check_missing_claim_testing_t_scope", "REQ-run-entrypoints: Check prologue steps", func(c *moduleCorpusSnapshot) {
 		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
-			"\tclaimTestingTScope(t)\n",
-			"",
+			"\trawCfg := applyRunOptions(opts)\n\tclaimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(prop).Pointer())",
+			"\trawCfg := applyRunOptions(opts)\n\tid := extractRunIdentity(t, reflect.ValueOf(prop).Pointer())",
 		)
 	})
 	mustReject("prod_check_claim_before_preconditions", "REQ-run-entrypoints: Check prologue steps", func(c *moduleCorpusSnapshot) {
@@ -7134,21 +7214,54 @@ func TestModuleArchitecturePurityScopeAndStratificationAnalyzers(t *testing.T) {
 	})
 	mustReject("prod_check_claim_wrong_arg", "REQ-run-entrypoints: Check prologue steps", func(c *moduleCorpusSnapshot) {
 		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
-			"\tclaimTestingTScope(t)\n",
-			"\tclaimTestingTScope(nil)\n",
+			"\tclaimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(prop).Pointer())",
+			"\tclaimTestingTScope(nil)\n\tid := extractRunIdentity(t, reflect.ValueOf(prop).Pointer())",
 		)
 	})
 	mustReject("prod_check_conditional_claim_testing_t_scope", "REQ-run-entrypoints: Check prologue steps", func(c *moduleCorpusSnapshot) {
 		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
-			"\tclaimTestingTScope(t)\n",
-			"\tif false {\n\t\tclaimTestingTScope(t)\n\t}\n",
+			"\tclaimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(prop).Pointer())",
+			"\tif false {\n\t\tclaimTestingTScope(t)\n\t}\n\tid := extractRunIdentity(t, reflect.ValueOf(prop).Pointer())",
 		)
 	})
 	mustReject("prod_check_deferred_claim_testing_t_scope", "REQ-run-entrypoints: Check prologue steps", func(c *moduleCorpusSnapshot) {
 		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
-			"\tclaimTestingTScope(t)\n",
-			"\tdefer claimTestingTScope(t)\n",
+			"\tclaimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(prop).Pointer())",
+			"\tdefer claimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(prop).Pointer())",
 		)
+	})
+	mustReject("prod_assert_shrinks_missing_claim_testing_t_scope", "REQ-run-entrypoints: AssertShrinks prologue steps", func(c *moduleCorpusSnapshot) {
+		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
+			"\trawCfg := applyRunOptions(opts)\n\tclaimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(fault).Pointer())",
+			"\trawCfg := applyRunOptions(opts)\n\tid := extractRunIdentity(t, reflect.ValueOf(fault).Pointer())",
+		)
+	})
+	mustReject("prod_assert_shrinks_claim_before_preconditions", "REQ-run-entrypoints: AssertShrinks prologue steps", func(c *moduleCorpusSnapshot) {
+		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
+			"\tif minimal == nil {\n\t\tpanic(\"assay: AssertShrinks requires non-nil minimal predicate\")\n\t}\n\trawCfg := applyRunOptions(opts)\n\tclaimTestingTScope(t)",
+			"\tclaimTestingTScope(t)\n\tif minimal == nil {\n\t\tpanic(\"assay: AssertShrinks requires non-nil minimal predicate\")\n\t}\n\trawCfg := applyRunOptions(opts)",
+		)
+	})
+	mustReject("prod_assert_shrinks_claim_wrong_arg", "REQ-run-entrypoints: AssertShrinks prologue steps", func(c *moduleCorpusSnapshot) {
+		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
+			"\tclaimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(fault).Pointer())",
+			"\tclaimTestingTScope(nil)\n\tid := extractRunIdentity(t, reflect.ValueOf(fault).Pointer())",
+		)
+	})
+	mustReject("prod_assert_shrinks_conditional_claim_testing_t_scope", "REQ-run-entrypoints: AssertShrinks prologue steps", func(c *moduleCorpusSnapshot) {
+		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
+			"\tclaimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(fault).Pointer())",
+			"\tif false {\n\t\tclaimTestingTScope(t)\n\t}\n\tid := extractRunIdentity(t, reflect.ValueOf(fault).Pointer())",
+		)
+	})
+	mustReject("prod_assert_shrinks_deferred_claim_testing_t_scope", "REQ-run-entrypoints: AssertShrinks prologue steps", func(c *moduleCorpusSnapshot) {
+		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
+			"\tclaimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(fault).Pointer())",
+			"\tdefer claimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(fault).Pointer())",
+		)
+	})
+	mustReject("prod_sync_once_forbidden", "disallowed sync.Once", func(c *moduleCorpusSnapshot) {
+		c.pkgs[assayModulePath].prodFiles["inj_sync_once.go"] = parseSynthetic("assay", "import \"sync\"\nfunc badOnce() { var o sync.Once; o.Do(func() {}) }\n")
 	})
 	mustReject("prod_check_scope_guard_extra_method", "non-blank package-level var \"activeCheckScopes\"", func(c *moduleCorpusSnapshot) {
 		c.pkgs[assayModulePath].prodFiles["inj_guard_method.go"] = parseSynthetic("assay", "func (g *checkScopeGuard) extra() { _ = g }\n")
@@ -7156,7 +7269,7 @@ func TestModuleArchitecturePurityScopeAndStratificationAnalyzers(t *testing.T) {
 	mustReject("prod_active_check_scopes_used_outside_claim_helper", "references activeCheckScopes outside runner.go claimTestingTScope", func(c *moduleCorpusSnapshot) {
 		c.pkgs[assayModulePath].prodFiles["inj_scope_read.go"] = parseSynthetic("assay", "func leakActiveScopesCount() int { return len(activeCheckScopes.active) }\n")
 	})
-	mustReject("prod_claim_testing_t_scope_called_outside_check", "references claimTestingTScope outside runner.go Check", func(c *moduleCorpusSnapshot) {
+	mustReject("prod_claim_testing_t_scope_called_outside_check", "references claimTestingTScope outside runner.go Check/AssertShrinks", func(c *moduleCorpusSnapshot) {
 		c.pkgs[assayModulePath].prodFiles["inj_claim_call.go"] = parseSynthetic("assay", "func bypassClaim(t TB) { claimTestingTScope(t) }\n")
 	})
 	mustReject("prod_blank_var_disguised_init_call", "executes function call inside package-level blank var", func(c *moduleCorpusSnapshot) {
@@ -8518,4 +8631,367 @@ type ExportedHolder struct {
 const ExportedConst = 1 // trailing [noSuchTrailing]
 `)
 	})
+}
+
+type oracleVacuityTrial struct {
+	anchor    uint64
+	discarded bool
+	phases    []rawDriverPhase
+}
+
+func refEvaluateStatefulVacuityOracle(trials []oracleVacuityTrial) (badOrdinal, badMaxSteps int, failed bool) {
+	if len(trials) == 0 {
+		return 0, 0, false
+	}
+	instHits := make(map[*byte]int)
+	seenTrial := make(map[*byte]int)
+	instSeq := make(map[*byte]int)
+	nextID := 1
+	for idx, rec := range trials {
+		tag := idx + 1
+		for _, p := range rec.phases {
+			for _, l := range p.layers {
+				if _, ok := instSeq[l.instID]; !ok {
+					instSeq[l.instID] = nextID
+					nextID++
+				}
+				if seenTrial[l.instID] != tag {
+					seenTrial[l.instID] = tag
+					instHits[l.instID]++
+				}
+			}
+		}
+	}
+	type phaseStat struct {
+		ordinal  int
+		maxSteps int
+		executed int
+	}
+	tracker := make(map[driverPhaseKey]*phaseStat)
+	ordByID := make(map[string]int)
+	var keys []driverPhaseKey
+	for _, rec := range trials {
+		for _, p := range rec.phases {
+			var drvID string
+			if len(p.layers) == 0 {
+				drvID = "raw:" + p.siteHint
+			} else {
+				var b strings.Builder
+				for i, l := range p.layers {
+					if i > 0 {
+						b.WriteString("->")
+					}
+					if l.origin.ctorTrialAnchor != rec.anchor || instHits[l.instID] >= 2 {
+						b.WriteByte('I')
+						b.WriteString(strconv.Itoa(instSeq[l.instID]))
+					} else {
+						b.WriteString("S(")
+						b.WriteString(l.origin.ctorTrialStack)
+						b.WriteByte(')')
+					}
+				}
+				drvID = b.String()
+			}
+			k := driverPhaseKey{driverIdentity: drvID, invokeStack: p.invokeStack}
+			ps, ok := tracker[k]
+			if !ok {
+				ord := ordByID[drvID]
+				ordByID[drvID] = ord + 1
+				ps = &phaseStat{ordinal: ord, maxSteps: p.maxSteps}
+				tracker[k] = ps
+				keys = append(keys, k)
+			} else if p.maxSteps > ps.maxSteps {
+				ps.maxSteps = p.maxSteps
+			}
+			if !rec.discarded {
+				ps.executed += p.executed
+			}
+		}
+	}
+	for _, k := range keys {
+		ps := tracker[k]
+		if ps.maxSteps > 0 && ps.executed == 0 {
+			return ps.ordinal, ps.maxSteps, true
+		}
+	}
+	return 0, 0, false
+}
+
+func TestSoak50kUniqueSliceAndDriverAllocationAndRetentionBudget(t *testing.T) {
+	// 1. Zero-allocation micro-contracts on saveFilterCheckpoint/rewindFilterTelemetry,
+	//    cached runnerEnv.captureTrialInvokeStack, and fuzzDecoder.chooseChoice.
+	atHot := &T{}
+	if allocs := testing.AllocsPerRun(100, func() {
+		cp := atHot.saveFilterCheckpoint()
+		atHot.rewindFilterTelemetry(cp)
+	}); allocs != 0 {
+		t.Fatalf("saveFilterCheckpoint + rewindFilterTelemetry allocs = %.2f, want 0", allocs)
+	}
+	atNoopUndo := &T{
+		mode:         modeAuto,
+		filterDepth:  1,
+		trialLabels:  map[string]struct{}{"dup": {}},
+		trialTargets: map[string]float64{"sc": 10.0},
+	}
+	atNoopUndo.active.Store(true)
+	atNoopUndo.Classify("dup", true)
+	atNoopUndo.Target("sc", 10.0)
+	atNoopUndo.Target("sc", 5.0)
+	atNoopUndo.Target("sc", math.NaN())
+	if len(atNoopUndo.labelUndoLog) != 0 || len(atNoopUndo.targetUndoLog) != 0 {
+		t.Fatalf("no-op Classify/Target under filterDepth>0 appended undo entries: labels=%d targets=%d",
+			len(atNoopUndo.labelUndoLog), len(atNoopUndo.targetUndoLog))
+	}
+
+	envCache := newRunnerEnv(newSpyTB(t, "InvokeStackCache"), resolvedConfig{})
+	var capturedStack string
+	trialBody := func() {
+		capturedStack = envCache.captureTrialInvokeStack()
+	}
+	runWithTrialAnchor(0x123456789abcdef1, trialBody)
+	firstStack := capturedStack
+	if firstStack == "" || len(envCache.invokeStackCache) != 1 {
+		t.Fatalf("initial captureTrialInvokeStack = %q cacheLen=%d", firstStack, len(envCache.invokeStackCache))
+	}
+	if allocs := testing.AllocsPerRun(100, func() {
+		runWithTrialAnchor(0xfedcba9876543211, trialBody)
+		if capturedStack != firstStack {
+			t.Fatalf("cached invoke stack drifted across distinct trial anchors: %q vs %q", capturedStack, firstStack)
+		}
+	}); allocs != 0 {
+		t.Fatalf("cached captureTrialInvokeStack allocs = %.2f, want 0", allocs)
+	}
+	if len(envCache.invokeStackCache) != 1 {
+		t.Fatalf("distinct trial anchors bloated invokeStackCache to %d entries, want 1", len(envCache.invokeStackCache))
+	}
+
+	// Deep (> 64 frames) stack walk in captureTrialInvokeStack exercises collectOverflowCallerPCs
+	// and len(pcs) > 64 in hashCallerPCs, caching identically on call #2.
+	envDeep := newRunnerEnv(newSpyTB(t, "DeepInvokeStackCache"), resolvedConfig{})
+	var deepInvoke func(depth int) string
+	deepInvoke = func(depth int) string {
+		if depth > 0 {
+			out := deepInvoke(depth - 1)
+			runtime.KeepAlive(depth)
+			return out
+		}
+		return envDeep.captureTrialInvokeStack()
+	}
+	var deepOut string
+	deepTrialSiteA := func() { deepOut = deepInvoke(80) }
+	deepTrialSiteB := func() { deepOut = deepInvoke(80) }
+	runWithTrialAnchor(0x1111, deepTrialSiteA)
+	deepS1 := deepOut
+	runWithTrialAnchor(0x2222, deepTrialSiteA)
+	deepS2 := deepOut
+	runWithTrialAnchor(0x3333, deepTrialSiteB)
+	deepSB := deepOut
+	if deepS1 == "" || deepS1 != deepS2 || deepS1 == deepSB ||
+		!strings.Contains(deepS1, "TestSoak50kUniqueSliceAndDriverAllocationAndRetentionBudget") ||
+		len(envDeep.invokeStackCache) != 2 {
+		t.Fatalf("deep (>64 frames) captureTrialInvokeStack overflow/cache mismatch: len=%d match=%v distinct=%v s1=%q",
+			len(envDeep.invokeStackCache), deepS1 == deepS2, deepS1 != deepSB, deepS1)
+	}
+
+	fuzzSeed := []byte{1, 2, 3, 4, 5, 6, 7, 8}
+	fuzzW := []uint32{0, 4, 0, 1, 3}
+	fdAlloc := newFuzzDecoder(fuzzSeed)
+	if allocs := testing.AllocsPerRun(100, func() {
+		fdAlloc.head = 0
+		fdAlloc.tail = len(fuzzSeed)
+		_ = fdAlloc.chooseChoice(fuzzW, 1, 6, 16)
+	}); allocs != 0 {
+		t.Fatalf("fuzzDecoder.chooseChoice allocs = %.2f, want 0", allocs)
+	}
+
+	// 2. Deterministic weak.Pointer[byte] sweep & O(distinct phases) compaction check
+	//    plus randomized differential equivalence against refEvaluateStatefulVacuityOracle
+	//    under arbitrary mid-run runtime.GC() schedules.
+	{
+		var agg statefulVacuityAggregator
+		recordDeadPerTrial := func(seq uint64) {
+			id := newLayerInstID()
+			anchor := uint64(0x1000) + seq*2 + 1
+			agg.recordTrial(anchor, false, []rawDriverPhase{{
+				layers: []driverLayerID{{
+					instID: id,
+					origin: layerOrigin{ctorTrialAnchor: anchor, ctorTrialStack: "siteA"},
+				}},
+				invokeStack: "invA",
+				maxSteps:    3,
+				executed:    1,
+			}})
+		}
+		for i := range uint64(32) {
+			recordDeadPerTrial(i)
+		}
+		runtime.GC()
+		runtime.GC()
+		for i := uint64(32); i < 64; i++ {
+			recordDeadPerTrial(i)
+		}
+		if len(agg.committed) != 1 || len(agg.provisional) != 32 {
+			t.Fatalf("weak.Pointer sweep did not compact at exact 64-entry threshold: committed=%d provisional=%d layers=%d",
+				len(agg.committed), len(agg.provisional), len(agg.layers))
+		}
+		if ord, mx, bad := agg.evaluate(); bad || ord != 0 || mx != 0 {
+			t.Fatalf("healthy swept aggregator failed: (%d, %d, %v)", ord, mx, bad)
+		}
+
+		// Pooled trial-1 construction of K layers promoted one-by-one across trials 2..K+1
+		// preserves geometric sweepThreshold scaling without re-sweeping on every promotion.
+		const poolK = 256
+		const initAnchor = uint64(0x9001)
+		poolLayers := make([]driverLayerID, poolK)
+		initPhases := make([]rawDriverPhase, poolK)
+		for i := range poolK {
+			poolLayers[i] = driverLayerID{
+				instID: newLayerInstID(),
+				origin: layerOrigin{ctorTrialAnchor: initAnchor, ctorTrialStack: "pool_ctor"},
+			}
+			exec := 1
+			if i == poolK-1 {
+				exec = 0
+			}
+			initPhases[i] = rawDriverPhase{
+				layers:      []driverLayerID{poolLayers[i]},
+				invokeStack: "pool_init",
+				maxSteps:    2,
+				executed:    exec,
+			}
+		}
+		var poolAgg statefulVacuityAggregator
+		poolOracle := make([]oracleVacuityTrial, 0, poolK+1)
+		poolAgg.recordTrial(initAnchor, false, initPhases)
+		poolOracle = append(poolOracle, oracleVacuityTrial{anchor: initAnchor, phases: initPhases})
+		if poolAgg.sweepThreshold != 2*poolK {
+			t.Fatalf("initial pooled sweepThreshold = %d, want %d", poolAgg.sweepThreshold, 2*poolK)
+		}
+		for i := range poolK - 1 {
+			a := initAnchor + uint64((i+1)*2)
+			ph := []rawDriverPhase{{
+				layers:      []driverLayerID{poolLayers[i]},
+				invokeStack: "pool_use",
+				maxSteps:    2,
+				executed:    1,
+			}}
+			poolAgg.recordTrial(a, false, ph)
+			poolOracle = append(poolOracle, oracleVacuityTrial{anchor: a, phases: ph})
+		}
+		if len(poolAgg.provisional) != poolK {
+			t.Fatalf("one-by-one promotions triggered eager sweeps (len(provisional)=%d, want %d)",
+				len(poolAgg.provisional), poolK)
+		}
+		gotOrd, gotMax, gotFail := poolAgg.evaluate()
+		wantOrd, wantMax, wantFail := refEvaluateStatefulVacuityOracle(poolOracle)
+		if !gotFail || gotOrd != wantOrd || gotMax != wantMax || gotFail != wantFail {
+			t.Fatalf("pooled promotion parity = (%d, %d, %v), want (%d, %d, %v)",
+				gotOrd, gotMax, gotFail, wantOrd, wantMax, wantFail)
+		}
+		runtime.KeepAlive(poolLayers)
+	}
+
+	rng := rand.New(rand.NewPCG(20261230, 77))
+	for caseIdx := range 50 {
+		preLayers := [3]driverLayerID{
+			{instID: newLayerInstID(), origin: layerOrigin{ctorTrialAnchor: 0, ctorTrialStack: "pre0"}},
+			{instID: newLayerInstID(), origin: layerOrigin{ctorTrialAnchor: 0, ctorTrialStack: "pre1"}},
+			{instID: newLayerInstID(), origin: layerOrigin{ctorTrialAnchor: 0, ctorTrialStack: "pre2"}},
+		}
+		var onceLayer *driverLayerID
+		var oracleRecs []oracleVacuityTrial
+		var agg statefulVacuityAggregator
+		nTrials := 10 + rng.IntN(30)
+		for ti := range nTrials {
+			anchor := uint64(0x5000 + ti*2 + 1)
+			disc := rng.IntN(4) == 0
+			nPhases := 1 + rng.IntN(3)
+			phases := make([]rawDriverPhase, 0, nPhases)
+			for range nPhases {
+				inv := "call_" + strconv.Itoa(rng.IntN(3))
+				mx := rng.IntN(4)
+				ex := 0
+				if mx > 0 && rng.IntN(3) != 0 {
+					ex = 1 + rng.IntN(mx)
+				}
+				switch rng.IntN(5) {
+				case 0:
+					phases = append(phases, rawDriverPhase{siteHint: "raw_" + strconv.Itoa(rng.IntN(2)), invokeStack: inv, maxSteps: mx, executed: ex})
+				case 1:
+					l := preLayers[rng.IntN(len(preLayers))]
+					phases = append(phases, rawDriverPhase{layers: []driverLayerID{l}, invokeStack: inv, maxSteps: mx, executed: ex})
+				case 2:
+					if onceLayer == nil {
+						onceLayer = &driverLayerID{
+							instID: newLayerInstID(),
+							origin: layerOrigin{ctorTrialAnchor: anchor, ctorTrialStack: "pt_0"},
+						}
+					}
+					phases = append(phases, rawDriverPhase{layers: []driverLayerID{*onceLayer}, invokeStack: inv, maxSteps: mx, executed: ex})
+				case 3:
+					pt := driverLayerID{
+						instID: newLayerInstID(),
+						origin: layerOrigin{ctorTrialAnchor: anchor, ctorTrialStack: "pt_" + strconv.Itoa(rng.IntN(2))},
+					}
+					phases = append(phases, rawDriverPhase{layers: []driverLayerID{pt}, invokeStack: inv, maxSteps: mx, executed: ex})
+				default:
+					base := preLayers[0]
+					ptInv := driverLayerID{
+						instID: newLayerInstID(),
+						origin: layerOrigin{ctorTrialAnchor: anchor, ctorTrialStack: "inv_pt_" + strconv.Itoa(rng.IntN(2))},
+					}
+					phases = append(phases, rawDriverPhase{layers: []driverLayerID{base, ptInv}, invokeStack: inv, maxSteps: mx, executed: ex})
+				}
+			}
+			agg.recordTrial(anchor, disc, phases)
+			oracleRecs = append(oracleRecs, oracleVacuityTrial{anchor: anchor, discarded: disc, phases: phases})
+			if ti%9 == 4 {
+				runtime.GC()
+			}
+		}
+		gotOrd, gotMax, gotFail := agg.evaluate()
+		wantOrd, wantMax, wantFail := refEvaluateStatefulVacuityOracle(oracleRecs)
+		if gotOrd != wantOrd || gotMax != wantMax || gotFail != wantFail {
+			t.Fatalf("differential vacuity case #%d: got (%d, %d, %v), want (%d, %d, %v)",
+				caseIdx, gotOrd, gotMax, gotFail, wantOrd, wantMax, wantFail)
+		}
+		runtime.KeepAlive(preLayers)
+		runtime.KeepAlive(onceLayer)
+		runtime.KeepAlive(oracleRecs)
+	}
+
+	// 3. 50,000-trial UniqueSlice + per-trial Driver soak retention contract.
+	runtime.GC()
+	runtime.GC()
+	var msBefore, msAfter runtime.MemStats
+	runtime.ReadMemStats(&msBefore)
+
+	uniqGen := UniqueSlice(Range(0, 1_000_000), 1, 3)
+	soakOp := Op("Step", func(m *int) { *m++ }, func(_ *T, s *int) { *s++ })
+	spySoak := newSpyTB(t, "TestSoak50kUniqueSliceAndPerTrialDriver")
+	stSoak := Check(spySoak, func(at *T) {
+		xs := uniqGen.Draw(at, "xs")
+		if len(xs) < 1 || len(xs) > 3 {
+			at.Fatalf("len=%d", len(xs))
+		}
+		drv := NewDriver([]Operation[int, *int]{soakOp}, WithSteps(1, 2))
+		m, s := 0, 0
+		drv.Run(at, &m, &s)
+	}, WithChecks(50_000), WithSeed(2026), WithEnv(nil))
+	spySoak.requirePass(t)
+	if stSoak.Checks != 50_000 || stSoak.Driver.Executed["Step"] < 50_000 {
+		t.Fatalf("50k soak stats = %+v", stSoak)
+	}
+
+	runtime.GC()
+	runtime.GC()
+	runtime.ReadMemStats(&msAfter)
+	var retainedDelta uint64
+	if msAfter.HeapAlloc > msBefore.HeapAlloc {
+		retainedDelta = msAfter.HeapAlloc - msBefore.HeapAlloc
+	}
+	const maxRetainedBytes = 32 << 20
+	if retainedDelta > maxRetainedBytes {
+		t.Fatalf("50k soak retained %d bytes (> %d budget)", retainedDelta, maxRetainedBytes)
+	}
 }

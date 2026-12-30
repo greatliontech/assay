@@ -114,8 +114,12 @@ func TestEntrypointAndOptionPanicPreconditions(t *testing.T) {
 	assertPanics(t, "WithChecks(-1)", func() { WithChecks(-1) })
 	assertPanics(t, "WithShrinkTrials(-1)", func() { WithShrinkTrials(-1) })
 	assertPanics(t, "WithMinChecks(0)", func() { WithMinChecks(0) })
+	assertPanics(t, "WithMaxChecks(0)", func() { WithMaxChecks(0) }, "WithMaxChecks requires n > 0")
+	assertPanics(t, "WithMaxChecks(-3)", func() { WithMaxChecks(-3) }, "WithMaxChecks requires n > 0")
 	assertPanics(t, "MustExhaust(0)", func() { MustExhaust(0) })
 	assertPanics(t, "WithEagerOutput(nil)", func() { WithEagerOutput(nil) })
+	assertPanics(t, "nil *T HasReached", func() { typedNilT.HasReached("x") }, "HasReached called on nil *T")
+	assertPanics(t, "nil *T WithoutDraws", func() { typedNilT.WithoutDraws(func(*T) {}) }, "WithoutDraws called on nil *T")
 	assertPanics(t, "RequireReached 0-arg", func() { RequireReached() }, "at least one label")
 	assertPanics(t, "RequireReached empty", func() { RequireReached("") }, "non-empty label")
 	assertPanics(t, "RequireReached second empty", func() { RequireReached("ok", "") }, "non-empty label")
@@ -155,6 +159,8 @@ func TestEntrypointAndOptionPanicPreconditions(t *testing.T) {
 		assertPanics(t, "Verdict(\"\")", func() { at.Verdict("") })
 		assertPanics(t, "Classify(\"\", true)", func() { at.Classify("", true) })
 		assertPanics(t, "Event(\"\")", func() { at.Event("") })
+		assertPanics(t, "HasReached(\"\")", func() { _ = at.HasReached("") }, "HasReached label must not be empty")
+		assertPanics(t, "WithoutDraws(nil)", func() { at.WithoutDraws(nil) }, "WithoutDraws requires non-nil callback")
 		assertPanics(t, "T.RequireReached()", func() { at.RequireReached() }, "at least one label")
 		assertPanics(t, "T.RequireReached(\"\")", func() { at.RequireReached("") }, "must not be empty")
 		assertPanics(t, "T.RequireReached(\"ok\", \"\")", func() { at.RequireReached("ok", "") }, "must not be empty")
@@ -580,6 +586,13 @@ func TestEntrypointAndOptionPanicPreconditions(t *testing.T) {
 		at.recordUnexpectedGoexit()
 	}, nil)
 	sFuzzGoexit.requireFail(t, spyFailMakeFuzz, "unexpected runtime.Goexit()", "fuzz-cleanup-err")
+
+	sFuzzPureGoexitDraws := newSpyTB(t, "FuzzPureGoexitDraws")
+	runMakeFuzzTarget(sFuzzPureGoexitDraws, func(at *T) {
+		_ = Range(10, 20).Draw(at, "before_goexit")
+		runtime.Goexit()
+	}, []byte{5})
+	sFuzzPureGoexitDraws.requireFail(t, spyFailMakeFuzz, "unexpected runtime.Goexit()", "draw before_goexit = ")
 }
 
 func TestEnvAndMustExhaustContractRefusalMatrix(t *testing.T) {
@@ -629,23 +642,52 @@ func TestEnvAndMustExhaustContractRefusalMatrix(t *testing.T) {
 		mapEnv(map[string]string{"ASSAY_CHECKS": "bad", "ASSAY_REPLAY": "ignored"}))
 	sASBad.requireFail(t, spyFailConfig, "invalid ASSAY_CHECKS=")
 
-	// 2. Class 1 proof contract refusals (WithMinChecks & MustExhaust conflicts -> spyFailConfig).
-	for _, opts := range [][]Option{
-		{WithChecks(10), WithMinChecks(20), WithEnv(nil)},
-		{WithChecks(10), WithMinChecks(20), WithMinChecks(5), WithEnv(nil)}, // descending max(20, 5) == 20!
-		{WithMinChecks(50), mapEnv(map[string]string{"ASSAY_CHECKS": "25"})},
-		{MustExhaust(10), WithMinChecks(20), WithEnv(nil)},
-		{MustExhaust(20), WithSwarm(), WithEnv(nil)},
+	// 2. Class 1 proof and bound contract refusals (WithMinChecks, WithMaxChecks, & MustExhaust conflicts -> spyFailConfig).
+	for _, tc := range []struct {
+		opts    []Option
+		wantSub string
+	}{
+		{[]Option{WithChecks(10), WithMinChecks(20), WithEnv(nil)}, "configured checks (10) is smaller than WithMinChecks(20)"},
+		{[]Option{WithChecks(10), WithMinChecks(20), WithMinChecks(5), WithEnv(nil)}, "configured checks (10) is smaller than WithMinChecks(20)"},
+		{[]Option{WithMinChecks(50), mapEnv(map[string]string{"ASSAY_CHECKS": "25"})}, "configured checks (25) is smaller than WithMinChecks(50)"},
+		{[]Option{WithMinChecks(50), WithMaxChecks(20), WithEnv(nil)}, "WithMinChecks(50) exceeds WithMaxChecks(20)"},
+		{[]Option{WithMinChecks(15), WithMinChecks(50), WithMaxChecks(100), WithMaxChecks(20), WithEnv(nil)}, "WithMinChecks(50) exceeds WithMaxChecks(20)"},
+		{[]Option{MustExhaust(10), WithMinChecks(20), WithEnv(nil)}, "MustExhaust(10) is smaller than WithMinChecks(20)"},
+		{[]Option{MustExhaust(20), WithMaxChecks(19), WithEnv(nil)}, "MustExhaust(20) exceeds WithMaxChecks(19)"},
+		{[]Option{MustExhaust(20), WithChecks(20), WithEnv(nil)}, "MustExhaust cannot be combined with WithChecks()"},
+		{[]Option{MustExhaust(20), WithSwarm(), WithEnv(nil)}, "MustExhaust cannot be combined with WithSwarm()"},
+		{[]Option{WithChecks(41), WithMaxChecks(40), mapEnv(map[string]string{"ASSAY_CHECKS": "10"})}, "WithChecks(41) exceeds WithMaxChecks(40)"},
+		{[]Option{WithMinChecks(20), WithMaxChecks(40), mapEnv(map[string]string{"ASSAY_CHECKS": "10"})}, "configured checks (10) is smaller than WithMinChecks(20)"},
 	} {
 		s := newSpyTB(t, "Class1Refusal")
-		Check(s, func(at *T) { _ = intG.Draw(at, "x") }, opts...)
-		s.requireFail(t, spyFailConfig)
+		Check(s, func(at *T) { _ = intG.Draw(at, "x") }, tc.opts...)
+		s.requireFail(t, spyFailConfig, tc.wantSub)
+	}
+
+	wideIntG := testIntGen(0, 1_000_000, 0)
+	for _, posCase := range []struct {
+		name       string
+		opts       []Option
+		wantChecks int
+	}{
+		{"min_raises_unset_default_above_100", []Option{WithMinChecks(140), WithEnv(nil)}, 140},
+		{"max_clamps_unset_default_below_100", []Option{WithMaxChecks(35), WithMaxChecks(60), WithEnv(nil)}, 35},
+		{"min_and_max_above_100", []Option{WithMinChecks(120), WithMaxChecks(180), WithEnv(nil)}, 120},
+		{"min_and_max_below_100", []Option{WithMinChecks(15), WithMaxChecks(30), WithEnv(nil)}, 30},
+		{"max_clamps_env_checks_down_into_min", []Option{WithChecks(25), WithMinChecks(20), WithMaxChecks(40), mapEnv(map[string]string{"ASSAY_CHECKS": "500"})}, 40},
+	} {
+		sPos := newSpyTB(t, "BoundsOK_"+posCase.name)
+		stPos := Check(sPos, func(at *T) { _ = wideIntG.Draw(at, "x") }, posCase.opts...)
+		sPos.requirePass(t)
+		if stPos.Checks != posCase.wantChecks {
+			t.Fatalf("%s resolved Checks=%d, want %d", posCase.name, stPos.Checks, posCase.wantChecks)
+		}
 	}
 
 	for i, opts := range [][]Option{
-		{WithChecks(6), WithMinChecks(6), WithEnv(nil)},
-		{MustExhaust(6), WithMinChecks(6), WithEnv(nil)},
-		{WithChecks(100), WithMinChecks(50), WithEnv(nil)},
+		{WithChecks(6), WithMinChecks(6), WithMaxChecks(6), WithEnv(nil)},
+		{MustExhaust(6), WithMinChecks(6), WithMaxChecks(6), WithEnv(nil)},
+		{WithChecks(100), WithMinChecks(50), WithMaxChecks(100), WithEnv(nil)},
 	} {
 		sOK := newSpyTB(t, "MinChecksBoundaryOK")
 		stOK := Check(sOK, func(at *T) { _ = intG.Draw(at, "x") }, opts...)
@@ -653,6 +695,80 @@ func TestEnvAndMustExhaustContractRefusalMatrix(t *testing.T) {
 		if !stOK.Exhausted || stOK.Checks != 6 {
 			t.Fatalf("WithMinChecks boundary case #%d stats=%+v", i, stOK)
 		}
+	}
+
+	// 2b. (*T).WithoutDraws draw-lock refusal matrix, prologue closure, and Cleanup guard inheritance.
+	wdDrv := NewDriver([]Operation[int, *int]{
+		Op("NoopWD", func(*int) {}, func(*T, *int) {}),
+	}, WithSteps(0, 1))
+	wdProp := wdDrv.Property(func() int { return 0 }, func(*T) *int { v := 0; return &v })
+	for _, wdBad := range []struct {
+		name    string
+		fn      func(*T)
+		wantSub string
+	}{
+		{"Draw", func(gt *T) { _ = intG.Draw(gt, "bad") }, "Draw is forbidden inside Driver executor or invariant callback or WithoutDraws"},
+		{"Discard", func(gt *T) { gt.Discard("bad") }, "Discard is forbidden inside Driver executor or invariant callback or WithoutDraws"},
+		{"DriverRun", func(gt *T) { m, s := 0, 0; wdDrv.Run(gt, &m, &s) }, "Driver.Run is forbidden inside Driver executor or invariant callback or WithoutDraws"},
+		{"DriverProperty", func(gt *T) { wdProp(gt) }, "Driver.Property is forbidden inside Driver executor or invariant callback or WithoutDraws"},
+		{"RequireReachedInside", func(gt *T) { gt.RequireReached("bad") }, "RequireReached must be called in the trial prologue before any Draw, Driver, or Cleanup execution"},
+	} {
+		sWD := newSpyTB(t, "WithoutDraws_"+wdBad.name)
+		stWD := Check(sWD, func(at *T) {
+			_ = intG.Draw(at, "ok")
+			at.WithoutDraws(func(gt *T) {
+				wdBad.fn(gt)
+				t.Errorf("WithoutDraws(%s) fell through past contract refusal", wdBad.name)
+			})
+		}, WithChecks(5), WithEnv(nil))
+		sWD.requireFail(t, spyFailContract, wdBad.wantSub)
+		if stWD.ShrinkTrials != 0 {
+			t.Fatalf("WithoutDraws(%s) unexpectedly ran %d shrink trials", wdBad.name, stWD.ShrinkTrials)
+		}
+
+		// Cleanup (and nested Cleanup) registered while WithoutDraws is active MUST inherit the draw-lock guard!
+		sWDClean := newSpyTB(t, "WithoutDrawsCleanup_"+wdBad.name)
+		Check(sWDClean, func(at *T) {
+			_ = intG.Draw(at, "ok")
+			at.WithoutDraws(func(gt *T) {
+				gt.Cleanup(func() {
+					gt.Cleanup(func() {
+						wdBad.fn(gt)
+					})
+				})
+			})
+		}, WithChecks(5), WithEnv(nil))
+		sWDClean.requireFail(t, spyFailContract, wdBad.wantSub)
+	}
+
+	// WithoutDraws closes the trial prologue even when invoked before any Draw,
+	// while ordinary trial Cleanup registered BEFORE WithoutDraws runs with restored draw permission.
+	sWDClosesPrologue := newSpyTB(t, "WithoutDrawsClosesPrologue")
+	Check(sWDClosesPrologue, func(at *T) {
+		at.WithoutDraws(func(gt *T) {
+			gt.Event("inside_wd_event")
+			gt.Target("inside_wd_target", 3.0)
+			_ = gt.HasReached("inside_wd_event")
+		})
+		at.RequireReached("too_late_after_wd")
+	}, WithChecks(3), WithEnv(nil))
+	sWDClosesPrologue.requireFail(t, spyFailContract, "RequireReached must be called in the trial prologue")
+
+	sWDRestoresDepth := newSpyTB(t, "WithoutDrawsRestoresGuardDepth")
+	wdOrdinaryCleanupDraws := 0
+	stWDRestore := Check(sWDRestoresDepth, func(at *T) {
+		at.Cleanup(func() {
+			_ = Bool().Draw(at, "ordinary_cleanup_draw")
+			wdOrdinaryCleanupDraws++
+		})
+		at.WithoutDraws(func(gt *T) {
+			gt.Event("wd_ok")
+		})
+		_ = Bool().Draw(at, "post_wd_draw")
+	}, WithChecks(4), WithEnv(nil))
+	sWDRestoresDepth.requirePass(t)
+	if stWDRestore.Checks != 4 || stWDRestore.Labels["wd_ok"] != 4 || wdOrdinaryCleanupDraws != 4 {
+		t.Fatalf("WithoutDraws restore check mismatch: stats=%+v cleanDraws=%d", stWDRestore, wdOrdinaryCleanupDraws)
 	}
 
 	// 3. MustExhaust runtime non-shrinkable contract refusals (-> spyFailContract).
@@ -1039,18 +1155,45 @@ func TestAssertShrinksFaultMatrix(t *testing.T) {
 	}), func(int64) bool { return true }, func(int64) bool { return true }, WithChecks(5), WithEnv(nil))
 	sASReqReached.requireFail(t, spyFailContract, "RequireReached must be called in the trial prologue before any Draw, Driver, or Cleanup execution")
 
+	sASGateReached := newSpyTB(t, "ASGateReachedRefused")
+	asGateRan := false
+	AssertShrinks(sASGateReached, intG,
+		func(int64) bool { asGateRan = true; return true },
+		func(int64) bool { return true },
+		RequireReached("forbidden"), WithEnv(nil),
+	)
+	sASGateReached.requireFail(t, spyFailConfig, "AssertShrinks does not support RequireReached or RequireCoverage options")
+	if asGateRan {
+		t.Fatalf("AssertShrinks executed trials despite unsupported RequireReached option")
+	}
+
+	sASGateCov := newSpyTB(t, "ASGateCoverageRefused")
+	AssertShrinks(sASGateCov, intG,
+		func(int64) bool { asGateRan = true; return true },
+		func(int64) bool { return true },
+		RequireCoverage("forbidden", 50), WithEnv(nil),
+	)
+	sASGateCov.requireFail(t, spyFailConfig, "AssertShrinks does not support RequireReached or RequireCoverage options")
+	if asGateRan {
+		t.Fatalf("AssertShrinks executed trials despite unsupported RequireCoverage option")
+	}
+
 	sASUnexp := newSpyTB(t, "ASUnexp")
 	AssertShrinks(sASUnexp, intG, func(int64) bool { panic("fault-boom") }, func(int64) bool { return false }, WithChecks(5), WithEnv(nil))
-	sASUnexp.requireFail(t, spyFailAssertShrinks, "unexpected failure before fault predicate")
+	sASUnexp.requireFail(t, spyFailAssertShrinks, "unexpected failure before fault predicate", "panic: fault-boom", "assay_faults_test.go:")
 
-	// Non-fatal Error raised inside gen.Draw MUST NOT be masked by witnessVerdict!
+	sASGoexit := newSpyTB(t, "ASUnexpectedGoexitBeforeFault")
+	AssertShrinks(sASGoexit, intG, func(int64) bool { runtime.Goexit(); return false }, func(int64) bool { return false }, WithChecks(5), WithEnv(nil))
+	sASGoexit.requireFail(t, spyFailAssertShrinks, "unexpected failure before fault predicate", "unexpected runtime.Goexit() in trial or cleanup")
+
+	// Non-fatal Error raised inside gen.Draw MUST NOT be masked by witnessVerdict and MUST retain error message!
 	sASGenErr := newSpyTB(t, "ASGenNonFatalErr")
 	AssertShrinks(sASGenErr, Custom(func(at *T) int64 {
 		v := at.chooseInt(10, 50, 10, choicetree.DistBiased)
 		at.Error("generator-internal-error")
 		return v
 	}), func(v int64) bool { return v >= 10 }, func(v int64) bool { return v == 10 }, WithChecks(5), WithEnv(nil))
-	sASGenErr.requireFail(t, spyFailAssertShrinks, "unexpected failure before fault predicate")
+	sASGenErr.requireFail(t, spyFailAssertShrinks, "unexpected failure before fault predicate", "generator-internal-error")
 
 	// Flaky final witness: stops faulting, discards in Cleanup, diverges in choice sequence,
 	// or raises non-fatal Error inside Draw on final strict verification (skipping fault and minimal!).
@@ -1118,7 +1261,74 @@ func TestAssertShrinksFaultMatrix(t *testing.T) {
 		}
 		return v == 10
 	}, WithShrinkTrials(0), WithSeed(3), WithEnv(nil))
-	sASMinPanic.requireFail(t, spyFailAssertShrinks, "unexpected failure during final verification")
+	sASMinPanic.requireFail(t, spyFailAssertShrinks, "unexpected failure during final verification", "panic: minimal-boom-on-final-verify")
+
+	// AssertShrinks shrink callback rejects shrinkRejected candidates cleanly and tightens
+	// initial witness discard taint without regressing to a different discard taint.
+	sASSkipRej := newSpyTB(t, "ASAdaptiveShrinkRejectedAndDiscardTightening")
+	AssertShrinks(sASSkipRej, Custom(func(at *T) int64 {
+		v := at.chooseInt(0, 50, 0, choicetree.DistBiased)
+		if at.mode == modeAdaptiveReplay && v < 15 {
+			at.rejectShrinkCandidate()
+		}
+		if v >= 30 {
+			at.Cleanup(func() { at.Discard("initial-high-taint") })
+		} else if v >= 15 && v < 20 {
+			at.Cleanup(func() { at.Discard("regressed-other-taint") })
+		}
+		return v
+	}), func(v int64) bool { return v >= 15 }, func(v int64) bool { return v == 20 }, WithSeed(3), WithEnv(nil))
+	sASSkipRej.requirePass(t)
+
+	// AssertShrinks preserves and verifies persistent cleanup discard taint across search, same-taint
+	// shrinking, and final verification, fails closed on final-verification discard-taint drift or
+	// newly introduced flaky cleanup discard, and recognizes already-minimal fault hits even when
+	// cleanup calls Discard.
+	sASPersistTaint := newSpyTB(t, "ASPersistentCleanupDiscardTaint")
+	AssertShrinks(sASPersistTaint, Custom(func(at *T) int64 {
+		v := at.chooseInt(0, 50, 0, choicetree.DistBiased)
+		if v >= 20 {
+			at.Cleanup(func() { at.Discard("persistent-fault-taint") })
+		} else if v >= 15 {
+			at.Cleanup(func() { at.Discard("regressed-other-taint") })
+		}
+		return v
+	}), func(v int64) bool { return v >= 15 }, func(v int64) bool { return v == 20 }, WithSeed(3), WithEnv(nil))
+	sASPersistTaint.requirePass(t)
+
+	sASFinalTaintDrift := newSpyTB(t, "ASFinalVerificationDiscardTaintDrift")
+	AssertShrinks(sASFinalTaintDrift, Custom(func(at *T) int64 {
+		v := at.chooseInt(0, 50, 0, choicetree.DistBiased)
+		if v >= 20 {
+			if at.mode == modeStrictReplay {
+				at.Cleanup(func() { at.Discard("drifted-final-taint") })
+			} else {
+				at.Cleanup(func() { at.Discard("search-shrink-taint") })
+			}
+		}
+		return v
+	}), func(v int64) bool { return v >= 20 }, func(v int64) bool { return v == 20 }, WithSeed(3), WithEnv(nil))
+	sASFinalTaintDrift.requireFail(t, spyFailAssertShrinks, "shrunk witness failed to reproduce fault deterministically")
+
+	sASFinalFlakyDisc := newSpyTB(t, "ASFinalVerificationNewlyDiscarded")
+	AssertShrinks(sASFinalFlakyDisc, Custom(func(at *T) int64 {
+		v := at.chooseInt(0, 50, 0, choicetree.DistBiased)
+		if at.mode == modeStrictReplay {
+			at.Cleanup(func() { at.Discard("late-flaky-discard") })
+		}
+		return v
+	}), func(v int64) bool { return v >= 20 }, func(v int64) bool { return v == 20 }, WithSeed(3), WithEnv(nil))
+	sASFinalFlakyDisc.requireFail(t, spyFailAssertShrinks, "shrunk witness failed to reproduce fault deterministically")
+
+	sASOnlyMinTainted := newSpyTB(t, "ASOnlyMinimalCleanupDiscarded")
+	AssertShrinks(sASOnlyMinTainted, Custom(func(at *T) int64 {
+		v := at.chooseInt(0, 3, 0, choicetree.DistUniform)
+		if v == 2 {
+			at.Cleanup(func() { at.Discard("minimal-only-taint") })
+		}
+		return v
+	}), func(v int64) bool { return v == 2 }, func(v int64) bool { return v == 2 }, MustExhaust(10), WithEnv(nil))
+	sASOnlyMinTainted.requireFail(t, spyFailAssertShrinks, "triggered fault only on values already satisfying minimal")
 
 	// rejectShrinkCandidate clamps shrink floor cleanly during Check even when a non-fatal Error already latched outcomeFail with identical Verdict.
 	sRejShrink := newSpyTB(t, "RejectShrinkCand")
@@ -1563,10 +1773,155 @@ func TestHealthCheckCoverageGateAndStrictReplayFaultMatrix(t *testing.T) {
 	Check(sGatePctThenReachedZero, func(at *T) {
 		_ = intG.Draw(at, "x")
 	}, WithChecks(10), RequireCoverage("unhit", 50.0), RequireReached("unhit"), WithEnv(nil))
-	sGatePctThenReachedZero.requireFail(t, spyFailCoverageGate,
+	noHintMsg := sGatePctThenReachedZero.requireFail(t, spyFailCoverageGate,
 		`RequireCoverage("unhit", 50.00%): 0/10 (0.00%)`,
 		`RequireReached("unhit"): 0/10 hits`,
 	)
+	if strings.Contains(noHintMsg, "WithMinChecks") {
+		t.Fatalf("RequireReached with 1 <= 10 checks unexpectedly included WithMinChecks hint:\n%s", noHintMsg)
+	}
+
+	// RequireReached failure when distinct required labels exceed Stats.Checks includes WithMinChecks hint,
+	// whereas a RequireCoverage-only failure when all distinct RequireReached labels passed omits the hint.
+	sGateHint := newSpyTB(t, "CovGateWithMinChecksHint")
+	Check(sGateHint, func(at *T) {
+		at.RequireReached("lbl_c")
+		_ = intG.Draw(at, "x")
+		at.Event("lbl_a")
+	}, WithChecks(2), RequireReached("lbl_a", "lbl_b"), WithEnv(nil))
+	sGateHint.requireFail(t, spyFailCoverageGate,
+		`RequireReached("lbl_b"): 0/2 hits`,
+		`RequireReached("lbl_c"): 0/2 hits`,
+		"3 distinct RequireReached labels exceed 2 executed checks, consider WithMinChecks(3)",
+	)
+
+	sGateExactEqNoHint := newSpyTB(t, "CovGateExactEqNoMinChecksHint")
+	Check(sGateExactEqNoHint, func(at *T) {
+		_ = intG.Draw(at, "x")
+		at.Event("lbl_a")
+	}, WithChecks(2), RequireReached("lbl_a", "lbl_b"), WithEnv(nil))
+	exactEqMsg := sGateExactEqNoHint.requireFail(t, spyFailCoverageGate, `RequireReached("lbl_b"): 0/2 hits`)
+	if strings.Contains(exactEqMsg, "WithMinChecks") {
+		t.Fatalf("RequireReached with 2 distinct labels == 2 checks printed spurious WithMinChecks hint:\n%s", exactEqMsg)
+	}
+
+	sGateNoHintWhenReachedPassed := newSpyTB(t, "CovGateNoMinChecksHintWhenReachedPassed")
+	Check(sGateNoHintWhenReachedPassed, func(at *T) {
+		_ = intG.Draw(at, "x")
+		at.Event("lbl_a")
+		at.Event("lbl_b")
+		at.Event("lbl_c")
+	}, WithChecks(2), RequireReached("lbl_a", "lbl_b", "lbl_c"), RequireCoverage("lbl_d", 50.0), WithEnv(nil))
+	onlyCovMsg := sGateNoHintWhenReachedPassed.requireFail(t, spyFailCoverageGate, `RequireCoverage("lbl_d", 50.00%): 0/2 (0.00%)`)
+	if strings.Contains(onlyCovMsg, "WithMinChecks") {
+		t.Fatalf("RequireCoverage failure without RequireReached failure printed spurious WithMinChecks hint:\n%s", onlyCovMsg)
+	}
+
+	// Direct non-colliding RequireCoverage and label-table percentage formatting across rounding-collision,
+	// positive sub-0.005%, 1-ULP IEEE-754 boundary (1/3 vs 100.0/3.0), and 0-check boundaries.
+	near10Msg := evaluateCoverageGates(
+		[]coverageGate{{label: "near10", pct: 10.0}},
+		100_000,
+		map[string]int{"near10": 9_996},
+	)
+	if !strings.Contains(near10Msg, `RequireCoverage("near10", 10.000%): 9996/100000 (9.996%)`) {
+		t.Fatalf("9996/100000 3-decimal rounding-collision formatting = %q", near10Msg)
+	}
+	near10FourDecMsg := evaluateCoverageGates(
+		[]coverageGate{{label: "near10", pct: 10.0}},
+		1_000_000,
+		map[string]int{"near10": 99_996},
+	)
+	if !strings.Contains(near10FourDecMsg, `RequireCoverage("near10", 10.0000%): 99996/1000000 (9.9996%)`) {
+		t.Fatalf("99996/1000000 4-decimal rounding-collision formatting = %q", near10FourDecMsg)
+	}
+	tinyPosMsg := evaluateCoverageGates(
+		[]coverageGate{{label: "tiny", pct: 1.0}},
+		100_000,
+		map[string]int{"tiny": 1},
+	)
+	if !strings.Contains(tinyPosMsg, `RequireCoverage("tiny", 1.000%): 1/100000 (0.001%)`) ||
+		!strings.Contains(tinyPosMsg, "tiny: 1/100000 (0.001%)") {
+		t.Fatalf("1/100000 positive sub-0.005%% formatting = %q", tinyPosMsg)
+	}
+	sGateOneThirdULP := newSpyTB(t, "CovGateOneThirdULP")
+	ulpTrial := 0
+	Check(sGateOneThirdULP, func(at *T) {
+		_ = intG.Draw(at, "x")
+		ulpTrial++
+		at.Classify("third", ulpTrial == 1)
+	}, WithChecks(3), RequireCoverage("third", 100.0/3.0), WithEnv(nil))
+	ulpMsg := sGateOneThirdULP.requireFail(t, spyFailCoverageGate, "1/3 (")
+	if strings.Contains(ulpMsg, `33.333333333333336%): 1/3 (33.333333333333336%)`) {
+		t.Fatalf("1-ULP 1/3 RequireCoverage formatted identical want and got percentages:\n%s", ulpMsg)
+	}
+	zeroChecksMsg := evaluateCoverageGates(
+		[]coverageGate{{label: "z", pct: 10.0}},
+		0,
+		map[string]int{"z": 0},
+	)
+	if !strings.Contains(zeroChecksMsg, `RequireCoverage("z", 10.00%): 0/0 (0.00%)`) ||
+		!strings.Contains(zeroChecksMsg, "z: 0/0 (0.00%)") {
+		t.Fatalf("0-checks coverage formatting = %q", zeroChecksMsg)
+	}
+
+	// Subnormal and extreme 128-bit exact RequireCoverage and formatCoveragePcts boundaries:
+	// 0 hits against math.SmallestNonzeroFloat64 fails closed without pct/100 underflow,
+	// >= 1 hit passes, standalone formatCoveragePcts(1, 10, math.SmallestNonzeroFloat64) terminates,
+	// and 128-bit scaledHitBelowPct handles tight bitLen+shift == 117/118, shift >= 64, and hiL != 0 regimes.
+	sGateSubnormZero := newSpyTB(t, "CovGateSubnormZero")
+	Check(sGateSubnormZero, func(at *T) {
+		_ = intG.Draw(at, "x")
+	}, WithChecks(10), RequireCoverage("never_subnorm", math.SmallestNonzeroFloat64), WithEnv(nil))
+	sGateSubnormZero.requireFail(t, spyFailCoverageGate, `RequireCoverage("never_subnorm", 0.`, `: 0/10 (0.`)
+
+	sGateSubnormPass := newSpyTB(t, "CovGateSubnormPass")
+	subnormHitOnce := false
+	Check(sGateSubnormPass, func(at *T) {
+		_ = intG.Draw(at, "x")
+		if !subnormHitOnce {
+			subnormHitOnce = true
+			at.Event("once_subnorm")
+		}
+	}, WithChecks(10), RequireCoverage("once_subnorm", math.SmallestNonzeroFloat64), WithEnv(nil))
+	sGateSubnormPass.requirePass(t)
+
+	wSmallest, gSmallest := formatCoveragePcts(1, 10, math.SmallestNonzeroFloat64)
+	if wSmallest == gSmallest || !isZeroFormattedPct(gSmallest) || isZeroFormattedPct(wSmallest) {
+		t.Fatalf("formatCoveragePcts(1, 10, SmallestNonzeroFloat64) = (%q, %q)", wSmallest, gSmallest)
+	}
+	wRoundUp2Dec, gRoundUp2Dec := formatCoveragePcts(6, 100_000, 1.0)
+	if wRoundUp2Dec != "1.00" || gRoundUp2Dec != "0.01" {
+		t.Fatalf("formatCoveragePcts(6, 100000, 1.0) = (%q, %q), want (\"1.00\", \"0.01\")", wRoundUp2Dec, gRoundUp2Dec)
+	}
+	subHalfBpMsg := evaluateCoverageGates(
+		[]coverageGate{{label: "four_bp", pct: 1.0}},
+		100_000,
+		map[string]int{"four_bp": 4, "six_bp": 6},
+	)
+	if !strings.Contains(subHalfBpMsg, `RequireCoverage("four_bp", 1.000%): 4/100000 (0.004%)`) ||
+		!strings.Contains(subHalfBpMsg, "four_bp: 4/100000 (0.004%)") ||
+		!strings.Contains(subHalfBpMsg, "six_bp: 6/100000 (0.01%)") {
+		t.Fatalf("0.004%% vs 0.006%% label-table rounding formatting = %q", subHalfBpMsg)
+	}
+
+	pctTight117 := math.Ldexp(math.Nextafter(2.0, 0.0), -58)
+	if !scaledHitBelowPct(1, math.MaxUint64, pctTight117) {
+		t.Fatalf("scaledHitBelowPct tight 117-bit boundary returned false, want true")
+	}
+	pct118 := math.Ldexp(math.Nextafter(2.0, 0.0), -59)
+	if scaledHitBelowPct(1, math.MaxUint64, pct118) {
+		t.Fatalf("scaledHitBelowPct 118-bit boundary returned true, want false")
+	}
+	pctShift66 := math.Ldexp(1.0, -14)
+	if !scaledHitBelowPct(1, (100<<14)+1, pctShift66) || scaledHitBelowPct(1, 100<<14, pctShift66) {
+		t.Fatalf("scaledHitBelowPct shift >= 64 (2^-14%%) boundary mismatch")
+	}
+	const highHit = (uint64(1) << 60) - 1
+	const highChecks = uint64(1) << 60
+	if !scaledHitBelowPct(highHit, highChecks, 100.0) || scaledHitBelowPct(highChecks-1, highChecks, 50.0) {
+		t.Fatalf("scaledHitBelowPct hiL != 0 / 2^60 precision boundary mismatch")
+	}
 
 	// 6. Strict ASSAY_REPLAY decode error, target mismatch (all 4 TestName combinations), and divergence matrix.
 	var capturedID ir.TargetID
@@ -2198,7 +2553,9 @@ func TestTLifecycleAndGoroutinePhaseMatrix(t *testing.T) {
 			{"Verdict", func() { deadT.Verdict("v") }},
 			{"Classify", func() { deadT.Classify("c", true) }},
 			{"Classify", func() { deadT.Event("e") }},
+			{"HasReached", func() { _ = deadT.HasReached("r") }},
 			{"RequireReached", func() { deadT.RequireReached("r") }},
+			{"WithoutDraws", func() { deadT.WithoutDraws(func(*T) {}) }},
 			{"Target", func() { deadT.Target("tg", 1.0) }},
 			{"OnFailure", func() { deadT.OnFailure(func() string { return "" }) }},
 			{"FlushRepro", func() { deadT.FlushRepro() }},
@@ -2217,6 +2574,19 @@ func TestGeneratorAndOptionPanicPreconditionMatrix(t *testing.T) {
 	assertPanics(t, "ByteAlphabet nil", func() { _ = ByteAlphabet(nil) }, "ByteAlphabet requires non-empty")
 	assertPanics(t, "ByteAlphabet empty", func() { _ = ByteAlphabet([]byte{}) }, "ByteAlphabet requires non-empty")
 	assertPanics(t, "ByteRange lo > hi", func() { _ = ByteRange('z', 'a') }, "ByteRange requires lo <= hi")
+	assertPanics(t, "RuneRange lo < 0", func() { _ = RuneRange(-1, 'a') }, "RuneRange requires valid Unicode scalar bounds lo <= hi")
+	assertPanics(t, "RuneRange hi > MaxRune", func() { _ = RuneRange('a', 0x110000) }, "RuneRange requires valid Unicode scalar bounds lo <= hi")
+	assertPanics(t, "RuneRange lo surrogate 0xD800", func() { _ = RuneRange(0xD800, 0xE000) }, "RuneRange requires valid Unicode scalar bounds lo <= hi")
+	assertPanics(t, "RuneRange lo surrogate 0xDFFF", func() { _ = RuneRange(0xDFFF, 0xE000) }, "RuneRange requires valid Unicode scalar bounds lo <= hi")
+	assertPanics(t, "RuneRange hi surrogate 0xD800", func() { _ = RuneRange(0xD7FF, 0xD800) }, "RuneRange requires valid Unicode scalar bounds lo <= hi")
+	assertPanics(t, "RuneRange hi surrogate 0xDFFF", func() { _ = RuneRange(0xD7FF, 0xDFFF) }, "RuneRange requires valid Unicode scalar bounds lo <= hi")
+	assertPanics(t, "RuneRange lo > hi", func() { _ = RuneRange('z', 'a') }, "RuneRange requires valid Unicode scalar bounds lo <= hi")
+	assertPanics(t, "WithMaxDepth(0)", func() { _ = WithMaxDepth(0) }, "WithMaxDepth requires 1 <= maxDepth <= 64")
+	assertPanics(t, "WithMaxDepth(-4)", func() { _ = WithMaxDepth(-4) }, "WithMaxDepth requires 1 <= maxDepth <= 64")
+	assertPanics(t, "WithMaxDepth(65)", func() { _ = WithMaxDepth(65) }, "WithMaxDepth requires 1 <= maxDepth <= 64")
+	_ = WithMaxDepth(1)
+	_ = WithMaxDepth(64)
+	_ = RuneRange(0, 0x10FFFF)
 	assertPanics(t, "Alphabet empty", func() { _ = Alphabet("") }, "Alphabet requires non-empty valid UTF-8")
 	assertPanics(t, "Alphabet invalid UTF-8", func() { _ = Alphabet("ab\xffcd") }, "Alphabet requires non-empty valid UTF-8")
 	assertPanics(t, "RuneTable empty", func() { _ = RuneTable() }, "RuneTable requires at least one RangeTable")
@@ -2258,6 +2628,8 @@ func TestGeneratorAndOptionPanicPreconditionMatrix(t *testing.T) {
 	assertPanics(t, "Bytes nil opt", func() { _ = Bytes(0, 4, nil) }, "Bytes received nil BytesOption")
 	assertPanics(t, "String nil opt", func() { _ = String(0, 4, nil) }, "String received nil StringOption")
 	assertPanics(t, "Rune nil opt", func() { _ = Rune(nil) }, "Rune received nil RuneOption")
+	assertPanics(t, "Deferred nil opt", func() { _ = Deferred(func() *Gen[int] { return intG }, nil) }, "Deferred received nil DeferredOption")
+	assertPanics(t, "Recursive nil opt", func() { _ = Recursive(func(*Gen[int]) *Gen[int] { return intG }, nil) }, "Recursive received nil DeferredOption")
 	assertPanics(t, "Slice nil opt", func() { _ = Slice(intG, 0, 4, nil) }, "Slice received nil LenOption")
 	assertPanics(t, "DepSlice nil opt", func() { _ = DepSlice(func(*T, []int) int { return 0 }, 0, 4, nil) }, "DepSlice received nil LenOption")
 	assertPanics(t, "UniqueSlice nil opt", func() { _ = UniqueSlice(intG, 0, 4, nil) }, "UniqueSlice received nil LenOption")
@@ -2373,8 +2745,26 @@ func TestGeneratorAndOptionPanicPreconditionMatrix(t *testing.T) {
 	assertPanics(t, "Map nil gen", func() { _ = Map(nilIntGen, func(v int) int { return v }) }, "Map requires non-nil *Gen")
 	assertPanics(t, "Map nil fn", func() { _ = Map[int, int](intG, nil) }, "Map requires non-nil transform callback")
 	assertPanics(t, "Deferred nil fn", func() { _ = Deferred[int](nil) }, "Deferred requires non-nil callback")
+	assertPanics(t, "Recursive nil fn", func() { _ = Recursive[int](nil) }, "Recursive requires non-nil callback")
 
-	// Deferred callback returning nil *Gen MUST panic on EVERY draw attempt while invoking fn() only once!
+	// Panicking or nil-returning Deferred / Recursive callbacks MUST NOT poison subsequent draws:
+	// verifyFlakyReplay reproduces the exact original panic site and message without reporting a
+	// false verdict-mismatch flaky-replay failure, and once a transient fault clears, memoization
+	// stores the valid *Gen and invokes fn() strictly once thereafter.
+	panicDefCalls := 0
+	panicDefGen := Deferred(func() *Gen[int] {
+		panicDefCalls++
+		panic("deferred-setup-explosion")
+	})
+	spyDefPanic := newSpyTB(t, "TestDeferredPanicNotPoisonedOnFlakyReplay")
+	Check(spyDefPanic, func(at *T) {
+		_ = panicDefGen.Draw(at, "bad_panic_def")
+	}, WithChecks(5), WithEnv(nil))
+	spyDefPanic.requireFail(t, spyFailProperty, "panic: deferred-setup-explosion")
+	if panicDefCalls < 2 {
+		t.Fatalf("panicking Deferred callback ran %d times across search + flaky-replay, want >= 2", panicDefCalls)
+	}
+
 	nilDefCalls := 0
 	nilDefGen := Deferred(func() *Gen[int] {
 		nilDefCalls++
@@ -2387,8 +2777,36 @@ func TestGeneratorAndOptionPanicPreconditionMatrix(t *testing.T) {
 		}, WithChecks(1), WithShrinkTrials(0), WithEnv(nil))
 		spyDefNil.requireFail(t, spyFailProperty, "panic: assay: Deferred callback returned nil *Gen")
 	}
-	if nilDefCalls != 1 {
-		t.Fatalf("Deferred sync.Once invoked nil-returning callback %d times, want exact 1", nilDefCalls)
+	if nilDefCalls != 4 {
+		t.Fatalf("non-poisoning Deferred invoked nil-returning callback %d times across 2 (search+flaky) runs, want exact 4", nilDefCalls)
+	}
+
+	transientFault := true
+	transientCalls := 0
+	recTransientGen := Recursive(func(*Gen[int]) *Gen[int] {
+		transientCalls++
+		if transientFault {
+			panic("transient-recursive-init-boom")
+		}
+		return Just(42)
+	})
+	spyRecBoom := newSpyTB(t, "TestRecursiveTransientPanicFirstRun")
+	Check(spyRecBoom, func(at *T) {
+		_ = recTransientGen.Draw(at, "rt")
+	}, WithChecks(1), WithShrinkTrials(0), WithEnv(nil))
+	spyRecBoom.requireFail(t, spyFailProperty, "panic: transient-recursive-init-boom")
+
+	transientFault = false
+	beforeValidCalls := transientCalls
+	spyRecRecovered := newSpyTB(t, "TestRecursiveTransientPanicRecoveredRun")
+	Check(spyRecRecovered, func(at *T) {
+		if got := recTransientGen.Draw(at, "rt"); got != 42 {
+			at.Fatalf("got %d, want 42", got)
+		}
+	}, WithChecks(5), WithEnv(nil))
+	spyRecRecovered.requirePass(t)
+	if transientCalls != beforeValidCalls+1 {
+		t.Fatalf("memoized Recursive invoked callback %d times after recovery, want exact 1", transientCalls-beforeValidCalls)
 	}
 
 	// Unsatisfiable UniqueSlice, UniqueSliceBy, and MapOf report attributed discard sites in discard-exhaustion healthcheck.
@@ -3854,6 +4272,53 @@ func TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix(t *testing.T) {
 			}
 		}, MustExhaust(10), WithEnv(nil))
 		spyOnce1Hit.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+
+		// Trial-1-constructed cached active Driver promoted across trials MUST NOT merge its executed > 0 count
+		// into an ephemeral single-trial vacuous Driver constructed at the exact same lexical site on trial 3,
+		// and provisional firstSeq back-dating MUST preserve chronological phase ordinal #2 when the promoted
+		// Driver runs at site A on trial 1 and [vacuous site B, active site A] on trial 2.
+		var dPromoted *Driver[int, *int]
+		promoTrial := 0
+		spyCrossPromote := newSpyTB(t, "TestTrialConstructedCrossPromoteDoesNotMaskSameStackEphemeral")
+		Check(spyCrossPromote, func(at *T) {
+			_ = Range(0, 9).Draw(at, "step")
+			promoTrial++
+			if promoTrial > 3 {
+				return
+			}
+			m, s := 0, 0
+			var drv *Driver[int, *int]
+			if promoTrial == 2 {
+				drv = dPromoted
+			} else {
+				elig := promoTrial == 1
+				op := Op("SameStackOp", noopModel, noopExec).Pre(func(*int) bool { return elig })
+				drv = NewDriver([]Operation[int, *int]{op}, WithSteps(1, 1))
+				if promoTrial == 1 {
+					dPromoted = drv
+				}
+			}
+			drv.Run(at, &m, &s)
+		}, WithChecks(3), WithEnv(nil))
+		spyCrossPromote.requireFail(t, spyFailHealthStatefulVacuity, "Driver phase #1 (MaxSteps=1)")
+
+		var dBackdate *Driver[int, *int]
+		backdateTrial := 0
+		spyFirstSeqBackdate := newSpyTB(t, "TestPromotedProvisionalFirstSeqBackdatePreservesPhaseOrdinal")
+		Check(spyFirstSeqBackdate, func(at *T) {
+			_ = Range(0, 9).Draw(at, "step")
+			backdateTrial++
+			if backdateTrial == 1 {
+				op := Op("BackdateOp", func(m *int) { *m = 2 }, noopExec).Pre(func(m *int) bool { return *m > 0 })
+				dBackdate = NewDriver([]Operation[int, *int]{op}, WithSteps(0, 1))
+			} else {
+				m0, s0 := 0, 0
+				dBackdate.Run(at, &m0, &s0)
+			}
+			m1, s1 := 1, 0
+			dBackdate.Run(at, &m1, &s1)
+		}, WithChecks(8), WithEnv(nil))
+		spyFirstSeqBackdate.requireFail(t, spyFailHealthStatefulVacuity, "Driver phase #2 (MaxSteps=1)")
 	}
 
 	// (k) Active-*assay.T executor Cleanup guard + standalone direct outerTB failure OnFailure latching:
@@ -4374,6 +4839,23 @@ func TestCheckTestingTScopeIsolationAndGuardRaces(t *testing.T) {
 			t.Fatalf("spy Check run #%d Checks = %d, want 1", run, st.Checks)
 		}
 		requireActiveScopes("after spy Check", 0, true)
+	}
+	spy.requirePass(t)
+
+	// AssertShrinks precondition panics also execute before scope claiming, and non-*testing.T TBs
+	// remain reusable across multiple AssertShrinks calls with zero persistent scope entries.
+	var nilBoolGen *Gen[bool]
+	assertPanics(t, "AssertShrinks nil *Gen before claim", func() {
+		AssertShrinks(spy, nilBoolGen, func(bool) bool { return true }, func(bool) bool { return true })
+	}, "AssertShrinks requires non-nil *Gen")
+	requireActiveScopes("after AssertShrinks nil *Gen panic", 0, true)
+	assertPanics(t, "AssertShrinks nil Option before claim", func() {
+		AssertShrinks(spy, Bool(), func(bool) bool { return true }, func(bool) bool { return true }, nil)
+	}, "nil Option")
+	requireActiveScopes("after AssertShrinks nil Option panic", 0, true)
+	for run := 0; run < 2; run++ {
+		AssertShrinks(spy, Range(0, 10), func(v int) bool { return v >= 3 }, func(v int) bool { return v == 3 }, WithSeed(1), WithEnv(nil))
+		requireActiveScopes("after spy AssertShrinks", 0, true)
 	}
 	spy.requirePass(t)
 

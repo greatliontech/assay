@@ -839,3 +839,13 @@ bindings {
   role: BINDING_ROLE_IMPLEMENTS
   shape_hash: "2548737e6696c9d0e0a3ccf26a5f1209a3a762204e56d69e951127ba3bef1025"
 }
+
+bindings {
+  requirement_id: "REQ-state-guard-and-bridge"
+  content_hash: "5c39315dfcc1087439f607f06e4799c9ebf97de33956ec3829f21fd7c32f794c"
+  source_hash: "4312cb2d55d5a66de18c3e1b9ac47c6ef3abd313b0dece9377c8303a116fee97"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.T.WithoutDraws"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "4091111e5a1e95d68a3b4a4e3d4a45ccf8cb637f6e066b89fabc6fa3520e0089"
+}

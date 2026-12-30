@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 
@@ -22,7 +23,7 @@ type Integer interface {
 		~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64 | ~uintptr
 }
 
-// --- Nine-Interface Compile-Time Sealed Generator Option Hierarchy ---
+// --- Ten-Interface Compile-Time Sealed Generator Option Hierarchy ---
 
 // IntOption configures Int and Range. IntOption is a sealed interface.
 type IntOption interface {
@@ -47,6 +48,12 @@ type BytesOption interface {
 // StringOption configures String. StringOption is a sealed interface.
 type StringOption interface {
 	applyStringOption(*stringConfig)
+}
+
+// DeferredOption configures [Deferred] and [Recursive]. DeferredOption is a
+// sealed interface.
+type DeferredOption interface {
+	applyDeferredOption(*deferredConfig)
 }
 
 // LenOption configures length distributions on Bytes, String, Slice, DepSlice,
@@ -114,6 +121,10 @@ type stringConfig struct {
 	alpha    ir.RuneAlphabet
 }
 
+type deferredConfig struct {
+	maxDepth int
+}
+
 type shrinkToOpt struct {
 	spec shrinkTargetSpec
 }
@@ -167,10 +178,17 @@ func (o runeAlphaOpt) applyStringOption(cfg *stringConfig) {
 	cfg.alpha = o.alpha
 }
 
+type maxDepthOpt int
+
+func (d maxDepthOpt) applyDeferredOption(cfg *deferredConfig) {
+	cfg.maxDepth = int(d)
+}
+
 var (
 	_ IntOption       = shrinkToOpt{}
 	_ FloatOption     = floatFlagOpt(0)
 	_ BytesOption     = byteAlphaOpt{}
+	_ DeferredOption  = maxDepthOpt(0)
 	_ LenOption       = lenDistOpt(0)
 	_ RuneOption      = runeAlphaOpt{}
 	_ UniformOption   = uniformOpt{}
@@ -274,6 +292,18 @@ func Alphabet(chars string) RuneOption {
 	return runeAlphaOpt{alpha: ir.CustomRuneAlphabet(chars)}
 }
 
+// RuneRange restricts [Rune] or [String] to all valid Unicode scalar values in
+// the inclusive range [lo, hi] (automatically excluding UTF-16 surrogates
+// 0xD800..0xDFFF when the range spans across them), shrinking toward 'a' when
+// 'a' lies in [lo, hi] and toward lo otherwise. Panics if lo or hi is not a
+// valid Unicode scalar value or if lo > hi.
+func RuneRange(lo, hi rune) RuneOption {
+	if !utf8.ValidRune(lo) || !utf8.ValidRune(hi) || lo > hi {
+		panic("assay: RuneRange requires valid Unicode scalar bounds lo <= hi")
+	}
+	return runeAlphaOpt{alpha: ir.RuneRangeAlphabet(lo, hi)}
+}
+
 // RuneTable restricts Rune or String to the union of valid Unicode scalar
 // values across tables, defensively cloning table contents, ignoring Lo > Hi
 // entries, stripping UTF-16 surrogates (0xD800..0xDFFF) and code points above
@@ -286,6 +316,29 @@ func RuneTable(tables ...*unicode.RangeTable) RuneOption {
 		panic("assay: " + errMsg)
 	}
 	return runeAlphaOpt{alpha: alpha}
+}
+
+// WithMaxDepth sets the maximum recursion depth (1 <= maxDepth <= 64, default
+// 16) for [Deferred] or [Recursive], deterministically forcing the lowest-index
+// positive-weight arm of multi-arm [OneOf] and [Weighted] branches once the
+// effective recursion depth budget is reached. Panics if maxDepth < 1 or
+// maxDepth > 64.
+func WithMaxDepth(maxDepth int) DeferredOption {
+	if maxDepth < 1 || maxDepth > choicetree.MaxRecDepth {
+		panic("assay: WithMaxDepth requires 1 <= maxDepth <= 64")
+	}
+	return maxDepthOpt(maxDepth)
+}
+
+func resolveDeferredOptions(caller string, opts []DeferredOption) deferredConfig {
+	cfg := deferredConfig{maxDepth: choicetree.DefaultMaxRecDepth}
+	for _, opt := range opts {
+		if opt == nil {
+			panic("assay: " + caller + " received nil DeferredOption")
+		}
+		opt.applyDeferredOption(&cfg)
+	}
+	return cfg
 }
 
 func resolveLenOptions(caller string, opts []LenOption) choicetree.LenDist {
@@ -936,13 +989,17 @@ func Map[A, B any](gen *Gen[A], fn func(A) B) *Gen[B] {
 }
 
 // Deferred constructs a recursive generator that lazily resolves fn once on
-// first draw via a per-instance [sync.Once] and bounds recursion depth
-// automatically during generation and shrinking. Panics if fn == nil or if
-// fn() returns a nil or uninitialized generator at draw time.
-func Deferred[V any](fn func() *Gen[V]) *Gen[V] {
+// first successful draw via panic-safe per-instance synchronization (so a
+// panicking or nil-returning fn never poisons subsequent calls) and bounds
+// recursion depth during generation and shrinking (default maximum depth 16,
+// configurable via [WithMaxDepth]). Panics if fn == nil, on any nil
+// [DeferredOption], or if fn() returns a nil or uninitialized generator at
+// draw time.
+func Deferred[V any](fn func() *Gen[V], opts ...DeferredOption) *Gen[V] {
 	if fn == nil {
 		panic("assay: Deferred requires non-nil callback")
 	}
+	cfg := resolveDeferredOptions("Deferred", opts)
 	_, defOrigin := captureLayerOrigin("")
 	var defStackHash uint64
 	if defOrigin.ctorTrialAnchor != 0 {
@@ -952,21 +1009,52 @@ func Deferred[V any](fn func() *Gen[V]) *Gen[V] {
 	id := new(byte)
 	genID := reflect.ValueOf(id).Pointer()
 	meta := shrink.RecursiveMeta(genID)
-	var once sync.Once
-	var resolved *Gen[V]
-	return newGen(func(t *T) V {
-		once.Do(func() {
-			runWithDeferredAnchor(defOrigin.ctorTrialAnchor, defStackHash, func() {
-				resolved = fn()
-			})
+	maxDepth := cfg.maxDepth
+	var initMu sync.Mutex
+	var resolvedPtr atomic.Pointer[Gen[V]]
+	resolve := func() *Gen[V] {
+		if r := resolvedPtr.Load(); r != nil {
+			return r
+		}
+		initMu.Lock()
+		defer initMu.Unlock()
+		if r := resolvedPtr.Load(); r != nil {
+			return r
+		}
+		var cand *Gen[V]
+		runWithDeferredAnchor(defOrigin.ctorTrialAnchor, defStackHash, func() {
+			cand = fn()
 		})
-		if !resolved.valid() {
+		if !cand.valid() {
 			panic("assay: Deferred callback returned nil *Gen")
 		}
-		t.pushSpan(ir.SpanRecursive, tag, meta)
+		resolvedPtr.Store(cand)
+		return cand
+	}
+	return newGen(func(t *T) V {
+		resolved := resolve()
+		t.pushRecursiveSpan(tag, meta, maxDepth)
 		v := resolved.draw(t)
 		t.popSpan()
 		runtime.KeepAlive(id)
 		return v
 	})
+}
+
+// Recursive constructs a fixed-point recursive generator by binding self to
+// the resulting [Deferred] generator and lazily resolving fn(self) on first
+// successful draw, ensuring base leaves and recursive branches share one
+// recursive generator identity for subtree shrinking. Panics if fn == nil, on
+// any nil [DeferredOption], or if fn(self) returns a nil or uninitialized
+// generator at draw time.
+func Recursive[V any](fn func(self *Gen[V]) *Gen[V], opts ...DeferredOption) *Gen[V] {
+	if fn == nil {
+		panic("assay: Recursive requires non-nil callback")
+	}
+	_ = resolveDeferredOptions("Recursive", opts)
+	var self *Gen[V]
+	self = Deferred(func() *Gen[V] {
+		return fn(self)
+	}, opts...)
+	return self
 }

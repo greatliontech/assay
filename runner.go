@@ -1,16 +1,19 @@
 package assay
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
 	"math/rand/v2"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"weak"
 
 	"github.com/greatliontech/assay/internal/choicetree"
 	"github.com/greatliontech/assay/internal/ir"
@@ -32,9 +35,21 @@ type runnerEnv struct {
 	runNonce     uint64
 	nextTrialSeq atomic.Uint64
 
-	eagerMu     sync.Mutex
-	tempMu      sync.Mutex
-	baseTempDir string
+	eagerMu          sync.Mutex
+	tempMu           sync.Mutex
+	baseTempDir      string
+	labelMu          sync.Mutex
+	committedLabels  map[string]struct{}
+	stackMu          sync.Mutex
+	invokeStackCache map[[32]byte]string
+	boundaryReturnPC atomic.Uintptr
+}
+
+func (env *runnerEnv) hasCommittedLabel(label string) bool {
+	env.labelMu.Lock()
+	_, ok := env.committedLabels[label]
+	env.labelMu.Unlock()
+	return ok
 }
 
 func newRunnerEnv(outerTB TB, cfg resolvedConfig) *runnerEnv {
@@ -239,98 +254,217 @@ func (env *runnerEnv) executeAssayReplay(prop func(*T)) Stats {
 	return stats
 }
 
-type driverPhaseStat struct {
-	ordinal  int
+type aggPhaseStat struct {
+	firstSeq uint64
 	maxSteps int
 	executed int
 }
 
-type recordedTrialPhases struct {
-	trialAnchor uint64
-	isDiscarded bool
-	phases      []rawDriverPhase
+type provisionalLayerRef struct {
+	wp     weak.Pointer[byte]
+	origin layerOrigin
+	cross  int
 }
 
-func evaluateStatefulVacuity(trials []recordedTrialPhases) (badOrdinal, badMaxSteps int, failed bool) {
-	if len(trials) == 0 {
+type provisionalObs struct {
+	firstSeq    uint64
+	layers      []provisionalLayerRef
+	invokeStack string
+	maxSteps    int
+	executed    int
+}
+
+type statefulVacuityAggregator struct {
+	nextObsSeq     uint64
+	nextCrossID    int
+	sweepThreshold int
+	layers         map[weak.Pointer[byte]]int
+	provisional    []provisionalObs
+	committed      map[driverPhaseKey]aggPhaseStat
+}
+
+func (agg *statefulVacuityAggregator) commit(k driverPhaseKey, seq uint64, maxSteps, executed int) {
+	if agg.committed == nil {
+		agg.committed = make(map[driverPhaseKey]aggPhaseStat, 4)
+	}
+	if cur, exists := agg.committed[k]; exists {
+		if seq < cur.firstSeq {
+			cur.firstSeq = seq
+		}
+		if maxSteps > cur.maxSteps {
+			cur.maxSteps = maxSteps
+		}
+		cur.executed += executed
+		agg.committed[k] = cur
+		return
+	}
+	agg.committed[k] = aggPhaseStat{
+		firstSeq: seq,
+		maxSteps: maxSteps,
+		executed: executed,
+	}
+}
+
+func (agg *statefulVacuityAggregator) recordTrial(trialAnchor uint64, isDiscarded bool, phases []rawDriverPhase) {
+	if len(phases) == 0 {
+		return
+	}
+	if agg.sweepThreshold == 0 {
+		agg.sweepThreshold = 64
+	}
+	for _, p := range phases {
+		agg.nextObsSeq++
+		seq := agg.nextObsSeq
+		exec := p.executed
+		if isDiscarded {
+			exec = 0
+		}
+		if len(p.layers) == 0 {
+			agg.commit(driverPhaseKey{
+				driverIdentity: "raw:" + p.siteHint,
+				invokeStack:    p.invokeStack,
+			}, seq, p.maxSteps, exec)
+			continue
+		}
+		if agg.layers == nil {
+			agg.layers = make(map[weak.Pointer[byte]]int, 8)
+		}
+		allCross := true
+		for _, l := range p.layers {
+			wp := weak.Make(l.instID)
+			cross, ok := agg.layers[wp]
+			if !ok {
+				if l.origin.ctorTrialAnchor != trialAnchor {
+					agg.nextCrossID++
+					cross = agg.nextCrossID
+				}
+				agg.layers[wp] = cross
+			} else if cross == 0 && l.origin.ctorTrialAnchor != trialAnchor {
+				agg.nextCrossID++
+				cross = agg.nextCrossID
+				agg.layers[wp] = cross
+			}
+			if cross == 0 {
+				allCross = false
+			}
+		}
+		if allCross {
+			var b strings.Builder
+			for i, l := range p.layers {
+				if i > 0 {
+					b.WriteString("->")
+				}
+				b.WriteByte('I')
+				b.WriteString(strconv.Itoa(agg.layers[weak.Make(l.instID)]))
+			}
+			agg.commit(driverPhaseKey{
+				driverIdentity: b.String(),
+				invokeStack:    p.invokeStack,
+			}, seq, p.maxSteps, exec)
+			continue
+		}
+		refs := make([]provisionalLayerRef, len(p.layers))
+		for i, l := range p.layers {
+			wp := weak.Make(l.instID)
+			refs[i] = provisionalLayerRef{
+				wp:     wp,
+				origin: l.origin,
+				cross:  agg.layers[wp],
+			}
+		}
+		agg.provisional = append(agg.provisional, provisionalObs{
+			firstSeq:    seq,
+			layers:      refs,
+			invokeStack: p.invokeStack,
+			maxSteps:    p.maxSteps,
+			executed:    exec,
+		})
+	}
+	if len(agg.provisional) >= agg.sweepThreshold {
+		agg.sweep(false)
+	}
+}
+
+func formatResolvedProvisionalIdentity(refs []provisionalLayerRef) string {
+	var b strings.Builder
+	for i, ref := range refs {
+		if i > 0 {
+			b.WriteString("->")
+		}
+		if ref.cross > 0 {
+			b.WriteByte('I')
+			b.WriteString(strconv.Itoa(ref.cross))
+		} else {
+			b.WriteString("S(")
+			b.WriteString(ref.origin.ctorTrialStack)
+			b.WriteByte(')')
+		}
+	}
+	return b.String()
+}
+
+func (agg *statefulVacuityAggregator) sweep(final bool) {
+	dst := agg.provisional[:0]
+	for _, obs := range agg.provisional {
+		resolved := true
+		for i := range obs.layers {
+			ref := &obs.layers[i]
+			if ref.cross != 0 {
+				continue
+			}
+			if cross := agg.layers[ref.wp]; cross > 0 {
+				ref.cross = cross
+				continue
+			}
+			if final || ref.wp.Value() == nil {
+				ref.cross = -1
+				continue
+			}
+			resolved = false
+		}
+		if resolved {
+			agg.commit(driverPhaseKey{
+				driverIdentity: formatResolvedProvisionalIdentity(obs.layers),
+				invokeStack:    obs.invokeStack,
+			}, obs.firstSeq, obs.maxSteps, obs.executed)
+		} else {
+			dst = append(dst, obs)
+		}
+	}
+	clear(agg.provisional[len(dst):])
+	agg.provisional = dst
+	if !final {
+		for wp := range agg.layers {
+			if wp.Value() == nil {
+				delete(agg.layers, wp)
+			}
+		}
+		agg.sweepThreshold = max(64, 2*len(agg.provisional))
+	}
+}
+
+func (agg *statefulVacuityAggregator) evaluate() (badOrdinal, badMaxSteps int, failed bool) {
+	agg.sweep(true)
+	if len(agg.committed) == 0 {
 		return 0, 0, false
 	}
-
-	instTrialHits := make(map[*byte]int)
-	seenInTrial := make(map[*byte]int)
-	instSeq := make(map[*byte]int)
-	nextInstID := 1
-	for idx, rec := range trials {
-		tTag := idx + 1
-		for _, p := range rec.phases {
-			for _, l := range p.layers {
-				if _, ok := instSeq[l.instID]; !ok {
-					instSeq[l.instID] = nextInstID
-					nextInstID++
-				}
-				if seenInTrial[l.instID] != tTag {
-					seenInTrial[l.instID] = tTag
-					instTrialHits[l.instID]++
-				}
-			}
-		}
+	type keyedPhase struct {
+		key  driverPhaseKey
+		stat aggPhaseStat
 	}
-
-	resolveDriverIdentity := func(recAnchor uint64, p rawDriverPhase) string {
-		if len(p.layers) == 0 {
-			return "raw:" + p.siteHint
-		}
-		var b strings.Builder
-		for i, l := range p.layers {
-			if i > 0 {
-				b.WriteString("->")
-			}
-			if l.origin.ctorTrialAnchor != recAnchor || instTrialHits[l.instID] >= 2 {
-				b.WriteByte('I')
-				b.WriteString(strconv.Itoa(instSeq[l.instID]))
-			} else {
-				b.WriteString("S(")
-				b.WriteString(l.origin.ctorTrialStack)
-				b.WriteByte(')')
-			}
-		}
-		return b.String()
+	ordered := make([]keyedPhase, 0, len(agg.committed))
+	for k, st := range agg.committed {
+		ordered = append(ordered, keyedPhase{key: k, stat: st})
 	}
-
-	driverTracker := make(map[driverPhaseKey]*driverPhaseStat)
-	ordByIdentity := make(map[string]int)
-	var driverKeys []driverPhaseKey
-
-	for _, rec := range trials {
-		for _, p := range rec.phases {
-			drvID := resolveDriverIdentity(rec.trialAnchor, p)
-			k := driverPhaseKey{
-				driverIdentity: drvID,
-				invokeStack:    p.invokeStack,
-			}
-			ps, exists := driverTracker[k]
-			if !exists {
-				ord := ordByIdentity[drvID]
-				ordByIdentity[drvID] = ord + 1
-				ps = &driverPhaseStat{
-					ordinal:  ord,
-					maxSteps: p.maxSteps,
-				}
-				driverTracker[k] = ps
-				driverKeys = append(driverKeys, k)
-			} else if p.maxSteps > ps.maxSteps {
-				ps.maxSteps = p.maxSteps
-			}
-			if !rec.isDiscarded {
-				ps.executed += p.executed
-			}
-		}
-	}
-
-	for _, k := range driverKeys {
-		ps := driverTracker[k]
-		if ps.maxSteps > 0 && ps.executed == 0 {
-			return ps.ordinal, ps.maxSteps, true
+	slices.SortFunc(ordered, func(a, b keyedPhase) int {
+		return cmp.Compare(a.stat.firstSeq, b.stat.firstSeq)
+	})
+	ordByIdentity := make(map[string]int, len(ordered))
+	for _, item := range ordered {
+		ord := ordByIdentity[item.key.driverIdentity]
+		ordByIdentity[item.key.driverIdentity] = ord + 1
+		if item.stat.maxSteps > 0 && item.stat.executed == 0 {
+			return ord, item.stat.maxSteps, true
 		}
 	}
 	return 0, 0, false
@@ -437,7 +571,7 @@ func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 	targetRNG := rand.New(rand.NewPCG(env.cfg.seed^0x9e3779b97f4a7c15, 0xa55a7))
 
 	discardReasons := make(map[string]int)
-	var searchDriverTrials []recordedTrialPhases
+	var vacuityAgg statefulVacuityAggregator
 	var trialReachedGates []coverageGate
 	var seenTrialReached map[string]struct{}
 	passingDrawCalls := 0
@@ -477,22 +611,12 @@ func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 			return stats
 		}
 
-		recordTrialPhases := func(isDiscarded bool) {
-			if len(tr.driverPhases) > 0 {
-				searchDriverTrials = append(searchDriverTrials, recordedTrialPhases{
-					trialAnchor: tr.trialAnchor,
-					isDiscarded: isDiscarded,
-					phases:      tr.driverPhases,
-				})
-			}
-		}
-
 		switch tr.outcome {
 		case outcomePass:
 			stats.Checks++
 			passingDrawCalls += tr.drawCalls
 			passingDriverPhases += len(tr.driverPhases)
-			recordTrialPhases(false)
+			vacuityAgg.recordTrial(tr.trialAnchor, false, tr.driverPhases)
 			env.accumulateTrialTelemetry(&stats, tr)
 			for _, lbl := range tr.reqReached {
 				if _, ok := seenTrialReached[lbl]; ok {
@@ -516,7 +640,7 @@ func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 
 		case outcomeDiscard:
 			stats.Discards++
-			recordTrialPhases(true)
+			vacuityAgg.recordTrial(tr.trialAnchor, true, tr.driverPhases)
 			discardReasons[tr.discardReason]++
 			if sess.tree.Exhausted() {
 				stats.Exhausted = true
@@ -548,7 +672,7 @@ func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 			stats.Checks)
 		return stats
 	}
-	if badOrd, badMax, vacFailed := evaluateStatefulVacuity(searchDriverTrials); vacFailed {
+	if badOrd, badMax, vacFailed := vacuityAgg.evaluate(); vacFailed {
 		env.outerTB.Errorf("assay: healthcheck stateful-vacuity failed: Driver phase #%d (MaxSteps=%d) executed zero applicable operations across %d checks",
 			badOrd+1, badMax, stats.Checks)
 		return stats
@@ -579,9 +703,15 @@ func (env *runnerEnv) accumulateTrialTelemetry(stats *Stats, tr trialResult) {
 		if stats.Labels == nil {
 			stats.Labels = make(map[string]int, len(tr.labels))
 		}
+		env.labelMu.Lock()
+		if env.committedLabels == nil {
+			env.committedLabels = make(map[string]struct{}, len(tr.labels))
+		}
 		for _, lbl := range tr.labels {
 			stats.Labels[lbl]++
+			env.committedLabels[lbl] = struct{}{}
 		}
+		env.labelMu.Unlock()
 	}
 	if len(tr.driverExecuted) > 0 {
 		if stats.Driver.Executed == nil {
@@ -681,11 +811,8 @@ func (env *runnerEnv) handleSearchFailure(stats *Stats, orig trialResult, prop f
 		if sr.shrinkRejected || sr.contractErr != "" {
 			return shrink.EvalResult{}
 		}
-		if sr.outcome != outcomeFail && sr.outcome != outcomeUnexpectedGoexit {
-			return shrink.EvalResult{}
-		}
-		if sr.verdict != orig.verdict {
-			return shrink.EvalResult{}
+		if (sr.outcome != outcomeFail && sr.outcome != outcomeUnexpectedGoexit) || sr.verdict != orig.verdict {
+			return shrink.EvalResult{Realized: sr.tape.Events}
 		}
 		return shrink.EvalResult{
 			Accepted:     true,
@@ -714,11 +841,13 @@ func (env *runnerEnv) handleSearchFailure(stats *Stats, orig trialResult, prop f
 // AssertShrinks searches for a non-minimal counterexample drawn from gen
 // satisfying fault(v) && !minimal(v), shrinks it under fault(v), and verifies
 // that the minimized counterexample satisfies minimal(v). AssertShrinks fails
-// t if fault never triggers, if fault triggers only on values already
-// satisfying minimal, or if the minimized counterexample does not satisfy
-// minimal. It honors opts and [WithEnv] while ignoring ASSAY_REPLAY. Panics on
-// nil or typed-nil t, nil or uninitialized gen, nil fault, nil minimal, any
-// nil [Option], or *[T] passed as outer [TB].
+// t if RequireReached or RequireCoverage options are supplied, if fault never
+// triggers, if fault triggers only on values already satisfying minimal, or if
+// the minimized counterexample does not satisfy minimal. It honors other opts
+// and [WithEnv] while ignoring ASSAY_REPLAY. Panics on nil or typed-nil t, nil
+// or uninitialized gen, nil fault, nil minimal, any nil [Option], *[T] passed
+// as outer [TB], or when called on an already-claimed, tearing-down, or
+// completed [*testing.T].
 func AssertShrinks[V any](t TB, gen *Gen[V], fault func(V) bool, minimal func(V) bool, opts ...Option) {
 	validateOuterTB(t, "AssertShrinks")
 	if !gen.valid() {
@@ -731,12 +860,17 @@ func AssertShrinks[V any](t TB, gen *Gen[V], fault func(V) bool, minimal func(V)
 		panic("assay: AssertShrinks requires non-nil minimal predicate")
 	}
 	rawCfg := applyRunOptions(opts)
+	claimTestingTScope(t)
 	id := extractRunIdentity(t, reflect.ValueOf(fault).Pointer())
 
 	t.Helper()
 	cfg, cfgErr := resolveRunConfig(rawCfg, id, true)
 	if cfgErr != "" {
 		t.Errorf("assay: %s", cfgErr)
+		return
+	}
+	if len(cfg.gates) > 0 {
+		t.Errorf("assay: AssertShrinks does not support RequireReached or RequireCoverage options")
 		return
 	}
 
@@ -751,6 +885,8 @@ func AssertShrinks[V any](t TB, gen *Gen[V], fault func(V) bool, minimal func(V)
 	checks := 0
 	discards := 0
 	var witnessTape shrink.Tape
+	witnessDiscarded := false
+	witnessDiscardTaint := ""
 	foundWitness := false
 
 	for !foundWitness {
@@ -787,15 +923,17 @@ func AssertShrinks[V any](t TB, gen *Gen[V], fault func(V) bool, minimal func(V)
 			return
 		}
 		switch tr.outcome {
-		case outcomePass:
-			checks++
-			if trialSawMinimal {
-				sawMinimalFault = true
+		case outcomePass, outcomeDiscard:
+			if tr.outcome == outcomePass || trialSawMinimal {
+				checks++
+				if trialSawMinimal {
+					sawMinimalFault = true
+				}
+				if cfg.verbose {
+					t.Logf("assay: AssertShrinks trial #%d passed (checks=%d discards=%d)", trialNum, checks, discards)
+				}
+				break
 			}
-			if cfg.verbose {
-				t.Logf("assay: AssertShrinks trial #%d passed (checks=%d discards=%d)", trialNum, checks, discards)
-			}
-		case outcomeDiscard:
 			discards++
 			if !cfg.mustExhaust && !sess.tree.Exhausted() && discards > sess.discardCap {
 				t.Errorf("assay: AssertShrinks exceeded discard cap (%d discards)", discards)
@@ -803,10 +941,15 @@ func AssertShrinks[V any](t TB, gen *Gen[V], fault func(V) bool, minimal func(V)
 			}
 		case outcomeFail, outcomeUnexpectedGoexit:
 			if tr.verdict != wantVerdict {
-				t.Errorf("assay: AssertShrinks property raised unexpected failure before fault predicate")
+				t.Errorf("%s", formatAssertShrinksUnexpectedErrors(
+					"assay: AssertShrinks property raised unexpected failure before fault predicate",
+					tr.errors,
+				))
 				return
 			}
 			witnessTape = tr.tape
+			witnessDiscarded = tr.wasDiscarded
+			witnessDiscardTaint = tr.discardTaint
 			foundWitness = true
 		}
 	}
@@ -820,7 +963,11 @@ func AssertShrinks[V any](t TB, gen *Gen[V], fault func(V) bool, minimal func(V)
 		return
 	}
 
-	asShrinkCfg := shrink.Config{Budget: cfg.shrinkTrials}
+	asShrinkCfg := shrink.Config{
+		Budget:              cfg.shrinkTrials,
+		InitialDiscarded:    witnessDiscarded,
+		InitialDiscardTaint: witnessDiscardTaint,
+	}
 	if cfg.verbose {
 		asShrinkCfg.OnAccept = func(best shrink.Tape) {
 			_, _ = fmt.Fprintf(t.Output(), "assay: AssertShrinks accepted shrink candidate (%d events)\n", len(best.Events))
@@ -838,10 +985,18 @@ func AssertShrinks[V any](t TB, gen *Gen[V], fault func(V) bool, minimal func(V)
 				at.FailNow()
 			}
 		})
-		if sr.shrinkRejected || sr.contractErr != "" || (sr.outcome != outcomeFail && sr.outcome != outcomeUnexpectedGoexit) || sr.verdict != wantVerdict {
+		if sr.shrinkRejected || sr.contractErr != "" {
 			return shrink.EvalResult{}
 		}
-		return shrink.EvalResult{Accepted: true, Recorded: sr.tape}
+		if (sr.outcome != outcomeFail && sr.outcome != outcomeUnexpectedGoexit) || sr.verdict != wantVerdict {
+			return shrink.EvalResult{Realized: sr.tape.Events}
+		}
+		return shrink.EvalResult{
+			Accepted:     true,
+			Recorded:     sr.tape,
+			Discarded:    sr.wasDiscarded,
+			DiscardTaint: sr.discardTaint,
+		}
 	})
 
 	var finalVal V
@@ -865,10 +1020,15 @@ func AssertShrinks[V any](t TB, gen *Gen[V], fault func(V) bool, minimal func(V)
 		return
 	}
 	if vr.outcome == outcomeFail || vr.outcome == outcomeUnexpectedGoexit {
-		t.Errorf("assay: AssertShrinks property raised unexpected failure during final verification")
+		t.Errorf("%s", formatAssertShrinksUnexpectedErrors(
+			"assay: AssertShrinks property raised unexpected failure during final verification",
+			vr.errors,
+		))
 		return
 	}
-	if vr.outcome != outcomePass || !finalFaulted {
+	validFinalOutcome := vr.outcome == outcomePass ||
+		(vr.outcome == outcomeDiscard && vr.discardTaint == shrinkRes.DiscardTaint)
+	if !validFinalOutcome || !finalFaulted {
 		t.Errorf("assay: AssertShrinks shrunk witness failed to reproduce fault deterministically")
 		return
 	}

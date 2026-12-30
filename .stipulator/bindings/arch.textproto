@@ -35,18 +35,18 @@ bindings {
 
 bindings {
   requirement_id: "REQ-arch-concurrency"
-  content_hash: "7ba5442b04c1986c421936c0fd60093797eae1205b1b26cdf651117def1400a0"
-  source_hash: "72165a3ea07d070234f5fbf85b07f05a3b0539bd679ffb3933b348f1ddb040f7"
+  content_hash: "2fd209e2cbbef6de202d94342c1969629a729e6430c2b4ea3b1a7ad0e806f4f3"
+  source_hash: "6ddc81139bebb70b98a3d0944300d39e0718b7df20e0a047eb2103c86cf1ec44"
   backend: "go"
   symbol: "github.com/greatliontech/assay.Deferred"
   role: BINDING_ROLE_IMPLEMENTS
-  shape_hash: "e318e5692f996e153c0f3bf59654ceb512811cf88dc6ec22e529505479c48f5c"
+  shape_hash: "2640942edb8fdd50d2843d02353726a765a03372f5144eb8ab469cdff0136043"
 }
 
 bindings {
   requirement_id: "REQ-arch-concurrency"
-  content_hash: "7ba5442b04c1986c421936c0fd60093797eae1205b1b26cdf651117def1400a0"
-  source_hash: "72165a3ea07d070234f5fbf85b07f05a3b0539bd679ffb3933b348f1ddb040f7"
+  content_hash: "2fd209e2cbbef6de202d94342c1969629a729e6430c2b4ea3b1a7ad0e806f4f3"
+  source_hash: "6ddc81139bebb70b98a3d0944300d39e0718b7df20e0a047eb2103c86cf1ec44"
   backend: "go"
   symbol: "github.com/greatliontech/assay.TestGeneratorSixModeUniversalContractLaws"
   role: BINDING_ROLE_TESTS
@@ -55,8 +55,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-arch-concurrency"
-  content_hash: "7ba5442b04c1986c421936c0fd60093797eae1205b1b26cdf651117def1400a0"
-  source_hash: "72165a3ea07d070234f5fbf85b07f05a3b0539bd679ffb3933b348f1ddb040f7"
+  content_hash: "2fd209e2cbbef6de202d94342c1969629a729e6430c2b4ea3b1a7ad0e806f4f3"
+  source_hash: "6ddc81139bebb70b98a3d0944300d39e0718b7df20e0a047eb2103c86cf1ec44"
   backend: "go"
   symbol: "github.com/greatliontech/assay.NewDriver"
   role: BINDING_ROLE_IMPLEMENTS
@@ -65,8 +65,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-arch-concurrency"
-  content_hash: "7ba5442b04c1986c421936c0fd60093797eae1205b1b26cdf651117def1400a0"
-  source_hash: "72165a3ea07d070234f5fbf85b07f05a3b0539bd679ffb3933b348f1ddb040f7"
+  content_hash: "2fd209e2cbbef6de202d94342c1969629a729e6430c2b4ea3b1a7ad0e806f4f3"
+  source_hash: "6ddc81139bebb70b98a3d0944300d39e0718b7df20e0a047eb2103c86cf1ec44"
   backend: "go"
   symbol: "github.com/greatliontech/assay.TestDriverFourModeParityAndSpanFramingLaws"
   role: BINDING_ROLE_TESTS
@@ -75,8 +75,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-arch-concurrency"
-  content_hash: "7ba5442b04c1986c421936c0fd60093797eae1205b1b26cdf651117def1400a0"
-  source_hash: "72165a3ea07d070234f5fbf85b07f05a3b0539bd679ffb3933b348f1ddb040f7"
+  content_hash: "2fd209e2cbbef6de202d94342c1969629a729e6430c2b4ea3b1a7ad0e806f4f3"
+  source_hash: "6ddc81139bebb70b98a3d0944300d39e0718b7df20e0a047eb2103c86cf1ec44"
   backend: "go"
   symbol: "github.com/greatliontech/assay/law.ErrIs"
   role: BINDING_ROLE_IMPLEMENTS
@@ -85,8 +85,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-arch-concurrency"
-  content_hash: "7ba5442b04c1986c421936c0fd60093797eae1205b1b26cdf651117def1400a0"
-  source_hash: "72165a3ea07d070234f5fbf85b07f05a3b0539bd679ffb3933b348f1ddb040f7"
+  content_hash: "2fd209e2cbbef6de202d94342c1969629a729e6430c2b4ea3b1a7ad0e806f4f3"
+  source_hash: "6ddc81139bebb70b98a3d0944300d39e0718b7df20e0a047eb2103c86cf1ec44"
   backend: "go"
   symbol: "github.com/greatliontech/assay/law.TestConcurrentSharingImmutabilityAndMinimizationContracts"
   role: BINDING_ROLE_TESTS
@@ -157,8 +157,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-arch-purity"
-  content_hash: "b5d1fe1c70108fbd9b3cff489ff18ffb887185395b68ac32c5d905eaea8aa006"
-  source_hash: "d3fe8c12c9418b7fcb4514d6db7e684c38d9c431592889f3c804ffa694d22b2c"
+  content_hash: "313e69d99bc6b74e75b7dd895051aa1bc59bcce845b878094e98d48185b693d8"
+  source_hash: "0dde92813f522e90c008c8c9efd6a165b90d1d960337e35a4b5e6c201db74b7c"
   backend: "go"
   symbol: "github.com/greatliontech/assay.Check"
   role: BINDING_ROLE_IMPLEMENTS
@@ -167,8 +167,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-arch-purity"
-  content_hash: "b5d1fe1c70108fbd9b3cff489ff18ffb887185395b68ac32c5d905eaea8aa006"
-  source_hash: "d3fe8c12c9418b7fcb4514d6db7e684c38d9c431592889f3c804ffa694d22b2c"
+  content_hash: "313e69d99bc6b74e75b7dd895051aa1bc59bcce845b878094e98d48185b693d8"
+  source_hash: "0dde92813f522e90c008c8c9efd6a165b90d1d960337e35a4b5e6c201db74b7c"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/ir.EncodeToken"
   role: BINDING_ROLE_IMPLEMENTS
@@ -177,8 +177,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-arch-purity"
-  content_hash: "b5d1fe1c70108fbd9b3cff489ff18ffb887185395b68ac32c5d905eaea8aa006"
-  source_hash: "d3fe8c12c9418b7fcb4514d6db7e684c38d9c431592889f3c804ffa694d22b2c"
+  content_hash: "313e69d99bc6b74e75b7dd895051aa1bc59bcce845b878094e98d48185b693d8"
+  source_hash: "0dde92813f522e90c008c8c9efd6a165b90d1d960337e35a4b5e6c201db74b7c"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/choicetree.NewTree"
   role: BINDING_ROLE_IMPLEMENTS
@@ -187,8 +187,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-arch-purity"
-  content_hash: "b5d1fe1c70108fbd9b3cff489ff18ffb887185395b68ac32c5d905eaea8aa006"
-  source_hash: "d3fe8c12c9418b7fcb4514d6db7e684c38d9c431592889f3c804ffa694d22b2c"
+  content_hash: "313e69d99bc6b74e75b7dd895051aa1bc59bcce845b878094e98d48185b693d8"
+  source_hash: "0dde92813f522e90c008c8c9efd6a165b90d1d960337e35a4b5e6c201db74b7c"
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/shrink.Shrink"
   role: BINDING_ROLE_IMPLEMENTS
@@ -197,8 +197,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-arch-purity"
-  content_hash: "b5d1fe1c70108fbd9b3cff489ff18ffb887185395b68ac32c5d905eaea8aa006"
-  source_hash: "d3fe8c12c9418b7fcb4514d6db7e684c38d9c431592889f3c804ffa694d22b2c"
+  content_hash: "313e69d99bc6b74e75b7dd895051aa1bc59bcce845b878094e98d48185b693d8"
+  source_hash: "0dde92813f522e90c008c8c9efd6a165b90d1d960337e35a4b5e6c201db74b7c"
   backend: "go"
   symbol: "github.com/greatliontech/assay/law.Equal"
   role: BINDING_ROLE_IMPLEMENTS
@@ -207,8 +207,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-arch-purity"
-  content_hash: "b5d1fe1c70108fbd9b3cff489ff18ffb887185395b68ac32c5d905eaea8aa006"
-  source_hash: "d3fe8c12c9418b7fcb4514d6db7e684c38d9c431592889f3c804ffa694d22b2c"
+  content_hash: "313e69d99bc6b74e75b7dd895051aa1bc59bcce845b878094e98d48185b693d8"
+  source_hash: "0dde92813f522e90c008c8c9efd6a165b90d1d960337e35a4b5e6c201db74b7c"
   backend: "go"
   symbol: "github.com/greatliontech/assay.TestModuleArchitecturePurityScopeAndStratificationAnalyzers"
   role: BINDING_ROLE_TESTS
@@ -218,8 +218,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-arch-purity"
-  content_hash: "b5d1fe1c70108fbd9b3cff489ff18ffb887185395b68ac32c5d905eaea8aa006"
-  source_hash: "d3fe8c12c9418b7fcb4514d6db7e684c38d9c431592889f3c804ffa694d22b2c"
+  content_hash: "313e69d99bc6b74e75b7dd895051aa1bc59bcce845b878094e98d48185b693d8"
+  source_hash: "0dde92813f522e90c008c8c9efd6a165b90d1d960337e35a4b5e6c201db74b7c"
   backend: "go"
   symbol: "github.com/greatliontech/assay.TestModuleArchitecturePurityScopeAndStratificationAnalyzers"
   role: BINDING_ROLE_TESTS
@@ -259,8 +259,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-arch-purity"
-  content_hash: "b5d1fe1c70108fbd9b3cff489ff18ffb887185395b68ac32c5d905eaea8aa006"
-  source_hash: "d3fe8c12c9418b7fcb4514d6db7e684c38d9c431592889f3c804ffa694d22b2c"
+  content_hash: "313e69d99bc6b74e75b7dd895051aa1bc59bcce845b878094e98d48185b693d8"
+  source_hash: "0dde92813f522e90c008c8c9efd6a165b90d1d960337e35a4b5e6c201db74b7c"
   backend: "go"
   symbol: "github.com/greatliontech/assay.claimTestingTScope"
   role: BINDING_ROLE_IMPLEMENTS
@@ -269,11 +269,41 @@ bindings {
 
 bindings {
   requirement_id: "REQ-arch-purity"
-  content_hash: "b5d1fe1c70108fbd9b3cff489ff18ffb887185395b68ac32c5d905eaea8aa006"
-  source_hash: "d3fe8c12c9418b7fcb4514d6db7e684c38d9c431592889f3c804ffa694d22b2c"
+  content_hash: "313e69d99bc6b74e75b7dd895051aa1bc59bcce845b878094e98d48185b693d8"
+  source_hash: "0dde92813f522e90c008c8c9efd6a165b90d1d960337e35a4b5e6c201db74b7c"
   backend: "go"
   symbol: "github.com/greatliontech/assay.TestCheckTestingTScopeIsolationAndGuardRaces"
   role: BINDING_ROLE_TESTS
   shape_hash: "abb695a4bce0b20fdb75a05eb68e7d6dd7b547f9a96a07b98bd432bc9e70b82e"
   clause_label: "no-ambient-runtime"
+}
+
+bindings {
+  requirement_id: "REQ-arch-purity"
+  content_hash: "313e69d99bc6b74e75b7dd895051aa1bc59bcce845b878094e98d48185b693d8"
+  source_hash: "0dde92813f522e90c008c8c9efd6a165b90d1d960337e35a4b5e6c201db74b7c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.AssertShrinks"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "0e6bb3348480577341a8268518f83a5d18bcf1a74791f1e6076d477df37517af"
+}
+
+bindings {
+  requirement_id: "REQ-arch-concurrency"
+  content_hash: "2fd209e2cbbef6de202d94342c1969629a729e6430c2b4ea3b1a7ad0e806f4f3"
+  source_hash: "6ddc81139bebb70b98a3d0944300d39e0718b7df20e0a047eb2103c86cf1ec44"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.Recursive"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "3721547370a2d017af36b94cf4a16e5ae245852c2f32263bedac50cc8fb35132"
+}
+
+bindings {
+  requirement_id: "REQ-arch-concurrency"
+  content_hash: "2fd209e2cbbef6de202d94342c1969629a729e6430c2b4ea3b1a7ad0e806f4f3"
+  source_hash: "6ddc81139bebb70b98a3d0944300d39e0718b7df20e0a047eb2103c86cf1ec44"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestGeneratorAndOptionPanicPreconditionMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "036df5d403eaff90241aaa19e9ab669320825c1d01aaec3aee33ecead5387118"
 }

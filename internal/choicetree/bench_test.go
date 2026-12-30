@@ -124,3 +124,28 @@ func BenchmarkChooseBytesDigestKey(b *testing.B) {
 		trial++
 	}
 }
+
+func BenchmarkChoiceTreeRecursiveDepthBias(b *testing.B) {
+	weights := []uint32{1, 4, 4, 2}
+	rng := rand.New(rand.NewPCG(11, 22))
+	tree := NewTree()
+	trial := 0
+	var scratch [4]uint32
+	b.ReportAllocs()
+	var sink uint64
+	for b.Loop() {
+		if trial >= 1024 {
+			tree = NewTree()
+			trial = 0
+		}
+		w := tree.StartTrial(rng, trial, 256, false)
+		for depth := 1; depth <= 6; depth++ {
+			scratch = [4]uint32{weights[0], weights[1], weights[2], weights[3]}
+			c, _ := w.ChooseChoice(scratch[:], nil, depth, 6)
+			sink ^= c
+		}
+		w.Commit()
+		trial++
+	}
+	runtime.KeepAlive(sink)
+}

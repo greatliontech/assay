@@ -189,3 +189,135 @@ func BenchmarkShrinkHeavyMultiDrawWitness(b *testing.B) {
 	}
 	runtime.KeepAlive(sink)
 }
+
+func BenchmarkShrinkRecursiveLifting(b *testing.B) {
+	const recGenID = uintptr(0xBEEF)
+	weights := []uint32{1, 1}
+	type treeNode struct {
+		leaf  int64
+		left  *treeNode
+		right *treeNode
+	}
+	var drawTree func(r *recReplay, depth int) *treeNode
+	drawTree = func(r *recReplay, depth int) *treeNode {
+		r.push(ir.SpanRecursive, "", RecursiveMeta(recGenID))
+		defer r.pop()
+		arm := 0
+		if depth < 6 {
+			arm = r.Choice(weights)
+		}
+		r.push(ir.SpanBranch, "", EventMeta{})
+		defer r.pop()
+		if arm == 0 {
+			return &treeNode{leaf: r.Int(0, 1000, 0)}
+		}
+		return &treeNode{
+			left:  drawTree(r, depth+1),
+			right: drawTree(r, depth+1),
+		}
+	}
+	var hasBadLeaf func(n *treeNode) bool
+	hasBadLeaf = func(n *treeNode) bool {
+		if n == nil {
+			return false
+		}
+		if n.left == nil && n.right == nil {
+			return n.leaf >= 42
+		}
+		return hasBadLeaf(n.left) || hasBadLeaf(n.right)
+	}
+	var emitFull func(depth int, base int64) []ir.Event
+	emitFull = func(depth int, base int64) []ir.Event {
+		var evs []ir.Event
+		evs = append(evs, ir.PushSpanEvent(ir.SpanRecursive, ""))
+		if depth >= 4 {
+			evs = append(evs,
+				ir.ChoiceEvent(0),
+				ir.PushSpanEvent(ir.SpanBranch, ""),
+				ir.IntEvent(base),
+				ir.PopSpanEvent(),
+				ir.PopSpanEvent(),
+			)
+			return evs
+		}
+		evs = append(evs,
+			ir.ChoiceEvent(1),
+			ir.PushSpanEvent(ir.SpanBranch, ""),
+		)
+		evs = append(evs, emitFull(depth+1, base-5)...)
+		evs = append(evs, emitFull(depth+1, base+17)...)
+		evs = append(evs, ir.PopSpanEvent(), ir.PopSpanEvent())
+		return evs
+	}
+	tape := recordTape(func(r *recReplay) { _ = drawTree(r, 0) }, emitFull(0, 50)...)
+	b.ReportAllocs()
+	var sink int
+	for b.Loop() {
+		res := Shrink(tape, Config{Budget: 200}, func(cand Tape) EvalResult {
+			r := newRecReplay(cand)
+			root := drawTree(r, 0)
+			if hasBadLeaf(root) {
+				return EvalResult{Accepted: true, Recorded: r.out}
+			}
+			return EvalResult{Realized: r.out.Events}
+		})
+		sink ^= res.Trials
+	}
+	runtime.KeepAlive(sink)
+}
+
+func BenchmarkShrinkRealizedTapeMemo(b *testing.B) {
+	vals := make([]int64, 24)
+	for i := range vals {
+		vals[i] = int64(24 - i)
+	}
+	tape := recordTape(func(r *recReplay) {
+		r.push(ir.SpanCollection, "", CollectionMeta(false))
+		n := int(r.Int(2, 24, 2))
+		for range n {
+			r.push(ir.SpanElement, "", EventMeta{})
+			hi := r.Int(10, 100, 10)
+			_ = r.Int(0, hi, 0)
+			r.pop()
+		}
+		r.pop()
+	}, func() []ir.Event {
+		evs := []ir.Event{ir.PushSpanEvent(ir.SpanCollection, ""), ir.IntEvent(24)}
+		for _, v := range vals {
+			evs = append(evs,
+				ir.PushSpanEvent(ir.SpanElement, ""),
+				ir.IntEvent(50+v),
+				ir.IntEvent(40+v),
+				ir.PopSpanEvent(),
+			)
+		}
+		evs = append(evs, ir.PopSpanEvent())
+		return evs
+	}()...)
+	b.ReportAllocs()
+	var sink int
+	for b.Loop() {
+		res := Shrink(tape, Config{Budget: 250}, func(cand Tape) EvalResult {
+			r := newRecReplay(cand)
+			r.push(ir.SpanCollection, "", CollectionMeta(false))
+			n := int(r.Int(2, 24, 2))
+			var maxLo int64
+			for range n {
+				r.push(ir.SpanElement, "", EventMeta{})
+				hi := r.Int(10, 100, 10)
+				lo := r.Int(0, hi, 0)
+				if lo > maxLo {
+					maxLo = lo
+				}
+				r.pop()
+			}
+			r.pop()
+			if n >= 2 && maxLo >= 35 {
+				return EvalResult{Accepted: true, Recorded: r.out}
+			}
+			return EvalResult{Realized: r.out.Events}
+		})
+		sink ^= res.Trials
+	}
+	runtime.KeepAlive(sink)
+}
