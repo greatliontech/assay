@@ -1179,6 +1179,71 @@ func TestAdaptiveReplayActionPeekSkipAndUnbalancedGuard(t *testing.T) {
 		t.Fatalf("compareEvents(EvInt) punned UintMeta target 150 ahead of 0")
 	}
 
+	// EvInt slots carrying punned non-metaInt metadata with non-zero aux (CollectionMeta(true) and
+	// LeafChoiceMeta) must report permGroup() == 0, never be misclassified as Perm Lehmer digits,
+	// and shrink normally across whole-span reset, coarse target sweep, and coupled-equal passes.
+	if PermMeta(3, 7).permGroup() != 7 ||
+		IntMeta(0, 10, 0).permGroup() != 0 ||
+		(EventMeta{}).permGroup() != 0 ||
+		CollectionMeta(true).permGroup() != 0 ||
+		LeafChoiceMeta([]uint32{1, 1}).permGroup() != 0 {
+		t.Fatalf("EventMeta.permGroup() kind guard failed")
+	}
+	for _, punnedAuxMeta := range []EventMeta{
+		CollectionMeta(true),
+		LeafChoiceMeta([]uint32{1, 1}),
+	} {
+		resPunnedWhole := checkedShrinkOpts(t, Tape{
+			Events: []ir.Event{
+				ir.PushSpanEvent(ir.SpanDraw, "d"),
+				ir.BoolEvent(true),
+				ir.IntEvent(-50),
+				ir.PopSpanEvent(),
+			},
+			Meta: []EventMeta{{}, {}, punnedAuxMeta, {}},
+		}, Config{Budget: 1}, shrinkAuditOpts{allowMalformedSeed: true}, func(cand Tape) EvalResult {
+			return EvalResult{Accepted: true, Recorded: cand}
+		})
+		if resPunnedWhole.Best.Events[1].BoolVal || resPunnedWhole.Best.Events[2].IntVal != 0 {
+			t.Fatalf("whole-span reset skipped EvInt with punned %+v: got %+v",
+				punnedAuxMeta, resPunnedWhole.Best.Events)
+		}
+
+		resPunnedCoarse := checkedShrinkOpts(t, Tape{
+			Events: []ir.Event{ir.IntEvent(-100), ir.BoolEvent(true)},
+			Meta:   []EventMeta{punnedAuxMeta, {}},
+		}, Config{Budget: 1}, shrinkAuditOpts{allowMalformedSeed: true}, func(cand Tape) EvalResult {
+			return EvalResult{Accepted: true, Recorded: cand}
+		})
+		if resPunnedCoarse.Best.Events[0].IntVal != 0 || !resPunnedCoarse.Best.Events[1].BoolVal {
+			t.Fatalf("coarse target sweep skipped EvInt with punned %+v: got %+v",
+				punnedAuxMeta, resPunnedCoarse.Best.Events)
+		}
+
+		resPunnedCoupled := checkedShrinkOpts(t, Tape{
+			Events: []ir.Event{ir.IntEvent(-50), ir.IntEvent(-50)},
+			Meta:   []EventMeta{punnedAuxMeta, punnedAuxMeta},
+		}, Config{Budget: 25}, shrinkAuditOpts{allowMalformedSeed: true}, func(cand Tape) EvalResult {
+			a, b := cand.Events[0].IntVal, cand.Events[1].IntVal
+			return EvalResult{Accepted: a == b && a <= -7, Recorded: cand}
+		})
+		if resPunnedCoupled.Best.Events[0].IntVal != -7 || resPunnedCoupled.Best.Events[1].IntVal != -7 {
+			t.Fatalf("coupled-equal pass skipped EvInt pair with punned %+v: got %+v",
+				punnedAuxMeta, resPunnedCoupled.Best.Events)
+		}
+
+		_ = checkedShrinkOpts(t, Tape{
+			Events: []ir.Event{ir.IntEvent(50), ir.IntEvent(50)},
+			Meta:   []EventMeta{punnedAuxMeta, punnedAuxMeta},
+		}, Config{Budget: 25}, shrinkAuditOpts{allowMalformedSeed: true}, func(cand Tape) EvalResult {
+			a, b := cand.Events[0].IntVal, cand.Events[1].IntVal
+			if a == 1 && b == 1 {
+				t.Fatalf("nextPermRange misclassified EvInt pair with punned %+v as Perm Lehmer digits (1, 1)", punnedAuxMeta)
+			}
+			return EvalResult{Accepted: a == 50 && b == 50, Recorded: cand}
+		})
+	}
+
 	resBadUint := checkedShrinkOpts(t, Tape{
 		Events: []ir.Event{ir.UintEvent(100)},
 		Meta:   []EventMeta{IntMeta(50, 200, 150)},
@@ -1360,5 +1425,684 @@ func TestShrinkMetadataAlignmentPanics(t *testing.T) {
 				return EvalResult{Accepted: true, Recorded: badRec.rec}
 			})
 		})
+	}
+}
+
+func TestShrinkRealizedTapeMemoizationAndLeafBranchFaultControls(t *testing.T) {
+	baseSeed := Tape{
+		Events: []ir.Event{ir.IntEvent(10), ir.IntEvent(10)},
+		Meta:   []EventMeta{IntMeta(0, 20, 0), IntMeta(0, 20, 0)},
+	}
+	realizedTarget := []ir.Event{ir.IntEvent(0), ir.IntEvent(10)}
+
+	// 1. Direct harness self-test: auditShrink MUST fail loudly when a buggy shrinker
+	//    re-evaluates a candidate whose digest was already returned in EvalResult.Realized
+	//    by an earlier rejected candidate evaluation.
+	badHooks := shrinkHooks{
+		run: func(initial Tape, _ Config, eval func(Tape) EvalResult, _ func(shrinkTransition)) Result {
+			firstCand := Tape{
+				Events: []ir.Event{ir.IntEvent(5), ir.IntEvent(10)},
+				Meta:   []EventMeta{IntMeta(0, 20, 0), IntMeta(0, 20, 0)},
+			}
+			_ = eval(firstCand)
+			dupRealizedCand := Tape{
+				Events: ir.CloneEvents(realizedTarget),
+				Meta:   []EventMeta{IntMeta(0, 20, 0), IntMeta(0, 20, 0)},
+			}
+			_ = eval(dupRealizedCand)
+			return Result{Best: initial, Trials: 2}
+		},
+	}
+	failed, msg := runShrinkAuditCapture(func(r shrinkFailReporter) {
+		auditShrink(r, badHooks, baseSeed, Config{Budget: 10}, shrinkAuditOpts{}, func(cand Tape) EvalResult {
+			if cand.Events[0].IntVal == 5 {
+				return EvalResult{Accepted: false, Realized: ir.CloneEvents(realizedTarget)}
+			}
+			return EvalResult{}
+		})
+	})
+	if !failed || !slices.Contains([]bool{len(msg) > 0}, true) || msg == "" {
+		t.Fatalf("expected auditShrink to reject duplicate realized-tape evaluation")
+	}
+	if want := "duplicate realized-tape evaluation"; !bytes.Contains([]byte(msg), []byte(want)) {
+		t.Fatalf("auditShrink message = %q, want substring %q", msg, want)
+	}
+
+	// 2. Positive production control: Shrink memoizes rejected EvalResult.Realized digests in
+	//    s.visited so later passes proposing that exact realized event stream skip eval and
+	//    consume 0 extra trials, while never overwriting an already-cached Accepted entry.
+	drawPairSeed := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanDraw, "pair"),
+			ir.IntEvent(10),
+			ir.IntEvent(10),
+			ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{{}, IntMeta(0, 20, 0), IntMeta(0, 20, 0), {}},
+	}
+	drawRealizedZeroTen := []ir.Event{
+		ir.PushSpanEvent(ir.SpanDraw, "pair"),
+		ir.IntEvent(0),
+		ir.IntEvent(10),
+		ir.PopSpanEvent(),
+	}
+	evalZeroTenCalls := 0
+	resMemo := checkedShrink(t, drawPairSeed, Config{Budget: 40}, func(cand Tape) EvalResult {
+		a, b := cand.Events[1].IntVal, cand.Events[2].IntVal
+		if a == 0 && b == 10 {
+			evalZeroTenCalls++
+		}
+		if a == 0 && b == 0 {
+			// Coarse Step 4 whole-span reset (0, 0) fails and reports post-clamp Realized=(0, 10).
+			return EvalResult{
+				Accepted: false,
+				Realized: ir.CloneEvents(drawRealizedZeroTen),
+			}
+		}
+		if a >= 4 && b >= 4 {
+			return EvalResult{Accepted: true, Recorded: cand}
+		}
+		return EvalResult{}
+	})
+	if evalZeroTenCalls != 0 {
+		t.Fatalf("Shrink evaluated already-memoized realized tape (0, 10) %d times, want 0", evalZeroTenCalls)
+	}
+	if resMemo.Best.Events[1].IntVal != 4 || resMemo.Best.Events[2].IntVal != 4 {
+		t.Fatalf("realized-memo shrink Best = (%d, %d), want (4, 4)",
+			resMemo.Best.Events[1].IntVal, resMemo.Best.Events[2].IntVal)
+	}
+
+	// Non-overwrite control: if realDig was already evaluated as Accepted earlier in s.visited
+	// (waiting for later-incumbent promotion), a subsequent rejected candidate reporting Realized
+	// with realDig MUST NOT overwrite the cached Accepted EvalResult.
+	calls57 := 0
+	resKeepAccepted := checkedShrinkOpts(t, Tape{
+		Events: []ir.Event{ir.IntEvent(6), ir.IntEvent(7)},
+		Meta:   []EventMeta{IntMeta(0, 20, 4), IntMeta(0, 20, 5)},
+	}, Config{Budget: 40}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+		a, b := cand.Events[0].IntVal, cand.Events[1].IntVal
+		if a == 4 && b == 5 {
+			// Coarse whole-span or coupled target probe rejected, reporting Realized=(5, 7) BEFORE or AFTER (5, 7).
+			return EvalResult{}
+		}
+		if a == 5 && b == 7 {
+			calls57++
+			return EvalResult{
+				Accepted: true,
+				Recorded: Tape{
+					Events: []ir.Event{ir.IntEvent(1), ir.IntEvent(7)},
+					Meta:   []EventMeta{IntMeta(0, 20, 0), IntMeta(0, 20, 7)},
+				},
+			}
+		}
+		if a == 4 && b == 7 {
+			// Coarse target probe on slot 0 rejects and reports Realized=(6, 7) (initial incumbent, already in visited).
+			return EvalResult{
+				Accepted: false,
+				Realized: []ir.Event{ir.IntEvent(6), ir.IntEvent(7)},
+			}
+		}
+		if a == 6 && b == 5 {
+			return EvalResult{
+				Accepted: false,
+				Realized: []ir.Event{ir.IntEvent(5), ir.IntEvent(7)},
+			}
+		}
+		if a == 6 && b == 6 {
+			return EvalResult{
+				Accepted: true,
+				Recorded: Tape{
+					Events: []ir.Event{ir.IntEvent(6), ir.IntEvent(6)},
+					Meta:   []EventMeta{IntMeta(0, 20, 0), IntMeta(0, 20, 7)},
+				},
+			}
+		}
+		return EvalResult{}
+	})
+	if calls57 > 1 || resKeepAccepted.Best.Events[0].IntVal > 6 {
+		t.Fatalf("existing visited entry corrupted by Realized memoization: calls57=%d best=%+v",
+			calls57, resKeepAccepted.Best.Events)
+	}
+
+	// Pre-populate Accepted (5, 7) FIRST, then report Realized=(5, 7) on a later rejected probe,
+	// and verify cached promotion of (5, 7) -> (1, 7) still succeeds!
+	calls57First := 0
+	sawRealizedAfterAccept := false
+	resNoOverwrite := checkedShrinkOpts(t, Tape{
+		Events: []ir.Event{ir.IntEvent(6), ir.IntEvent(7)},
+		Meta:   []EventMeta{IntMeta(0, 20, 5), IntMeta(0, 20, 5)},
+	}, Config{Budget: 40}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+		a, b := cand.Events[0].IntVal, cand.Events[1].IntVal
+		if a == 5 && b == 7 {
+			calls57First++
+			// Under incumbent target (5, 5), Recorded=(1, 7) has dist(1,5)=4 > dist(6,5)=1 so it cannot commit yet!
+			return EvalResult{
+				Accepted: true,
+				Recorded: Tape{
+					Events: []ir.Event{ir.IntEvent(1), ir.IntEvent(7)},
+					Meta:   []EventMeta{IntMeta(0, 20, 0), IntMeta(0, 20, 7)},
+				},
+			}
+		}
+		if a == 6 && b == 5 {
+			// Evaluated AFTER (5, 7) in Coarse Step 5! Reports Realized=(5, 7), which MUST NOT overwrite s.visited[(5, 7)]!
+			sawRealizedAfterAccept = true
+			return EvalResult{
+				Accepted: false,
+				Realized: []ir.Event{ir.IntEvent(5), ir.IntEvent(7)},
+			}
+		}
+		if a == 6 && b == 6 {
+			// Shifts incumbent slot 0 target to 0 so cached (5, 7) -> (1, 7) now promotes from s.visited!
+			return EvalResult{
+				Accepted: true,
+				Recorded: Tape{
+					Events: []ir.Event{ir.IntEvent(6), ir.IntEvent(6)},
+					Meta:   []EventMeta{IntMeta(0, 20, 0), IntMeta(0, 20, 7)},
+				},
+			}
+		}
+		return EvalResult{}
+	})
+	if !sawRealizedAfterAccept || calls57First != 1 || resNoOverwrite.Best.Events[0].IntVal != 1 || resNoOverwrite.Best.Events[1].IntVal != 7 {
+		t.Fatalf("Realized overwrote cached Accepted entry: saw=%v calls=%d best=(%d, %d), want (true, 1, 1, 7)",
+			sawRealizedAfterAccept, calls57First, resNoOverwrite.Best.Events[0].IntVal, resNoOverwrite.Best.Events[1].IntVal)
+	}
+
+	// 3. LeafChoiceMeta non-pruning of immediately following sibling SpanBranch(itoa(cur)) across
+	//    Coarse Step 4 whole-span reset, Coarse Step 5 lowest-arm probe, and Fine shrinkChoiceAt
+	//    (both <= 12 linear and > 12 binary search), plus oldTag != itoa(cur) non-pruning and
+	//    open-prefix dead-SpanBranch pruning on non-leaf ChoiceMeta.
+	bigWts := make([]uint32, 30)
+	for i := range bigWts {
+		bigWts[i] = 1
+	}
+	leafFollowedBySameTagBranch := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanDraw, "pair"),
+			ir.ChoiceEvent(25),
+			ir.PushSpanEvent(ir.SpanBranch, "25"),
+			ir.IntEvent(77),
+			ir.PopSpanEvent(),
+			ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{
+			{},
+			LeafChoiceMeta(bigWts),
+			{},
+			IntMeta(0, 100, 0),
+			{},
+			{},
+		},
+	}
+	resLeafSafe := checkedShrink(t, leafFollowedBySameTagBranch, Config{Budget: 60}, func(cand Tape) EvalResult {
+		// Sibling SpanBranch("25") MUST retain its inner Int event across EVERY candidate!
+		if len(cand.Events) != 6 || cand.Events[2].SpanKind != ir.SpanBranch || cand.Events[3].Kind != ir.EvInt {
+			t.Fatalf("LeafChoiceMeta candidate pruned sibling SpanBranch(\"25\"): %+v", cand.Events)
+		}
+		if cand.Events[1].UintVal >= 17 && cand.Events[3].IntVal >= 42 {
+			return EvalResult{Accepted: true}
+		}
+		return EvalResult{}
+	})
+	if resLeafSafe.Best.Events[1].UintVal != 17 || resLeafSafe.Best.Events[3].IntVal != 42 {
+		t.Fatalf("LeafChoiceMeta shrink = (choice=%d, branchInt=%d), want (17, 42)",
+			resLeafSafe.Best.Events[1].UintVal, resLeafSafe.Best.Events[3].IntVal)
+	}
+
+	// Non-leaf ChoiceMeta with mismatched SpanBranch tag (oldTag "1" != itoa(cur=2)) MUST NOT prune.
+	mismatchBranch := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanDraw, "mis"),
+			ir.ChoiceEvent(2),
+			ir.PushSpanEvent(ir.SpanBranch, "1"),
+			ir.IntEvent(55),
+			ir.PopSpanEvent(),
+			ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{
+			{},
+			ChoiceMeta([]uint32{1, 1, 1}),
+			{},
+			IntMeta(0, 100, 0),
+			{},
+			{},
+		},
+	}
+	resMismatch := checkedShrink(t, mismatchBranch, Config{Budget: 40}, func(cand Tape) EvalResult {
+		if len(cand.Events) != 6 || cand.Events[3].Kind != ir.EvInt {
+			t.Fatalf("mismatched SpanBranch(\"1\") was pruned on cur=2: %+v", cand.Events)
+		}
+		if cand.Events[3].IntVal >= 30 {
+			return EvalResult{Accepted: true}
+		}
+		return EvalResult{}
+	})
+	if resMismatch.Best.Events[1].UintVal != 0 || resMismatch.Best.Events[3].IntVal != 30 {
+		t.Fatalf("mismatched SpanBranch shrink = (%d, %d), want (0, 30)",
+			resMismatch.Best.Events[1].UintVal, resMismatch.Best.Events[3].IntVal)
+	}
+
+	// Open-prefix dead-SpanBranch pruning on non-leaf ChoiceMeta (both standalone and inside open SpanDraw):
+	// switching EvChoice(2 -> 0) prunes trailing [idx+2 .. len(Events)) leaving trailing open PushSpan(SpanBranch, "2").
+	openBranchTape := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanDraw, "aborted"),
+			ir.IntEvent(15),
+			ir.ChoiceEvent(2),
+			ir.PushSpanEvent(ir.SpanBranch, "2"),
+			ir.IntEvent(88),
+			ir.BoolEvent(true),
+		},
+		Meta: []EventMeta{
+			{},
+			IntMeta(0, 20, 0),
+			ChoiceMeta([]uint32{1, 1, 1}),
+			{},
+			IntMeta(0, 100, 0),
+			{},
+		},
+	}
+	sawPrunedOpen := false
+	resOpenBranch := checkedShrink(t, openBranchTape, Config{Budget: 40}, func(cand Tape) EvalResult {
+		if cand.Events[2].Kind == ir.EvChoice && cand.Events[2].UintVal == 0 {
+			if len(cand.Events) != 4 || cand.Events[3].Kind != ir.EvPushSpan || cand.Events[3].SpanKind != ir.SpanBranch || cand.Events[3].Tag != "2" {
+				t.Fatalf("open SpanBranch body was not pruned cleanly: %+v", cand.Events)
+			}
+			sawPrunedOpen = true
+			return EvalResult{Accepted: true}
+		}
+		return EvalResult{}
+	})
+	if !sawPrunedOpen || len(resOpenBranch.Best.Events) != 4 || resOpenBranch.Best.Events[1].IntVal != 0 || resOpenBranch.Best.Events[2].UintVal != 0 {
+		t.Fatalf("open SpanBranch pruning result = %+v (saw=%v)", resOpenBranch.Best.Events, sawPrunedOpen)
+	}
+
+	// Malformed all-zero ChoiceMeta([]uint32{0, 0}) under allowMalformedSeed skips safely in
+	// lowestPositiveChoiceArm and precedingPositiveArms across Coarse Step 4, Step 5, and Fine shrinkChoiceAt.
+	zeroWtSeed := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanDraw, "zw"),
+			ir.ChoiceEvent(1),
+			ir.IntEvent(10),
+			ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{
+			{},
+			ChoiceMeta([]uint32{0, 0}),
+			IntMeta(0, 20, 0),
+			{},
+		},
+	}
+	resZeroWt := checkedShrinkOpts(t, zeroWtSeed, Config{Budget: 20}, shrinkAuditOpts{allowMalformedSeed: true}, func(cand Tape) EvalResult {
+		if cand.Events[1].UintVal != 1 {
+			t.Fatalf("zero-weight ChoiceMeta mutated arm 1 -> %d", cand.Events[1].UintVal)
+		}
+		return EvalResult{Accepted: true}
+	})
+	if resZeroWt.Best.Events[1].UintVal != 1 || resZeroWt.Best.Events[2].IntVal != 0 {
+		t.Fatalf("zero-weight ChoiceMeta result = %+v", resZeroWt.Best.Events)
+	}
+}
+
+func TestShrinkDirectCommitSpanEndsInvalidationFaultControls(t *testing.T) {
+	// (a) Direct non-diverged Choice dead-SpanBranch pruning (Recorded: Tape{}) followed
+	//     by a closed variable-length SpanCollection (min=1, max=5, Int(2) + 2 required
+	//     SpanElements) across both coarse (1 -> 0) and fine (2 -> 1) passes:
+	//     classifyPrimitiveIntAt must refresh spanEnds on every incumbent commit and
+	//     never treat the closed SpanCollection as open or propose Int(2 -> 1) without
+	//     deleting children.
+	for _, tc := range []struct {
+		name      string
+		initArm   uint64
+		branchTag string
+		weights   []uint32
+		minArm    uint64
+	}{
+		{
+			name:      "coarse_choice_1_to_0",
+			initArm:   1,
+			branchTag: "1",
+			weights:   []uint32{1, 1},
+			minArm:    0,
+		},
+		{
+			name:      "fine_choice_2_to_1",
+			initArm:   2,
+			branchTag: "2",
+			weights:   []uint32{1, 1, 1},
+			minArm:    1,
+		},
+	} {
+		colAfterPrune := Tape{
+			Events: []ir.Event{
+				ir.ChoiceEvent(tc.initArm),
+				ir.PushSpanEvent(ir.SpanBranch, tc.branchTag),
+				ir.IntEvent(99),
+				ir.PopSpanEvent(),
+				ir.PushSpanEvent(ir.SpanCollection, ""),
+				ir.IntEvent(2),
+				ir.PushSpanEvent(ir.SpanElement, ""),
+				ir.IntEvent(10),
+				ir.PopSpanEvent(),
+				ir.PushSpanEvent(ir.SpanElement, ""),
+				ir.IntEvent(20),
+				ir.PopSpanEvent(),
+				ir.PopSpanEvent(),
+			},
+			Meta: []EventMeta{
+				ChoiceMeta(tc.weights),
+				{},
+				IntMeta(0, 100, 0),
+				{},
+				{},
+				IntMeta(1, 5, 1),
+				{},
+				IntMeta(0, 20, 0),
+				{},
+				{},
+				IntMeta(0, 20, 0),
+				{},
+				{},
+			},
+		}
+		resCol := checkedShrink(t, colAfterPrune, Config{Budget: 60}, func(cand Tape) EvalResult {
+			nodes, bal := ir.BuildSpanTree(cand.Events)
+			if !bal {
+				t.Fatalf("%s: unbalanced candidate %+v", tc.name, cand.Events)
+			}
+			var col ir.SpanNode
+			foundCol := false
+			for i := 1; i < len(nodes); i++ {
+				if nodes[i].Kind == ir.SpanCollection {
+					col = nodes[i]
+					foundCol = true
+					break
+				}
+			}
+			if !foundCol || col.Open {
+				t.Fatalf("%s: closed SpanCollection missing or open in candidate %+v", tc.name, cand.Events)
+			}
+			gotHeader := cand.Events[col.Start+1].IntVal
+			if gotHeader != int64(len(col.Children)) {
+				t.Fatalf("%s: stale spanEnds proposed closed SpanCollection len=%d with %d children",
+					tc.name, gotHeader, len(col.Children))
+			}
+			if cand.Events[0].UintVal < tc.minArm || len(col.Children) != 2 {
+				return EvalResult{}
+			}
+			e0 := cand.Events[nodes[col.Children[0]].Start+1].IntVal
+			e1 := cand.Events[nodes[col.Children[1]].Start+1].IntVal
+			if e0 >= 10 && e1 >= 20 {
+				return EvalResult{Accepted: true}
+			}
+			return EvalResult{}
+		})
+		if resCol.Best.Events[0].UintVal != tc.minArm || len(resCol.Best.Events) != 12 || resCol.Best.Events[4].IntVal != 2 {
+			t.Fatalf("%s: unexpected minimized tape %+v", tc.name, resCol.Best.Events)
+		}
+	}
+
+	// (b) Direct non-diverged Choice(1 -> 0) dead-SpanBranch pruning followed by a second
+	//     closed Choice(1 -> 0) + SpanBranch("1"){...} and a trailing outer PopSpan:
+	//     deadBranchBodyRange must see the second SpanBranch's closed PopSpan rather than
+	//     treating it as open to EOF and stripping trailing PopSpan boundaries.
+	twoClosedBranches := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanDraw, "outer"),
+			ir.ChoiceEvent(1),
+			ir.PushSpanEvent(ir.SpanBranch, "1"),
+			ir.IntEvent(99),
+			ir.PopSpanEvent(),
+			ir.ChoiceEvent(1),
+			ir.PushSpanEvent(ir.SpanBranch, "1"),
+			ir.IntEvent(88),
+			ir.PopSpanEvent(),
+			ir.IntEvent(7),
+			ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{
+			{},
+			ChoiceMeta([]uint32{1, 1}),
+			{},
+			IntMeta(0, 100, 0),
+			{},
+			ChoiceMeta([]uint32{1, 1}),
+			{},
+			IntMeta(0, 100, 0),
+			{},
+			IntMeta(0, 10, 0),
+			{},
+		},
+	}
+	resBranches := checkedShrink(t, twoClosedBranches, Config{Budget: 60}, func(cand Tape) EvalResult {
+		nodes, bal := ir.BuildSpanTree(cand.Events)
+		if !bal {
+			t.Fatalf("twoClosedBranches: unbalanced candidate %+v", cand.Events)
+		}
+		for i := 1; i < len(nodes); i++ {
+			if nodes[i].Open {
+				t.Fatalf("twoClosedBranches: stale spanEnds left unclosed span %+v in candidate %+v",
+					nodes[i], cand.Events)
+			}
+		}
+		n := len(cand.Events)
+		if n >= 2 && cand.Events[n-1].Kind == ir.EvPopSpan && cand.Events[n-2].Kind == ir.EvInt && cand.Events[n-2].IntVal == 7 {
+			return EvalResult{Accepted: true}
+		}
+		return EvalResult{}
+	})
+	if len(resBranches.Best.Events) != 9 ||
+		resBranches.Best.Events[1].UintVal != 0 ||
+		resBranches.Best.Events[4].UintVal != 0 ||
+		resBranches.Best.Events[7].IntVal != 7 ||
+		resBranches.Best.Events[8].Kind != ir.EvPopSpan {
+		t.Fatalf("twoClosedBranches: unexpected minimized tape %+v", resBranches.Best.Events)
+	}
+
+	// (c) Direct non-diverged Choice(1 -> 0) dead-SpanBranch pruning followed by a closed
+	//     metadata-owned SpanSubslice or SpanPermSlice and a trailing shrinkable EvInt(50 -> 0):
+	//     ownedSelectionEndAt must skip strictly the closed selection span and still shrink
+	//     the trailing EvInt(50 -> 0).
+	subMeta := SubsliceMeta(4, 2, 2)
+	subEvs, subMetas := EncodeSubsliceSpan("", subMeta, []int{1, 2}, true)
+	subTrailTape := Tape{
+		Events: slices.Concat(
+			[]ir.Event{
+				ir.ChoiceEvent(1),
+				ir.PushSpanEvent(ir.SpanBranch, "1"),
+				ir.IntEvent(99),
+				ir.PopSpanEvent(),
+			},
+			subEvs,
+			[]ir.Event{ir.IntEvent(50)},
+		),
+		Meta: slices.Concat(
+			[]EventMeta{
+				ChoiceMeta([]uint32{1, 1}),
+				{},
+				IntMeta(0, 100, 0),
+				{},
+			},
+			subMetas,
+			[]EventMeta{IntMeta(0, 100, 0)},
+		),
+	}
+	resSubTrail := checkedShrink(t, subTrailTape, Config{Budget: 60}, func(cand Tape) EvalResult {
+		nodes, bal := ir.BuildSpanTree(cand.Events)
+		if !bal {
+			t.Fatalf("subTrailTape: unbalanced candidate %+v", cand.Events)
+		}
+		for i := 1; i < len(nodes); i++ {
+			if nodes[i].Kind == ir.SpanSubslice {
+				idxs, ok := DecodeSubsliceIndices(cand.Events, nodes[i], cand.MetaAt(nodes[i].Start))
+				if ok && slices.Equal(idxs, []int{1, 2}) && cand.Events[len(cand.Events)-1].Kind == ir.EvInt {
+					return EvalResult{Accepted: true}
+				}
+			}
+		}
+		return EvalResult{}
+	})
+	if resSubTrail.Best.Events[0].UintVal != 0 || resSubTrail.Best.Events[len(resSubTrail.Best.Events)-1].IntVal != 0 {
+		t.Fatalf("subTrailTape: trailing EvInt not shrunk after SpanSubslice: %+v", resSubTrail.Best.Events)
+	}
+
+	permMeta := PermSliceMeta(4, 2, 2)
+	permEvs, permMetas := EncodePermSliceSpan("", permMeta, []int{2, 1}, true)
+	permTrailTape := Tape{
+		Events: slices.Concat(
+			[]ir.Event{
+				ir.ChoiceEvent(1),
+				ir.PushSpanEvent(ir.SpanBranch, "1"),
+				ir.IntEvent(99),
+				ir.PopSpanEvent(),
+			},
+			permEvs,
+			[]ir.Event{ir.IntEvent(50)},
+		),
+		Meta: slices.Concat(
+			[]EventMeta{
+				ChoiceMeta([]uint32{1, 1}),
+				{},
+				IntMeta(0, 100, 0),
+				{},
+			},
+			permMetas,
+			[]EventMeta{IntMeta(0, 100, 0)},
+		),
+	}
+	resPermTrail := checkedShrink(t, permTrailTape, Config{Budget: 60}, func(cand Tape) EvalResult {
+		nodes, bal := ir.BuildSpanTree(cand.Events)
+		if !bal {
+			t.Fatalf("permTrailTape: unbalanced candidate %+v", cand.Events)
+		}
+		for i := 1; i < len(nodes); i++ {
+			if nodes[i].Kind == ir.SpanPermSlice {
+				seq, ok := DecodePermSliceIndices(cand.Events, nodes[i], cand.MetaAt(nodes[i].Start))
+				if ok && slices.Equal(seq, []int{2, 1}) && cand.Events[len(cand.Events)-1].Kind == ir.EvInt {
+					return EvalResult{Accepted: true}
+				}
+			}
+		}
+		return EvalResult{}
+	})
+	if resPermTrail.Best.Events[0].UintVal != 0 || resPermTrail.Best.Events[len(resPermTrail.Best.Events)-1].IntVal != 0 {
+		t.Fatalf("permTrailTape: trailing EvInt not shrunk after SpanPermSlice: %+v", resPermTrail.Best.Events)
+	}
+}
+
+func TestShrinkUniqueCollectionDedupLiveResyncFaultControls(t *testing.T) {
+	elemMeta := IntMeta(10, 30, 10)
+	buildUnique4Tape := func(pairs [4][2]int64, closed bool) Tape {
+		evs := []ir.Event{ir.PushSpanEvent(ir.SpanCollection, "")}
+		metas := []EventMeta{CollectionMeta(true)}
+		for _, p := range pairs {
+			evs = append(evs,
+				ir.PushSpanEvent(ir.SpanElement, ""),
+				ir.IntEvent(p[0]),
+				ir.IntEvent(p[1]),
+				ir.PopSpanEvent(),
+			)
+			metas = append(metas, EventMeta{}, elemMeta, elemMeta, EventMeta{})
+		}
+		if closed {
+			evs = append(evs, ir.PopSpanEvent())
+			metas = append(metas, EventMeta{})
+		}
+		return Tape{Events: evs, Meta: metas}
+	}
+	extractElemPairs := func(cand Tape) ([][2]int64, bool, bool) {
+		nodes, bal := ir.BuildSpanTree(cand.Events)
+		if !bal || len(nodes) < 2 || nodes[1].Kind != ir.SpanCollection {
+			return nil, false, false
+		}
+		col := nodes[1]
+		pairs := make([][2]int64, 0, len(col.Children))
+		for _, chIdx := range col.Children {
+			ch := nodes[chIdx]
+			if ch.Open || ch.End-ch.Start != 4 || cand.Events[ch.Start+1].Kind != ir.EvInt || cand.Events[ch.Start+2].Kind != ir.EvInt {
+				return nil, false, false
+			}
+			pairs = append(pairs, [2]int64{cand.Events[ch.Start+1].IntVal, cand.Events[ch.Start+2].IntVal})
+		}
+		return pairs, !col.Open, true
+	}
+	hasDuplicatePairs := func(pairs [][2]int64) bool {
+		for i := range pairs {
+			for j := i + 1; j < len(pairs); j++ {
+				if pairs[i] == pairs[j] {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	initPairs := [4][2]int64{{11, 11}, {14, 15}, {18, 19}, {22, 23}}
+	firstDedupPairs := [4][2]int64{{11, 11}, {11, 11}, {18, 19}, {22, 23}}
+	recordedUniquePairs := [4][2]int64{{11, 11}, {12, 13}, {18, 19}, {22, 23}}
+	closedUniqueRecorded := buildUnique4Tape(recordedUniquePairs, true)
+
+	for _, tc := range []struct {
+		name          string
+		seedClosed    bool
+		initDiscarded bool
+		initTaint     string
+	}{
+		{
+			name:          "open_unique_closes_on_first_dedup",
+			seedClosed:    false,
+			initDiscarded: false,
+		},
+		{
+			name:          "discarded_closed_unique_tightens_on_first_dedup",
+			seedClosed:    true,
+			initDiscarded: true,
+			initTaint:     "precond:uniq",
+		},
+		{
+			name:          "discarded_open_unique_closes_and_tightens_on_first_dedup",
+			seedClosed:    false,
+			initDiscarded: true,
+			initTaint:     "precond:uniq",
+		},
+	} {
+		seed := buildUnique4Tape(initPairs, tc.seedClosed)
+		sawFirstDedup := false
+		res := checkedShrink(t, seed, Config{
+			Budget:              400,
+			InitialDiscarded:    tc.initDiscarded,
+			InitialDiscardTaint: tc.initTaint,
+		}, func(cand Tape) EvalResult {
+			pairs, isClosed, ok := extractElemPairs(cand)
+			if !ok {
+				return EvalResult{}
+			}
+			if len(pairs) == 4 && isClosed == tc.seedClosed && slices.Equal(pairs, firstDedupPairs[:]) {
+				sawFirstDedup = true
+				return EvalResult{
+					Accepted:  true,
+					Discarded: false,
+					Recorded:  closedUniqueRecorded.Clone(),
+				}
+			}
+			if hasDuplicatePairs(pairs) {
+				t.Fatalf("%s: shrinker proposed duplicate-element candidate after unique collection became closed and non-discarded: closed=%v pairs=%v",
+					tc.name, isClosed, pairs)
+			}
+			if len(pairs) == 4 && isClosed && slices.Equal(pairs, recordedUniquePairs[:]) {
+				return EvalResult{Accepted: true, Discarded: false}
+			}
+			return EvalResult{}
+		})
+		if !sawFirstDedup {
+			t.Fatalf("%s: first (i=0, j=1) ReplaceSpan candidate was never evaluated", tc.name)
+		}
+		if res.Discarded || res.DiscardTaint != "" {
+			t.Fatalf("%s: expected non-discarded final state, got (%v, %q)", tc.name, res.Discarded, res.DiscardTaint)
+		}
+		if res.Best.Digest() != closedUniqueRecorded.Digest() {
+			t.Fatalf("%s: unexpected Best = %+v, want %+v", tc.name, res.Best.Events, closedUniqueRecorded.Events)
+		}
 	}
 }

@@ -1603,7 +1603,7 @@ func TestShrinkAdaptiveRecordedDivergenceContracts(t *testing.T) {
 				resDivCol8.Best.Events[1].IntVal)
 		}
 
-		// resyncCollectionElems in shrinkOneCollectionOrder must keep deduplicating subsequent elements
+		// resyncCollectionNodeAndElems in shrinkOneCollectionOrder must keep deduplicating subsequent elements
 		// (i=0, j=1 then i=0, j=2) within the same Pass 5A sweep without burning another Pass 4 sweep.
 		sing5 := IntMeta(5, 5, 5)
 		dedupResyncSeed := Tape{
@@ -1631,7 +1631,7 @@ func TestShrinkAdaptiveRecordedDivergenceContracts(t *testing.T) {
 			return EvalResult{}
 		})
 		if len(resDedupResync.Best.Events) != 12 {
-			t.Fatalf("resyncCollectionElems failed to complete 2 dedups in Budget=3: got %d events, want 12",
+			t.Fatalf("resyncCollectionNodeAndElems failed to complete 2 dedups in Budget=3: got %d events, want 12",
 				len(resDedupResync.Best.Events))
 		}
 
@@ -2511,7 +2511,7 @@ func TestShrinkWorstCaseLinearScaling(t *testing.T) {
 			}
 			return EvalResult{}
 		})
-		if resPermStep3Drop.Best.Meta[1].aux != 0 {
+		if resPermStep3Drop.Best.Meta[1].permGroup() != 0 {
 			t.Fatalf("shrinkOnePerm Step 3 gid-change resync failed: %+v", resPermStep3Drop.Best.Meta)
 		}
 	}
@@ -3919,31 +3919,33 @@ func TestShrinkPermSliceDivergenceAndSelectionSkipContracts(t *testing.T) {
 		t.Fatalf("shrinkOnePermSlice !okDec stripped-meta divergence got %+v", resStripMeta.Best.Events)
 	}
 	malSeedEv, malSeedMe := EncodePermSliceSpan("", PermSliceMeta(6, 2, 2), []int{4, 5}, true)
+	malBodyDiverged := false
 	resMalBody := checkedShrinkOpts(t, Tape{
-		Events: append([]ir.Event{ir.IntEvent(9)}, malSeedEv...),
-		Meta:   append([]EventMeta{IntMeta(5, 9, 5)}, malSeedMe...),
+		Events: append([]ir.Event{ir.BoolEvent(true)}, malSeedEv...),
+		Meta:   append([]EventMeta{{}}, malSeedMe...),
 	}, Config{Budget: 20}, shrinkAuditOpts{allowMalformedRecorded: true, nonCausalOrStateful: true}, func(cand Tape) EvalResult {
-		if cand.Events[0].IntVal == 5 {
+		if malBodyDiverged {
 			t.Fatalf("shrinkOnePermSlice spliced stale seq after !okDec with intact PermSliceMeta: %+v", cand.Events)
 		}
-		if len(cand.Events) == 5 && cand.Events[2].Kind == ir.EvInt && cand.Events[2].IntVal == 0 && cand.Events[3].IntVal == 4 {
+		if len(cand.Events) == 5 && cand.Events[0].BoolVal && cand.Events[2].Kind == ir.EvInt && cand.Events[2].IntVal == 0 && cand.Events[3].IntVal == 4 {
+			malBodyDiverged = true
 			return EvalResult{
 				Accepted: true,
 				Recorded: Tape{
 					Events: []ir.Event{
-						ir.IntEvent(5),
+						ir.BoolEvent(false),
 						ir.PushSpanEvent(ir.SpanPermSlice, ""),
 						ir.UintEvent(0),
 						ir.UintEvent(0),
 						ir.PopSpanEvent(),
 					},
-					Meta: []EventMeta{IntMeta(5, 9, 5), PermSliceMeta(6, 2, 2), {}, {}, {}},
+					Meta: []EventMeta{{}, PermSliceMeta(6, 2, 2), {}, {}, {}},
 				},
 			}
 		}
 		return EvalResult{}
 	})
-	if resMalBody.Best.Events[0].IntVal != 5 || resMalBody.Best.Events[2].Kind != ir.EvUint {
+	if !malBodyDiverged || resMalBody.Best.Events[0].BoolVal || resMalBody.Best.Events[2].Kind != ir.EvUint {
 		t.Fatalf("shrinkOnePermSlice !okDec malformed-body divergence failed: %+v", resMalBody.Best.Events)
 	}
 
@@ -4055,7 +4057,7 @@ func TestShrinkPermSliceDivergenceAndSelectionSkipContracts(t *testing.T) {
 		Events: append(append(slices.Clone(ps1Ev), ps2Ev...), ir.IntEvent(9)),
 		Meta:   append(append(slices.Clone(ps1Me), ps2Me...), IntMeta(0, 9, 0)),
 	}
-	resTwoPS := checkedShrinkOpts(t, twoPSSeed, Config{Budget: 4}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+	resTwoPS := checkedShrinkOpts(t, twoPSSeed, Config{Budget: 5}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
 		nodes, bal := ir.BuildSpanTree(cand.Events)
 		if !bal || len(nodes) < 3 || nodes[1].Tag != "ps1" || nodes[2].Tag != "ps2" {
 			return EvalResult{}
@@ -4063,6 +4065,9 @@ func TestShrinkPermSliceDivergenceAndSelectionSkipContracts(t *testing.T) {
 		s1, ok1 := DecodePermSliceIndices(cand.Events, nodes[1], psShiftMeta)
 		s2, ok2 := DecodePermSliceIndices(cand.Events, nodes[2], psShiftMeta)
 		if !ok1 || !ok2 || !slices.Equal(s1, []int{0, 1}) || s2[0] < 1 || s2[1] != 5 {
+			return EvalResult{}
+		}
+		if s2[0] == 4 && cand.Events[len(cand.Events)-1].IntVal != 9 {
 			return EvalResult{}
 		}
 		r1Ev, r1Me := EncodePermSliceSpan(nodes[1].Tag, psShiftMeta, s1, true)
@@ -4187,146 +4192,115 @@ func TestShrinkPermSliceDivergenceAndSelectionSkipContracts(t *testing.T) {
 func TestShrinkPermSliceDigitDomainUnificationContracts(t *testing.T) {
 	ps311 := PermSliceMeta(3, 1, 1)
 
-	// 1. Paired-delta transfers respect [0, permN-1-dIdx] on EventMeta{} digit slots:
-	//    (a) When d0 == 2 is already at its Lehmer ceiling, upward headroom is 0 so x stays 14
-	//        even when ReplayCursor clamps d0 into [0, 2] and accepts (x == 14 || x == 11) && d0 == 2.
-	pairAtCeiling := Tape{
-		Events: []ir.Event{
-			ir.IntEvent(14),
-			ir.PushSpanEvent(ir.SpanPermSlice, ""),
-			ir.IntEvent(2),
-			ir.PopSpanEvent(),
-		},
-		Meta: []EventMeta{IntMeta(0, 20, 0), ps311, {}, {}},
-	}
-	resCeil := checkedShrink(t, pairAtCeiling, Config{Budget: 60}, func(cand Tape) EvalResult {
-		c := NewReplayCursor(cand.Events)
-		x := c.Int(0, 20, 0)
-		c.EnterSpan(ir.SpanPermSlice, "")
-		d0 := c.Int(0, 2, 0)
-		c.PopSpan()
-		if (x == 14 || x == 11) && d0 == 2 {
-			return EvalResult{Accepted: true}
-		}
-		return EvalResult{}
-	})
-	ceilNodes, _ := ir.BuildSpanTree(resCeil.Best.Events)
-	if gotSeq, ok := DecodePermSliceIndices(resCeil.Best.Events, ceilNodes[1], ps311); !ok || !slices.Equal(gotSeq, []int{2}) || resCeil.Best.Events[0].IntVal != 14 {
-		t.Fatalf("paired-delta at Lehmer ceiling = (x=%d, seq=%v, ok=%v), want (x=14, seq=[2], ok=true)",
-			resCeil.Best.Events[0].IntVal, gotSeq, ok)
-	}
-
-	//    (b) When d0 == 1 has +1 headroom inside PermSliceMeta(3, 1, 1), paired-delta absorbs +1
-	//        (d0: 1 -> 2) so x shrinks cleanly 14 -> 13 without proposing d0 > 2.
-	pairPlusOne := Tape{
+	// 1. Metadata-owned SpanPermSlice subtrees and Perm Lehmer digits (Meta.permGroup() != 0) are
+	//    excluded from shrinkCoupledInts and shrinkPairedDelta:
+	//    (a) Sibling EvInt(14) + SpanPermSlice(3, 1, 1){d0=1} NEVER transfers +1 delta from x
+	//        into d0 (x stays 14 and d0 stays 1 when x+d0 == 15 with d0 >= 1 is required).
+	pairExcludedPS := Tape{
 		Events: []ir.Event{
 			ir.IntEvent(14),
 			ir.PushSpanEvent(ir.SpanPermSlice, ""),
 			ir.IntEvent(1),
 			ir.PopSpanEvent(),
 		},
-		Meta: []EventMeta{IntMeta(0, 20, 0), ps311, {}, {}},
+		Meta: []EventMeta{IntMeta(0, 20, 0), ps311, IntMeta(0, 2, 0), {}},
 	}
-	resPlusOne := checkedShrink(t, pairPlusOne, Config{Budget: 60}, func(cand Tape) EvalResult {
-		c := NewReplayCursor(cand.Events)
-		x := c.Int(0, 20, 0)
-		c.EnterSpan(ir.SpanPermSlice, "")
-		d0 := c.Int(0, 2, 0)
-		c.PopSpan()
-		if (x == 14 && d0 == 1) || (x == 13 && d0 == 2) || (x == 11 && d0 == 2 && cand.Events[2].IntVal > 2) {
-			return EvalResult{Accepted: true}
+	resExclPS := checkedShrink(t, pairExcludedPS, Config{Budget: 60}, func(cand Tape) EvalResult {
+		if cand.Events[0].IntVal != 14 && cand.Events[2].IntVal != 1 {
+			t.Fatalf("coupled or paired-delta pass mutated sibling Int and SpanPermSlice digit simultaneously: %+v", cand.Events)
 		}
-		return EvalResult{}
+		return EvalResult{Accepted: cand.Events[0].IntVal == 14 && cand.Events[2].IntVal == 1}
 	})
-	plusNodes, _ := ir.BuildSpanTree(resPlusOne.Best.Events)
-	if gotSeq, ok := DecodePermSliceIndices(resPlusOne.Best.Events, plusNodes[1], ps311); !ok || !slices.Equal(gotSeq, []int{2}) || resPlusOne.Best.Events[0].IntVal != 13 {
-		t.Fatalf("paired-delta +1 Lehmer headroom = (x=%d, seq=%v, ok=%v), want (x=13, seq=[2], ok=true)",
-			resPlusOne.Best.Events[0].IntVal, gotSeq, ok)
+	if resExclPS.Best.Events[0].IntVal != 14 || resExclPS.Best.Events[2].IntVal != 1 {
+		t.Fatalf("SpanPermSlice paired-delta exclusion = (%d, %d), want (14, 1)",
+			resExclPS.Best.Events[0].IntVal, resExclPS.Best.Events[2].IntVal)
 	}
 
-	// 2. Coupled equal integers intersect wider per-digit IntMeta with [0, permN-1-dIdx]:
-	//    (a) Wider negative-target IntMeta(-5, 10, -5) clamps coupled target and lower bound to 0.
-	coupledNeg := Tape{
+	//    (b) Sibling EvInt(2) + Perm Lehmer digits [2, 1, 0] (PermMeta permGroup != 0) NEVER couple in
+	//        shrinkCoupledInts or transfer delta in shrinkPairedDelta!
+	permExcluded := Tape{
 		Events: []ir.Event{
 			ir.IntEvent(2),
-			ir.PushSpanEvent(ir.SpanPermSlice, ""),
 			ir.IntEvent(2),
-			ir.PopSpanEvent(),
-		},
-		Meta: []EventMeta{IntMeta(-5, 10, -5), ps311, IntMeta(-5, 10, -5), {}},
-	}
-	resCNeg := checkedShrink(t, coupledNeg, Config{Budget: 60}, func(cand Tape) EvalResult {
-		c := NewReplayCursor(cand.Events)
-		x := c.Int(-5, 10, -5)
-		c.EnterSpan(ir.SpanPermSlice, "")
-		d0 := c.Int(0, 2, 0)
-		c.PopSpan()
-		if x == d0 {
-			return EvalResult{Accepted: true}
-		}
-		return EvalResult{}
-	})
-	cNegNodes, _ := ir.BuildSpanTree(resCNeg.Best.Events)
-	if gotSeq, ok := DecodePermSliceIndices(resCNeg.Best.Events, cNegNodes[1], ps311); !ok || !slices.Equal(gotSeq, []int{0}) || resCNeg.Best.Events[0].IntVal != 0 {
-		t.Fatalf("coupled negative-target IntMeta = (x=%d, seq=%v, ok=%v), want (x=0, seq=[0], ok=true)",
-			resCNeg.Best.Events[0].IntVal, gotSeq, ok)
-	}
-
-	//    (b) Wider high-target IntMeta(0, 10, 5) clamps digit target to 2, holding (2, 2) at ceiling
-	//        and advancing (1, 1) -> (2, 2) without proposing > 2.
-	coupledHighAt2 := Tape{
-		Events: []ir.Event{
-			ir.IntEvent(2),
-			ir.PushSpanEvent(ir.SpanPermSlice, ""),
-			ir.IntEvent(2),
-			ir.PopSpanEvent(),
-		},
-		Meta: []EventMeta{IntMeta(0, 10, 5), ps311, IntMeta(0, 10, 5), {}},
-	}
-	resCHigh2 := checkedShrink(t, coupledHighAt2, Config{Budget: 60}, func(cand Tape) EvalResult {
-		c := NewReplayCursor(cand.Events)
-		x := c.Int(0, 10, 5)
-		c.EnterSpan(ir.SpanPermSlice, "")
-		d0 := c.Int(0, 2, 0)
-		c.PopSpan()
-		if x == d0 || (x == 5 && d0 == 2 && cand.Events[2].IntVal > 2) {
-			return EvalResult{Accepted: true}
-		}
-		return EvalResult{}
-	})
-	if resCHigh2.Best.Events[0].IntVal != 2 || resCHigh2.Best.Events[2].IntVal != 2 {
-		t.Fatalf("coupled high-target at ceiling = (%d, %d), want (2, 2)",
-			resCHigh2.Best.Events[0].IntVal, resCHigh2.Best.Events[2].IntVal)
-	}
-
-	coupledHighAt1 := Tape{
-		Events: []ir.Event{
 			ir.IntEvent(1),
-			ir.PushSpanEvent(ir.SpanPermSlice, ""),
-			ir.IntEvent(1),
-			ir.PopSpanEvent(),
+			ir.IntEvent(0),
 		},
-		Meta: []EventMeta{IntMeta(0, 10, 5), ps311, IntMeta(0, 10, 5), {}},
+		Meta: []EventMeta{
+			IntMeta(0, 10, 0),
+			PermMeta(3, 1),
+			PermMeta(2, 1),
+			PermMeta(1, 1),
+		},
 	}
-	resCHigh1 := checkedShrink(t, coupledHighAt1, Config{Budget: 1}, func(cand Tape) EvalResult {
-		c := NewReplayCursor(cand.Events)
-		x := c.Int(0, 10, 5)
-		c.EnterSpan(ir.SpanPermSlice, "")
-		d0 := c.Int(0, 2, 0)
-		c.PopSpan()
-		if x == d0 {
-			return EvalResult{Accepted: true}
+	resExclPerm := checkedShrink(t, permExcluded, Config{Budget: 60}, func(cand Tape) EvalResult {
+		x, d0, d1 := cand.Events[0].IntVal, cand.Events[1].IntVal, cand.Events[2].IntVal
+		if x != 2 && (d0 != 2 || d1 != 1) {
+			t.Fatalf("coupled or paired-delta pass coupled scalar Int with Perm Lehmer digits: %+v", cand.Events)
+		}
+		return EvalResult{Accepted: x == 2 && d0 == 2 && d1 == 1}
+	})
+	if resExclPerm.Best.Events[0].IntVal != 2 || resExclPerm.Best.Events[1].IntVal != 2 || resExclPerm.Best.Events[2].IntVal != 1 {
+		t.Fatalf("Perm coupled/paired-delta exclusion mutated witness: %+v", resExclPerm.Best.Events)
+	}
+
+	//    (c) Dynamic divergence during shrinkCoupledInts and shrinkPairedDelta converting a slot
+	//        into a Perm Lehmer digit or enclosing SpanPermSlice aborts further coupled probes on
+	//        that slot via isCoupledEligibleInt!
+	divToPermCoupled := false
+	resDivCoupled := checkedShrinkOpts(t, Tape{
+		Events: []ir.Event{ir.IntEvent(8), ir.IntEvent(8)},
+		Meta:   []EventMeta{IntMeta(0, 10, 0), IntMeta(0, 10, 0)},
+	}, Config{Budget: 30}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+		a, b := cand.Events[0].IntVal, cand.Events[1].IntVal
+		if !divToPermCoupled && a == 4 && b == 4 {
+			divToPermCoupled = true
+			return EvalResult{
+				Accepted: true,
+				Recorded: Tape{
+					Events: []ir.Event{ir.IntEvent(4), ir.IntEvent(4)},
+					Meta:   []EventMeta{IntMeta(0, 10, 0), PermMeta(4, 1)},
+				},
+			}
+		}
+		if divToPermCoupled && cand.MetaAt(1).permGroup() != 0 && a != 4 && b != 4 {
+			t.Fatalf("shrinkIntGroup continued coupling slot 1 after it diverged to PermMeta: %+v", cand.Events)
 		}
 		return EvalResult{}
 	})
-	if resCHigh1.Best.Events[0].IntVal != 2 || resCHigh1.Best.Events[2].IntVal != 2 {
-		t.Fatalf("coupled high-target from 1 under Budget=1 = (%d, %d), want (2, 2)",
-			resCHigh1.Best.Events[0].IntVal, resCHigh1.Best.Events[2].IntVal)
+	if !divToPermCoupled || resDivCoupled.Best.Events[0].IntVal != 4 {
+		t.Fatalf("diverged coupled-to-Perm guard failed: div=%v best=%+v", divToPermCoupled, resDivCoupled.Best.Events)
 	}
 
-	//    (c) Narrower intersecting IntMeta bounds (lo > 0, hi < maxD, interior target lo < tg < hi,
-	//        and singleton lo == hi) are preserved, while malformed disjoint IntMeta(mn, mx, tg)
-	//        falls back to [0, maxD] with target clampInt64(tg, 0, maxD) matching intOrderKey.
+	divToSelPair := false
+	resDivPair := checkedShrinkOpts(t, Tape{
+		Events: []ir.Event{ir.IntEvent(8), ir.IntEvent(2), ir.IntEvent(0), ir.IntEvent(0)},
+		Meta:   []EventMeta{IntMeta(0, 10, 0), IntMeta(0, 10, 0), IntMeta(0, 0, 0), IntMeta(0, 0, 0)},
+	}, Config{Budget: 40}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+		a, b := cand.Events[0].IntVal, cand.Events[1].IntVal
+		if !divToSelPair && a == 4 && b == 6 {
+			divToSelPair = true
+			psEv, psMe := EncodePermSliceSpan("", PermSliceMeta(8, 1, 1), []int{6}, true)
+			return EvalResult{
+				Accepted: true,
+				Recorded: Tape{
+					Events: append([]ir.Event{ir.IntEvent(4)}, psEv...),
+					Meta:   append([]EventMeta{IntMeta(0, 10, 0)}, psMe...),
+				},
+			}
+		}
+		if divToSelPair && cand.Events[1].Kind == ir.EvPushSpan && cand.Events[0].IntVal != 4 && cand.Events[2].IntVal != 6 {
+			t.Fatalf("shrinkPairDelta continued mutating slot inside diverged SpanPermSlice: %+v", cand.Events)
+		}
+		return EvalResult{}
+	})
+	if !divToSelPair || resDivPair.Best.Events[0].IntVal != 4 {
+		t.Fatalf("diverged paired-delta-to-SpanPermSlice guard failed: div=%v best=%+v", divToSelPair, resDivPair.Best.Events)
+	}
+
+	// 2. intDomain narrow/disjoint intersections for Target MutateTape on SpanPermSlice digit slots:
+	//    Narrower intersecting IntMeta bounds (lo > 0, hi < maxD, interior target lo < tg < hi,
+	//    and singleton lo == hi) are preserved, while malformed disjoint IntMeta(mn, mx, tg)
+	//    falls back to [0, maxD] with target clampInt64(tg, 0, maxD) matching intOrderKey.
 	ps411 := PermSliceMeta(4, 1, 1)
 	if mn, mx, tg := intDomain(Tape{
 		Events: []ir.Event{ir.PushSpanEvent(ir.SpanPermSlice, ""), ir.IntEvent(2), ir.PopSpanEvent()},
@@ -4359,121 +4333,6 @@ func TestShrinkPermSliceDigitDomainUnificationContracts(t *testing.T) {
 		Meta:   []EventMeta{ps511, IntMeta(-10, -5, -5), {}},
 	}, 1); mn != 0 || mx != 4 || tg != 0 {
 		t.Fatalf("intDomain negative-disjoint = (%d, %d, %d), want (0, 4, 0)", mn, mx, tg)
-	}
-
-	// Out-of-bounds digit 8 with leading IntMeta(0, 10, 0) and trailing positive-disjoint IntMeta(5, 10, 5)
-	// clamps into [0, 4] via coupled-int (8, 8) -> (4, 4) and then paired-delta shifts (4, 4) -> (0, 0)
-	// toward leading Events[0]'s target 0 without ever proposing an out-of-bounds digit.
-	disjCoupled := Tape{
-		Events: []ir.Event{
-			ir.IntEvent(8),
-			ir.PushSpanEvent(ir.SpanPermSlice, ""),
-			ir.IntEvent(8),
-			ir.PopSpanEvent(),
-		},
-		Meta: []EventMeta{IntMeta(0, 10, 0), ps511, IntMeta(5, 10, 5), {}},
-	}
-	resDisj := checkedShrinkOpts(t, disjCoupled, Config{Budget: 60}, shrinkAuditOpts{allowMalformedSeed: true}, func(cand Tape) EvalResult {
-		if cand.Events[2].IntVal < 0 || cand.Events[2].IntVal > 4 {
-			t.Fatalf("disjoint IntMeta coupled candidate proposed out-of-bounds digit %d", cand.Events[2].IntVal)
-		}
-		if cand.Events[0].IntVal == cand.Events[2].IntVal {
-			return EvalResult{Accepted: true}
-		}
-		return EvalResult{}
-	})
-	if resDisj.Best.Events[0].IntVal != 0 || resDisj.Best.Events[2].IntVal != 0 {
-		t.Fatalf("disjoint IntMeta coupled shrink = (%d, %d), want (0, 0)",
-			resDisj.Best.Events[0].IntVal, resDisj.Best.Events[2].IntVal)
-	}
-
-	// SpanPermSlice-first disjoint IntMeta agreement with compareEvents / intOrderKey:
-	// (1) Paired-delta with positive-disjoint IntMeta(5, 10, 5) moves (3, 3) -> (4, 2) under d0 + x == 6.
-	posDisjPair := Tape{
-		Events: []ir.Event{
-			ir.PushSpanEvent(ir.SpanPermSlice, ""),
-			ir.IntEvent(3),
-			ir.PopSpanEvent(),
-			ir.IntEvent(3),
-		},
-		Meta: []EventMeta{ps511, IntMeta(5, 10, 5), {}, IntMeta(0, 10, 0)},
-	}
-	resPosDisjPair := checkedShrinkOpts(t, posDisjPair, Config{Budget: 60}, shrinkAuditOpts{allowMalformedSeed: true}, func(cand Tape) EvalResult {
-		d0, x := cand.Events[1].IntVal, cand.Events[3].IntVal
-		if d0 < 0 || d0 > 4 {
-			t.Fatalf("positive-disjoint paired-delta proposed out-of-bounds digit %d", d0)
-		}
-		return EvalResult{Accepted: d0+x == 6}
-	})
-	if resPosDisjPair.Best.Events[1].IntVal != 4 || resPosDisjPair.Best.Events[3].IntVal != 2 {
-		t.Fatalf("positive-disjoint SpanPermSlice-first paired-delta = (%d, %d), want (4, 2)",
-			resPosDisjPair.Best.Events[1].IntVal, resPosDisjPair.Best.Events[3].IntVal)
-	}
-
-	// (2) Coupled-int with positive-disjoint IntMeta(5, 10, 5) moves (3, 3) -> (4, 4) under d0 == x.
-	posDisjCoupled := Tape{
-		Events: []ir.Event{
-			ir.PushSpanEvent(ir.SpanPermSlice, ""),
-			ir.IntEvent(3),
-			ir.PopSpanEvent(),
-			ir.IntEvent(3),
-		},
-		Meta: []EventMeta{ps511, IntMeta(5, 10, 5), {}, IntMeta(0, 10, 5)},
-	}
-	resPosDisjCoupled := checkedShrinkOpts(t, posDisjCoupled, Config{Budget: 60}, shrinkAuditOpts{allowMalformedSeed: true}, func(cand Tape) EvalResult {
-		d0, x := cand.Events[1].IntVal, cand.Events[3].IntVal
-		if d0 < 0 || d0 > 4 {
-			t.Fatalf("positive-disjoint coupled-int proposed out-of-bounds digit %d", d0)
-		}
-		return EvalResult{Accepted: d0 == x}
-	})
-	if resPosDisjCoupled.Best.Events[1].IntVal != 4 || resPosDisjCoupled.Best.Events[3].IntVal != 4 {
-		t.Fatalf("positive-disjoint SpanPermSlice-first coupled-int = (%d, %d), want (4, 4)",
-			resPosDisjCoupled.Best.Events[1].IntVal, resPosDisjCoupled.Best.Events[3].IntVal)
-	}
-
-	// (3) Negative-disjoint IntMeta(-10, -5, -5) with SpanPermSlice first clamps target to 0,
-	//     moving (3, 3) -> (0, 6) under paired-delta d0 + x == 6 and (3, 3) -> (0, 0) under d0 == x.
-	negDisjPair := Tape{
-		Events: []ir.Event{
-			ir.PushSpanEvent(ir.SpanPermSlice, ""),
-			ir.IntEvent(3),
-			ir.PopSpanEvent(),
-			ir.IntEvent(3),
-		},
-		Meta: []EventMeta{ps511, IntMeta(-10, -5, -5), {}, IntMeta(0, 10, 0)},
-	}
-	resNegDisjPair := checkedShrinkOpts(t, negDisjPair, Config{Budget: 60}, shrinkAuditOpts{allowMalformedSeed: true}, func(cand Tape) EvalResult {
-		d0, x := cand.Events[1].IntVal, cand.Events[3].IntVal
-		if d0 < 0 || d0 > 4 {
-			t.Fatalf("negative-disjoint paired-delta proposed out-of-bounds digit %d", d0)
-		}
-		return EvalResult{Accepted: d0+x == 6}
-	})
-	if resNegDisjPair.Best.Events[1].IntVal != 0 || resNegDisjPair.Best.Events[3].IntVal != 6 {
-		t.Fatalf("negative-disjoint SpanPermSlice-first paired-delta = (%d, %d), want (0, 6)",
-			resNegDisjPair.Best.Events[1].IntVal, resNegDisjPair.Best.Events[3].IntVal)
-	}
-
-	negDisjCoupled := Tape{
-		Events: []ir.Event{
-			ir.PushSpanEvent(ir.SpanPermSlice, ""),
-			ir.IntEvent(3),
-			ir.PopSpanEvent(),
-			ir.IntEvent(3),
-		},
-		Meta: []EventMeta{ps511, IntMeta(-10, -5, -5), {}, IntMeta(-10, 10, -5)},
-	}
-	resNegDisjCoupled := checkedShrinkOpts(t, negDisjCoupled, Config{Budget: 60}, shrinkAuditOpts{allowMalformedSeed: true}, func(cand Tape) EvalResult {
-		d0, x := cand.Events[1].IntVal, cand.Events[3].IntVal
-		if d0 < 0 || d0 > 4 {
-			t.Fatalf("negative-disjoint coupled-int proposed out-of-bounds digit %d", d0)
-		}
-		return EvalResult{Accepted: d0 == x}
-	})
-	if resNegDisjCoupled.Best.Events[1].IntVal != 0 || resNegDisjCoupled.Best.Events[3].IntVal != 0 {
-		t.Fatalf("negative-disjoint SpanPermSlice-first coupled-int = (%d, %d), want (0, 0)",
-			resNegDisjCoupled.Best.Events[1].IntVal, resNegDisjCoupled.Best.Events[3].IntVal)
 	}
 
 	rng := rand.New(rand.NewPCG(0x51a7, 0x9912))
@@ -4749,5 +4608,503 @@ func TestShrinkPermSliceDigitDomainUnificationContracts(t *testing.T) {
 	if len(colElemsOut) != 8 || cap(colElemsOut) != len(colAllocNodes[1].Children) {
 		t.Fatalf("extractCollectionElems(8 elems) len=%d cap=%d, want len=8 cap=%d",
 			len(colElemsOut), cap(colElemsOut), len(colAllocNodes[1].Children))
+	}
+}
+
+func TestShrinkWholeSpanTargetsUniqueDedupAndChoiceBisectionContracts(t *testing.T) {
+	// 1. In-place whole-span target reset across SpanDraw, non-unique SpanElement, and
+	//    SpanAction SpanBranch on BOTH direct-tape (Recorded: Tape{}) and ReplayCursor evaluators:
+	//    resets all 7 primitive kinds (Bool, Int, Uint, Float32, Float64, Bytes with minL>0,
+	//    Runes with multi-byte UTF-8 target and minL>0, and Choice with closed & open dead-SpanBranch
+	//    pruning) in 1 single trial per eligible span while skipping:
+	//    - empty spans (bodyStart >= bodyEnd) and 1-primitive spans (changedCount < 2),
+	//    - SpanElement under unique SpanCollection (CollectionMeta(true)),
+	//    - SpanCollection length headers (isStructuralLenEvent),
+	//    - Perm Lehmer digits (Meta.permGroup() != 0),
+	//    - metadata-owned SpanSubslice and SpanPermSlice subtrees (closed and open),
+	//    - nested unique SpanCollection subtrees (closed and open).
+	lo32, hi32, _ := ir.Float32RangeBounds(0, 100, 0)
+	lo64, hi64, _ := ir.Float64RangeBounds(0, 100, 0)
+	byAlpha := ir.ByteRangeAlphabet('c', 'z')
+	mbAlpha := ir.CustomRuneAlphabet("αβγδ")
+	subCanonEv, subCanonMe := EncodeSubsliceSpan("", SubsliceMeta(4, 2, 2), []int{0, 1}, true)
+	psCanonEv, psCanonMe := EncodePermSliceSpan("", PermSliceMeta(4, 2, 2), []int{0, 1}, true)
+
+	// Build a Coarse-Step-4 isolation tape where Steps 1..3 have 0 work, so Trial #1 IS
+	// SpanDraw("all7") whole-span reset and Trial #2 IS SpanAction SpanBranch("1") whole-span reset.
+	var isoEvs []ir.Event
+	var isoMeta []EventMeta
+	addIso := func(ev ir.Event, m EventMeta) {
+		isoEvs = append(isoEvs, ev)
+		isoMeta = append(isoMeta, m)
+	}
+	addIso(ir.PushSpanEvent(ir.SpanDraw, "empty"), EventMeta{})
+	addIso(ir.PopSpanEvent(), EventMeta{})
+	addIso(ir.PushSpanEvent(ir.SpanDraw, "single"), EventMeta{})
+	addIso(ir.IntEvent(99), IntMeta(0, 100, 0))
+	addIso(ir.PopSpanEvent(), EventMeta{})
+
+	addIso(ir.PushSpanEvent(ir.SpanDraw, "all7"), EventMeta{})
+	addIso(ir.BoolEvent(true), EventMeta{})
+	addIso(ir.IntEvent(42), IntMeta(5, 100, 5))
+	addIso(ir.UintEvent(77), UintMeta(3, 100, 3))
+	addIso(ir.Float32Event(25.5), FloatMeta(0, lo32, hi32))
+	addIso(ir.Float64Event(64.25), FloatMeta(0, lo64, hi64))
+	addIso(ir.BytesEvent([]byte("zz")), BytesMeta(2, 4, &byAlpha))
+	addIso(ir.BytesEvent([]byte("cc")), BytesMeta(2, 4, &byAlpha))
+	addIso(ir.BytesEvent([]byte("cd")), BytesMeta(2, 4, &byAlpha))
+	addIso(ir.RunesEvent("δγβ"), RunesMeta(2, 4, &mbAlpha))
+	addIso(ir.RunesEvent("αα"), RunesMeta(2, 4, &mbAlpha))
+	addIso(ir.RunesEvent("αβ"), RunesMeta(2, 4, &mbAlpha))
+	addIso(ir.ChoiceEvent(2), ChoiceMeta([]uint32{0, 1, 1}))
+	addIso(ir.PushSpanEvent(ir.SpanBranch, "2"), EventMeta{})
+	addIso(ir.IntEvent(88), IntMeta(0, 100, 0))
+	addIso(ir.PopSpanEvent(), EventMeta{})
+	addIso(ir.IntEvent(0), PermMeta(3, 1))
+	isoEvs = append(isoEvs, subCanonEv...)
+	isoMeta = append(isoMeta, subCanonMe...)
+	isoEvs = append(isoEvs, psCanonEv...)
+	isoMeta = append(isoMeta, psCanonMe...)
+	addIso(ir.PushSpanEvent(ir.SpanCollection, ""), CollectionMeta(true))
+	addIso(ir.IntEvent(2), IntMeta(2, 2, 2))
+	addIso(ir.PushSpanEvent(ir.SpanElement, ""), EventMeta{})
+	addIso(ir.IntEvent(11), IntMeta(0, 50, 0))
+	addIso(ir.IntEvent(12), IntMeta(0, 50, 0))
+	addIso(ir.PopSpanEvent(), EventMeta{})
+	addIso(ir.PushSpanEvent(ir.SpanElement, ""), EventMeta{})
+	addIso(ir.IntEvent(21), IntMeta(0, 50, 0))
+	addIso(ir.IntEvent(22), IntMeta(0, 50, 0))
+	addIso(ir.PopSpanEvent(), EventMeta{})
+	addIso(ir.PopSpanEvent(), EventMeta{})
+	addIso(ir.PopSpanEvent(), EventMeta{})
+
+	addIso(ir.PushSpanEvent(ir.SpanCollection, ""), EventMeta{})
+	addIso(ir.IntEvent(1), IntMeta(1, 1, 1))
+	addIso(ir.PushSpanEvent(ir.SpanAction, ""), EventMeta{})
+	addIso(ir.ChoiceEvent(1), ChoiceMeta([]uint32{1, 1}))
+	addIso(ir.PushSpanEvent(ir.SpanBranch, "1"), EventMeta{})
+	addIso(ir.IntEvent(61), IntMeta(0, 100, 0))
+	addIso(ir.UintEvent(62), UintMeta(0, 100, 0))
+	addIso(ir.PopSpanEvent(), EventMeta{})
+	addIso(ir.PopSpanEvent(), EventMeta{})
+	addIso(ir.PopSpanEvent(), EventMeta{})
+
+	// Direct-tape (Recorded: Tape{}) Budget=2 run:
+	// Trial #1 resets all 9 non-target primitives in SpanDraw("all7") simultaneously (pruning SpanBranch("2")
+	// while leaving single=99 and nested UniqueCollection 11,12,21,22 untouched!).
+	// Trial #2 resets both primitives (61->0, 62->0) inside SpanAction's SpanBranch("1") while keeping op Choice(1)!
+	resIsoDirect := checkedShrink(t, Tape{Events: isoEvs, Meta: isoMeta}, Config{Budget: 2}, func(cand Tape) EvalResult {
+		// SpanDraw("single") has only 1 primitive so Step 4 MUST NOT have touched Int(99) yet!
+		if cand.Events[3].IntVal != 99 {
+			t.Fatalf("Step 4 reset 1-primitive SpanDraw(\"single\"): %+v", cand.Events)
+		}
+		return EvalResult{Accepted: true}
+	})
+	// Verify SpanDraw("all7") primitives were all reset to target and SpanBranch("2") body was pruned:
+	bAll := resIsoDirect.Best.Events
+	if bAll[6].BoolVal || bAll[7].IntVal != 5 || bAll[8].UintVal != 3 ||
+		math.Float32frombits(uint32(bAll[9].UintVal)) != 0 ||
+		math.Float64frombits(bAll[10].UintVal) != 0 ||
+		string(bAll[11].BytesVal) != "cc" || string(bAll[12].BytesVal) != "cc" || string(bAll[13].BytesVal) != "cc" ||
+		bAll[14].StrVal != "αα" || bAll[15].StrVal != "αα" || bAll[16].StrVal != "αα" ||
+		bAll[17].UintVal != 1 || bAll[18].SpanKind != ir.SpanBranch || bAll[19].Kind != ir.EvPopSpan {
+		t.Fatalf("Step 4 SpanDraw(\"all7\") in-place target reset mismatch: %+v", bAll[:21])
+	}
+	// Verify nested UniqueCollection elements [11, 12] and [21, 22] were untouched, and SpanAction SpanBranch("1") reset 61,62 -> 0,0 while Choice(1) stayed 1!
+	nAll := len(bAll)
+	if bAll[nAll-7].UintVal != 1 || bAll[nAll-5].IntVal != 0 || bAll[nAll-4].UintVal != 0 {
+		t.Fatalf("Step 4 SpanAction SpanBranch(\"1\") reset mismatch: %+v", bAll[nAll-8:])
+	}
+
+	// Open nested unique SpanCollection inside open SpanDraw is skipped cleanly to bodyEnd in Step 4.
+	openUniqueInDraw := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanDraw, "open_outer"),
+			ir.IntEvent(20),
+			ir.IntEvent(30),
+			ir.PushSpanEvent(ir.SpanCollection, ""),
+			ir.PushSpanEvent(ir.SpanElement, ""),
+			ir.IntEvent(44),
+		},
+		Meta: []EventMeta{
+			{},
+			IntMeta(0, 50, 0),
+			IntMeta(0, 50, 0),
+			CollectionMeta(true),
+			{},
+			IntMeta(0, 50, 0),
+		},
+	}
+	resOpenUnique := checkedShrink(t, openUniqueInDraw, Config{Budget: 2}, func(cand Tape) EvalResult {
+		if len(cand.Events) < 6 {
+			return EvalResult{}
+		}
+		if cand.Events[5].IntVal != 44 {
+			t.Fatalf("Step 4 reset element inside open nested unique SpanCollection: %+v", cand.Events)
+		}
+		return EvalResult{Accepted: true}
+	})
+	if resOpenUnique.Best.Events[1].IntVal != 0 || resOpenUnique.Best.Events[2].IntVal != 0 || resOpenUnique.Best.Events[5].IntVal != 44 {
+		t.Fatalf("open nested unique SpanCollection Step 4 result = %+v", resOpenUnique.Best.Events)
+	}
+
+	// 2. Unique-collection dedup skipping vs non-unique, open, and discard-tainted controls:
+	// (a) Closed CollectionMeta(true) with !s.discarded: 0 ReplaceSpan duplicate-element probes!
+	lockedUnique := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanCollection, ""),
+			ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(10), ir.PopSpanEvent(),
+			ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(20), ir.IntEvent(20), ir.PopSpanEvent(),
+			ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{
+			CollectionMeta(true),
+			{}, IntMeta(10, 10, 10), {},
+			{}, IntMeta(20, 20, 20), IntMeta(20, 20, 20), {},
+			{},
+		},
+	}
+	resLockedUnique := checkedShrink(t, lockedUnique, Config{Budget: 20}, func(cand Tape) EvalResult {
+		t.Fatalf("closed non-discarded CollectionMeta(true) proposed unexpected candidate: %+v", cand.Events)
+		return EvalResult{}
+	})
+	if resLockedUnique.Trials != 0 {
+		t.Fatalf("closed non-discarded CollectionMeta(true) consumed %d trials, want 0", resLockedUnique.Trials)
+	}
+
+	// (b) Discard-tainted closed CollectionMeta(true) DOES still probe ReplaceSpan dedup:
+	resTaintedUnique := checkedShrink(t, lockedUnique, Config{
+		Budget:              20,
+		InitialDiscarded:    true,
+		InitialDiscardTaint: "unique@a:1",
+	}, func(cand Tape) EvalResult {
+		return EvalResult{Accepted: true, Discarded: true, DiscardTaint: "unique@a:1"}
+	})
+	if len(resTaintedUnique.Best.Events) != 8 {
+		t.Fatalf("discard-tainted CollectionMeta(true) did not deduplicate 2-Int element into 1-Int element: len=%d",
+			len(resTaintedUnique.Best.Events))
+	}
+
+	// (c) Open CollectionMeta(true) DOES still probe ReplaceSpan dedup:
+	openLockedUnique := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanCollection, ""),
+			ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(10), ir.PopSpanEvent(),
+			ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(20), ir.IntEvent(20),
+		},
+		Meta: []EventMeta{
+			CollectionMeta(true),
+			{}, IntMeta(10, 10, 10), {},
+			{}, IntMeta(20, 20, 20), IntMeta(20, 20, 20),
+		},
+	}
+	resOpenLockedUnique := checkedShrink(t, openLockedUnique, Config{Budget: 20}, func(cand Tape) EvalResult {
+		if len(cand.Events) < 7 {
+			return EvalResult{}
+		}
+		return EvalResult{Accepted: true}
+	})
+	if len(resOpenLockedUnique.Best.Events) != 7 || resOpenLockedUnique.Best.Events[5].IntVal != 10 {
+		t.Fatalf("open CollectionMeta(true) did not deduplicate open trailing element: %+v",
+			resOpenLockedUnique.Best.Events)
+	}
+
+	// 3. shrinkChoiceAt boundaries:
+	//    (a) <= 12 linear scan budget exhaustion mid-loop, and
+	//    (b) > 12 binary search slot-level divergence early exits when accepted replay changes
+	//        the slot's kind/existence, arm index, or choiceWeights (re-entering the next cycle cleanly).
+	wts10 := make([]uint32, 10)
+	for i := range wts10 {
+		wts10[i] = 1
+	}
+	resLinBudget := checkedShrink(t, Tape{
+		Events: []ir.Event{ir.ChoiceEvent(8)},
+		Meta:   []EventMeta{LeafChoiceMeta(wts10)},
+	}, Config{Budget: 3}, func(Tape) EvalResult { return EvalResult{} })
+	if resLinBudget.Trials != 3 || resLinBudget.Best.Events[0].UintVal != 8 {
+		t.Fatalf("linear Choice budget cap = (trials=%d, best=%d), want (3, 8)",
+			resLinBudget.Trials, resLinBudget.Best.Events[0].UintVal)
+	}
+
+	wts40 := make([]uint32, 40)
+	for i := range wts40 {
+		wts40[i] = 1
+	}
+	divChoiceOnce := false
+	resDivChoiceBS := checkedShrinkOpts(t, Tape{
+		Events: []ir.Event{ir.ChoiceEvent(32), ir.IntEvent(9)},
+		Meta:   []EventMeta{LeafChoiceMeta(wts40), IntMeta(0, 10, 0)},
+	}, Config{Budget: 40}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+		arm, tail := cand.Events[0].UintVal, cand.Events[1].IntVal
+		if divChoiceOnce && arm == 8 {
+			t.Fatalf("shrinkChoiceAt continued stale [0, 16) binary search after Recorded diverged to arm 28")
+		}
+		if !divChoiceOnce && arm == 16 {
+			divChoiceOnce = true
+			return EvalResult{
+				Accepted: true,
+				Recorded: Tape{
+					Events: []ir.Event{ir.ChoiceEvent(28), ir.IntEvent(0)},
+					Meta:   []EventMeta{LeafChoiceMeta(wts40), IntMeta(0, 10, 0)},
+				},
+			}
+		}
+		if divChoiceOnce && arm >= 22 && tail == 0 {
+			return EvalResult{Accepted: true, Recorded: cand}
+		}
+		return EvalResult{}
+	})
+	if !divChoiceOnce || resDivChoiceBS.Best.Events[0].UintVal != 22 || resDivChoiceBS.Best.Events[1].IntVal != 0 {
+		t.Fatalf("diverged Choice(>12) arm-mismatch resync = (div=%v, best=%+v), want (true, [22, 0])",
+			divChoiceOnce, resDivChoiceBS.Best.Events)
+	}
+
+	wtsEven80 := make([]uint32, 80)
+	for i := 0; i < len(wtsEven80); i += 2 {
+		wtsEven80[i] = 1
+	}
+	wtsHigh80 := make([]uint32, 80)
+	for i := 20; i < len(wtsHigh80); i++ {
+		wtsHigh80[i] = 1
+	}
+	divChoiceWts := false
+	resDivChoiceWts := checkedShrinkOpts(t, Tape{
+		Events: []ir.Event{ir.ChoiceEvent(64), ir.IntEvent(9)},
+		Meta:   []EventMeta{LeafChoiceMeta(wtsEven80), IntMeta(0, 10, 0)},
+	}, Config{Budget: 40}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+		arm, tail := cand.Events[0].UintVal, cand.Events[1].IntVal
+		if divChoiceWts && arm == 24 {
+			t.Fatalf("shrinkChoiceAt continued stale armAt mapping (probing arm 24) after choiceWeights diverged")
+		}
+		if !divChoiceWts && arm == 32 {
+			divChoiceWts = true
+			return EvalResult{
+				Accepted: true,
+				Recorded: Tape{
+					Events: []ir.Event{ir.ChoiceEvent(32), ir.IntEvent(0)},
+					Meta:   []EventMeta{LeafChoiceMeta(wtsHigh80), IntMeta(0, 10, 0)},
+				},
+			}
+		}
+		if divChoiceWts && arm >= 20 && tail == 0 {
+			return EvalResult{Accepted: true, Recorded: cand}
+		}
+		return EvalResult{}
+	})
+	if !divChoiceWts || resDivChoiceWts.Best.Events[0].UintVal != 20 || resDivChoiceWts.Best.Events[1].IntVal != 0 {
+		t.Fatalf("diverged Choice(>12) weights-mismatch resync = (div=%v, best=%+v), want (true, [20, 0])",
+			divChoiceWts, resDivChoiceWts.Best.Events)
+	}
+
+	resDivChoiceKind := checkedShrinkOpts(t, Tape{
+		Events: []ir.Event{ir.BoolEvent(false), ir.ChoiceEvent(32)},
+		Meta:   []EventMeta{{}, LeafChoiceMeta(wts40)},
+	}, Config{Budget: 20}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+		if len(cand.Events) == 2 && cand.Events[1].Kind == ir.EvChoice && cand.Events[1].UintVal == 16 {
+			return EvalResult{
+				Accepted: true,
+				Recorded: bareAlignedTape(ir.BoolEvent(false)),
+			}
+		}
+		return EvalResult{}
+	})
+	if len(resDivChoiceKind.Best.Events) != 1 || resDivChoiceKind.Best.Events[0].Kind != ir.EvBool {
+		t.Fatalf("diverged Choice(>12) kind/len collapse = %+v, want [Bool(false)]",
+			resDivChoiceKind.Best.Events)
+	}
+
+	// 4. Empty UnitOp-style SpanBranch Choice shrinking (arm 3 -> arm 1 when arm 0 passes,
+	//    exercising deadBranchBodyRange bodyStart == bodyEnd and shrinkChoiceAt <= 12 k > 0):
+	unitOpChoice := Tape{
+		Events: []ir.Event{
+			ir.ChoiceEvent(3),
+			ir.PushSpanEvent(ir.SpanBranch, "3"),
+			ir.PopSpanEvent(),
+		},
+		Meta: []EventMeta{ChoiceMeta([]uint32{1, 1, 1, 1}), {}, {}},
+	}
+	resUnitOp := checkedShrink(t, unitOpChoice, Config{Budget: 20}, func(cand Tape) EvalResult {
+		return EvalResult{Accepted: cand.Events[0].UintVal == 1 || cand.Events[0].UintVal == 3}
+	})
+	if resUnitOp.Best.Events[0].UintVal != 1 {
+		t.Fatalf("empty-SpanBranch Choice(3->1) got %d, want 1", resUnitOp.Best.Events[0].UintVal)
+	}
+
+	// 5. Mid-sweep Fine unlocking: bisecting slot 0 Int(10 -> 5) in shrinkPrimitivesFine
+	//    unlocks direct target 0 / +0.0 / arm 0 on trailing Uint, Float64, and Choice(>12) slots
+	//    within the same shrinkPrimitivesFine pass!
+	fineUnlockSeed := Tape{
+		Events: []ir.Event{
+			ir.IntEvent(10),
+			ir.UintEvent(40),
+			ir.Float64Event(12.5),
+			ir.ChoiceEvent(30),
+		},
+		Meta: []EventMeta{
+			IntMeta(0, 20, 0),
+			UintMeta(0, 50, 0),
+			FloatMeta(0, lo64, hi64),
+			LeafChoiceMeta(wts40),
+		},
+	}
+	resFineUnlock := checkedShrink(t, fineUnlockSeed, Config{Budget: 40}, func(cand Tape) EvalResult {
+		i0 := cand.Events[0].IntVal
+		u1 := cand.Events[1].UintVal
+		f2 := math.Float64frombits(cand.Events[2].UintVal)
+		c3 := cand.Events[3].UintVal
+		if i0 == 5 {
+			return EvalResult{Accepted: true}
+		}
+		if i0 > 5 && u1 >= 20 && f2 >= 4.0 && c3 >= 15 {
+			return EvalResult{Accepted: true}
+		}
+		return EvalResult{}
+	})
+	if resFineUnlock.Best.Events[0].IntVal != 5 ||
+		resFineUnlock.Best.Events[1].UintVal != 0 ||
+		math.Float64frombits(resFineUnlock.Best.Events[2].UintVal) != 0 ||
+		resFineUnlock.Best.Events[3].UintVal != 0 {
+		t.Fatalf("mid-sweep Fine target unlock got %+v", resFineUnlock.Best.Events)
+	}
+
+	// 6. Partial-inversion fallback after rejected 1-trial full-sort probe across EvBytes,
+	//    EvRunes, and diverged SwapRanges in SpanCollection:
+	//    On "cba" with distinct required characters {a,b,c} AND at least 1 inversion (s != "abc"),
+	//    full-sort "abc" is rejected in 1 trial, and adjacent swaps step "cba" -> "bca" -> "bac"!
+	abcB := ir.ByteRangeAlphabet('a', 'c')
+	abcR := ir.CustomRuneAlphabet("abc")
+	isNonSortedPermABC := func(s string) bool {
+		if len(s) != 3 || s == "abc" {
+			return false
+		}
+		var mask uint8
+		for i := range 3 {
+			if s[i] < 'a' || s[i] > 'c' {
+				return false
+			}
+			mask |= 1 << (s[i] - 'a')
+		}
+		return mask == 0b111
+	}
+	resBytesPartialSwap := checkedShrink(t, Tape{
+		Events: []ir.Event{ir.BytesEvent([]byte("cba"))},
+		Meta:   []EventMeta{BytesMeta(3, 3, &abcB)},
+	}, Config{Budget: 40}, func(cand Tape) EvalResult {
+		return EvalResult{Accepted: isNonSortedPermABC(string(cand.Events[0].BytesVal))}
+	})
+	if string(resBytesPartialSwap.Best.Events[0].BytesVal) != "bac" {
+		t.Fatalf("EvBytes partial-inversion swap fallback = %q, want \"bac\"", resBytesPartialSwap.Best.Events[0].BytesVal)
+	}
+
+	resRunesPartialSwap := checkedShrink(t, Tape{
+		Events: []ir.Event{ir.RunesEvent("cba")},
+		Meta:   []EventMeta{RunesMeta(3, 3, &abcR)},
+	}, Config{Budget: 40}, func(cand Tape) EvalResult {
+		return EvalResult{Accepted: isNonSortedPermABC(cand.Events[0].StrVal)}
+	})
+	if resRunesPartialSwap.Best.Events[0].StrVal != "bac" {
+		t.Fatalf("EvRunes partial-inversion swap fallback = %q, want \"bac\"", resRunesPartialSwap.Best.Events[0].StrVal)
+	}
+
+	// Diverged SwapRanges resyncCollectionNodeAndElems in SpanCollection after full-sort is rejected:
+	divSwapCol := Tape{
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanCollection, ""),
+			ir.PushSpanEvent(ir.SpanElement, ""), ir.PushSpanEvent(ir.SpanDraw, "c"), ir.PopSpanEvent(), ir.PopSpanEvent(),
+			ir.PushSpanEvent(ir.SpanElement, ""), ir.PushSpanEvent(ir.SpanDraw, "b"), ir.PopSpanEvent(), ir.PopSpanEvent(),
+			ir.PushSpanEvent(ir.SpanElement, ""), ir.PushSpanEvent(ir.SpanDraw, "a"), ir.PopSpanEvent(), ir.PopSpanEvent(),
+			ir.PopSpanEvent(),
+			ir.IntEvent(9),
+		},
+		Meta: append(append([]EventMeta{CollectionMeta(true)}, make([]EventMeta, 13)...), IntMeta(9, 9, 9)),
+	}
+	divSwapFired := false
+	resDivColSwap := checkedShrinkOpts(t, divSwapCol, Config{Budget: 30}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+		t0, t1, t2 := cand.Events[2].Tag, cand.Events[6].Tag, cand.Events[10].Tag
+		order := t0 + t1 + t2
+		if !isNonSortedPermABC(order) {
+			return EvalResult{}
+		}
+		if !divSwapFired && order == "bca" {
+			divSwapFired = true
+			rec := cand.Clone()
+			rec.Events[14] = ir.IntEvent(5)
+			rec.Meta[14] = IntMeta(5, 9, 5)
+			return EvalResult{Accepted: true, Recorded: rec}
+		}
+		return EvalResult{Accepted: true, Recorded: cand}
+	})
+	if !divSwapFired || resDivColSwap.Best.Events[2].Tag+resDivColSwap.Best.Events[6].Tag+resDivColSwap.Best.Events[10].Tag != "bac" {
+		t.Fatalf("diverged SpanCollection swap fallback failed: div=%v best=%+v", divSwapFired, resDivColSwap.Best.Events)
+	}
+
+	// 7. Multi-group divergence guards in shrinkUintGroup and shrinkFloatGroup when Coarse Step 5
+	//    rejects individual 0/+0.0 probes and group 1's coupled shrink mutates group 2's slots:
+	divUintGroups := Tape{
+		Events: []ir.Event{
+			ir.UintEvent(8), ir.UintEvent(8),
+			ir.UintEvent(6), ir.UintEvent(6),
+		},
+		Meta: []EventMeta{
+			UintMeta(0, 10, 0), UintMeta(0, 10, 0),
+			UintMeta(0, 10, 0), UintMeta(0, 10, 0),
+		},
+	}
+	resDivUG := checkedShrinkOpts(t, divUintGroups, Config{Budget: 30}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+		if cand.Events[0].Kind == ir.EvUint && cand.Events[0].UintVal == 4 && cand.Events[1].UintVal == 4 {
+			return EvalResult{
+				Accepted: true,
+				Recorded: Tape{
+					Events: []ir.Event{ir.UintEvent(4), ir.UintEvent(4), ir.BoolEvent(false), ir.BoolEvent(false)},
+					Meta:   []EventMeta{UintMeta(0, 10, 0), UintMeta(0, 10, 0), {}, {}},
+				},
+			}
+		}
+		return EvalResult{}
+	})
+	if resDivUG.Best.Events[2].Kind != ir.EvBool {
+		t.Fatalf("shrinkUintGroup multi-group kind-change guard failed: %+v", resDivUG.Best.Events)
+	}
+
+	divFloatGroups := Tape{
+		Events: []ir.Event{
+			ir.Float64Event(8.0), ir.Float64Event(8.0),
+			ir.Float64Event(6.0), ir.Float64Event(6.0),
+			ir.Float64Event(4.0), ir.Float64Event(4.0),
+		},
+		Meta: []EventMeta{
+			FloatMeta(0, lo64, hi64), FloatMeta(0, lo64, hi64),
+			FloatMeta(0, lo64, hi64), FloatMeta(0, lo64, hi64),
+			FloatMeta(0, lo64, hi64), FloatMeta(0, lo64, hi64),
+		},
+	}
+	fgDiverged := false
+	resDivFG := checkedShrinkOpts(t, divFloatGroups, Config{Budget: 120}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+		if !fgDiverged &&
+			cand.Events[0].Kind == ir.EvFloat64 &&
+			cand.Events[0].UintVal == cand.Events[1].UintVal &&
+			math.Float64frombits(cand.Events[0].UintVal) < 8.0 &&
+			math.Float64frombits(cand.Events[0].UintVal) > 0 {
+			fgDiverged = true
+			return EvalResult{
+				Accepted: true,
+				Recorded: Tape{
+					Events: []ir.Event{
+						cand.Events[0], cand.Events[1],
+						ir.BoolEvent(false), ir.BoolEvent(false),
+						ir.Float64Event(4.0), ir.Float64Event(2.0),
+					},
+					Meta: []EventMeta{
+						FloatMeta(0, lo64, hi64), FloatMeta(0, lo64, hi64),
+						{}, {},
+						FloatMeta(0, lo64, hi64), FloatMeta(0, lo64, hi64),
+					},
+				},
+			}
+		}
+		return EvalResult{}
+	})
+	if resDivFG.Best.Events[2].Kind != ir.EvBool {
+		t.Fatalf("shrinkFloatGroup multi-group divergence guard failed: %+v", resDivFG.Best.Events)
 	}
 }

@@ -1930,14 +1930,14 @@ func TestGeneratorDistributionsSwarmAndMetaShrinkingModels(t *testing.T) {
 	spyPSShrinkInv.requirePass(t)
 
 	// Irreducible partial PermSlice([0..4], 2, 2) (k = 2 < n - 1 = 4) records permGroup == 0 on its
-	// Lehmer digits so full-Perm Pass 2 / Pass 5B clamping and trials never fire before or after a
-	// trailing sibling Range(0, 100) shrinks to 0.
+	// Lehmer digits and is excluded from coupled integer and paired-delta passes so full-Perm
+	// clamping never fires while trailing sibling Range(0, 100) shrinks to 0 in the coarse sweep.
 	for _, tc := range []struct {
 		budget     int
 		wantTrials int
 	}{
-		{10, 10},
-		{35, 23},
+		{5, 5},
+		{35, 9},
 	} {
 		spyPSNoPermGroup := newSpyTB(t, "TestPermSlicePartialZeroPermGroupNoFullPermClamping")
 		var firstFailTail int = -1
@@ -5049,6 +5049,264 @@ func TestFilterRollbackPreservationDiscardTaintAndDriverSeamModels(t *testing.T)
 func testNoinlineDiscardHelper(at *T) {
 	at.Helper()
 	at.Discard("helper-pre")
+}
+
+func TestMapOfSampleWeightedSiblingSpanBranchAndUniqueCollectionShrinkModels(t *testing.T) {
+	// 1. MapOf(Sample(...), Weighted(...)) where Weighted has 1 positive-weight arm at index 2
+	//    (omitting its own Choice event so PushSpan(SpanBranch, "2") immediately follows Sample's
+	//    Choice(2) with oldTag == itoa(cur)). Sample's LeafChoiceMeta prevents dead-branch pruning
+	//    from clobbering Weighted's SpanBranch("2") payload while Sample shrinks "k2" -> "k0" and
+	//    Weighted's inner Range(40, 80) shrinks to 55.
+	mapSameTag := MapOf(
+		Sample("k0", "k1", "k2"),
+		Weighted(
+			Alt(0, Just(10)),
+			Alt(0, Just(20)),
+			Alt(5, Range(40, 80)),
+		),
+		1, 3,
+	)
+	spySameTag := newSpyTB(t, "TestMapOfSampleWeightedSameTagNonClobber")
+	AssertShrinks(spySameTag,
+		mapSameTag,
+		func(m map[string]int) bool {
+			if v, ok := m["k2"]; ok && v >= 55 {
+				return true
+			}
+			if v, ok := m["k0"]; ok && v >= 55 {
+				return true
+			}
+			return false
+		},
+		func(m map[string]int) bool {
+			return len(m) == 1 && m["k0"] == 55
+		},
+		WithChecks(120), WithSeed(31), WithEnv(nil),
+	)
+	spySameTag.requirePass(t)
+
+	// 2. MapOf(Sample(...), Weighted(...)) where Weighted has multiple positive-weight arms and
+	//    oldTag != itoa(cur) (Sample at arm 2, Weighted at arm 1). Sample shrinks "k2" -> "k0"
+	//    while Weighted stays on arm 1 with inner value shrunk to 55 when arm 0 (value 10) cannot
+	//    satisfy the failure predicate.
+	mapDiffTag := MapOf(
+		Sample("k0", "k1", "k2"),
+		Weighted(
+			Alt(1, Just(10)),
+			Alt(5, Range(40, 80)),
+		),
+		1, 3,
+	)
+	spyDiffTag := newSpyTB(t, "TestMapOfSampleWeightedDiffTagNonClobber")
+	AssertShrinks(spyDiffTag,
+		mapDiffTag,
+		func(m map[string]int) bool {
+			for _, v := range m {
+				if v >= 55 {
+					return true
+				}
+			}
+			return false
+		},
+		func(m map[string]int) bool {
+			return len(m) == 1 && m["k0"] == 55
+		},
+		WithChecks(120), WithSeed(37), WithEnv(nil),
+	)
+	spyDiffTag.requirePass(t)
+
+	// 3. UniqueSlice and MapOf carrying CollectionMeta(true) shrink unsorted witnesses to sorted
+	//    minimal values via the 1-trial full-sort probe without burning guaranteed-collision
+	//    SpanElement whole-span resets or ReplaceSpan element-deduplication trials.
+	spyUniqueSort := newSpyTB(t, "TestUniqueSliceFullSortAndNoCollisionDedup")
+	stUnique := Check(spyUniqueSort, func(at *T) {
+		xs := UniqueSlice(Range(0, 50), 3, 6).Draw(at, "xs")
+		sum := 0
+		for _, v := range xs {
+			sum += v
+		}
+		if len(xs) >= 3 && sum >= 30 {
+			at.Fatal("unique-sum-30")
+		}
+	}, WithChecks(80), WithSeed(43), WithEnv(nil))
+	spyUniqueSort.requireFail(t, spyFailProperty, "unique-sum-30", "draw xs = []int{0, 1, 29}")
+	if stUnique.ShrinkTrials > 42 {
+		t.Fatalf("UniqueSlice shrink consumed %d trials, want <= 42", stUnique.ShrinkTrials)
+	}
+
+	type uniqueKV struct {
+		K, V int
+	}
+	uniqueKVGen := Custom(func(at *T) uniqueKV {
+		k := Range(0, 25).Draw(at, "k")
+		v := Range(0, 10).Draw(at, "v")
+		return uniqueKV{K: k, V: v}
+	})
+	spyUnique10 := newSpyTB(t, "TestUniqueSliceBy10NoCollisionResetOrDedupBudget")
+	AssertShrinks(spyUnique10,
+		UniqueSliceBy(uniqueKVGen, 10, 10, func(e uniqueKV) int { return e.K }),
+		func(xs []uniqueKV) bool {
+			if len(xs) != 10 {
+				return false
+			}
+			for _, e := range xs {
+				if e.V < 1 {
+					return false
+				}
+			}
+			return true
+		},
+		func(xs []uniqueKV) bool {
+			if len(xs) != 10 {
+				return false
+			}
+			for i, e := range xs {
+				if e != (uniqueKV{K: i, V: 1}) {
+					return false
+				}
+			}
+			return true
+		},
+		WithChecks(120), WithSeed(47), WithShrinkTrials(140), WithEnv(nil),
+	)
+	spyUnique10.requirePass(t)
+
+	spyMap10 := newSpyTB(t, "TestMapOf10NoCollisionResetOrDedupBudget")
+	AssertShrinks(spyMap10,
+		MapOf(Range(0, 25), Range(0, 10), 10, 10),
+		func(m map[int]int) bool {
+			if len(m) != 10 {
+				return false
+			}
+			for _, v := range m {
+				if v < 1 {
+					return false
+				}
+			}
+			return true
+		},
+		func(m map[int]int) bool {
+			if len(m) != 10 {
+				return false
+			}
+			for k := range 10 {
+				if m[k] != 1 {
+					return false
+				}
+			}
+			return true
+		},
+		WithChecks(120), WithSeed(61), WithShrinkTrials(155), WithEnv(nil),
+	)
+	spyMap10.requirePass(t)
+
+	// 4. Non-unique Slice carrying CollectionMeta(false) runs Tier 3 ReplaceSpan element
+	//    deduplication: switching arm 1 -> arm 0 standalone prunes SpanBranch("1") so arm 0's
+	//    Range(0, 20) defaults to 0 and passes, leaving only ReplaceSpan copying arm 0(5) onto
+	//    the arm 1 element able to minimize [{Arm: 0, A: 5}, {Arm: 1, A: 5, B: 5}] to
+	//    [{Arm: 0, A: 5}, {Arm: 0, A: 5}].
+	type sliceDedupElem struct {
+		Arm  int
+		A, B int
+	}
+	sliceArm0 := Map(Range(0, 20), func(a int) sliceDedupElem {
+		return sliceDedupElem{Arm: 0, A: a}
+	})
+	sliceArm1 := Custom(func(at *T) sliceDedupElem {
+		a := Range(0, 20).Draw(at, "a")
+		b := Range(0, 20).Draw(at, "b")
+		return sliceDedupElem{Arm: 1, A: a, B: b}
+	})
+	sliceDedupGen := Slice(Weighted(Alt(1, sliceArm0), Alt(12, sliceArm1)), 2, 2)
+	sliceFault := func(xs []sliceDedupElem) bool {
+		if len(xs) != 2 {
+			return false
+		}
+		hasArm0 := false
+		for _, e := range xs {
+			if e.Arm == 0 {
+				hasArm0 = true
+				if e.A < 5 {
+					return false
+				}
+			} else if e.A < 5 || e.B < 5 {
+				return false
+			}
+		}
+		return hasArm0
+	}
+	sliceMinimal := func(xs []sliceDedupElem) bool {
+		return len(xs) == 2 &&
+			xs[0] == (sliceDedupElem{Arm: 0, A: 5}) &&
+			xs[1] == (sliceDedupElem{Arm: 0, A: 5})
+	}
+	var firstNonMinSlice []sliceDedupElem
+	spySliceDedup := newSpyTB(t, "TestSliceNonUniqueReplaceSpanDedup")
+	AssertShrinks(spySliceDedup,
+		sliceDedupGen,
+		func(xs []sliceDedupElem) bool {
+			ok := sliceFault(xs)
+			if ok && !sliceMinimal(xs) && firstNonMinSlice == nil {
+				firstNonMinSlice = slices.Clone(xs)
+			}
+			return ok
+		},
+		sliceMinimal,
+		WithChecks(120), WithSeed(53), WithEnv(nil),
+	)
+	if len(firstNonMinSlice) != 2 || firstNonMinSlice[0].Arm == firstNonMinSlice[1].Arm {
+		t.Fatalf("expected mixed-arm initial Slice witness, got %+v", firstNonMinSlice)
+	}
+	spySliceDedup.requirePass(t)
+
+	// 5. Non-unique DepSlice carrying CollectionMeta(false) runs Coarse Step 4 in-place
+	//    whole-span target reset on SpanElement: element 0 requires A >= 1 (blocking outer
+	//    SpanDraw reset and Tier 3 ReplaceSpan from element 0) and element 1 fails only at
+	//    (0, 0) or distinct (A >= 5, B >= 5) (blocking single-primitive shrinking, Tier 2
+	//    equal-scalar coupling, and Tier 3 paired-delta transfers), so only SpanElement
+	//    whole-span reset can collapse element 1 to (0, 0).
+	type depResetPair struct {
+		A, B int
+	}
+	depResetGen := DepSlice(func(at *T, prefix []depResetPair) depResetPair {
+		hi := 20
+		if len(prefix) > 0 && prefix[0].A > 10 {
+			hi = 25
+		}
+		a := Range(0, hi, Uniform()).Draw(at, "a")
+		b := Range(0, hi, Uniform()).Draw(at, "b")
+		return depResetPair{A: a, B: b}
+	}, 2, 2)
+	depFault := func(ps []depResetPair) bool {
+		if len(ps) != 2 || ps[0].A < 1 {
+			return false
+		}
+		p1 := ps[1]
+		return (p1.A == 0 && p1.B == 0) || (p1.A >= 5 && p1.B >= 5 && p1.A != p1.B)
+	}
+	depMinimal := func(ps []depResetPair) bool {
+		return len(ps) == 2 &&
+			ps[0] == (depResetPair{A: 1, B: 0}) &&
+			ps[1] == (depResetPair{A: 0, B: 0})
+	}
+	var firstNonMinDep []depResetPair
+	spyDepReset := newSpyTB(t, "TestDepSliceNonUniqueWholeSpanElementReset")
+	AssertShrinks(spyDepReset,
+		depResetGen,
+		func(ps []depResetPair) bool {
+			ok := depFault(ps)
+			if ok && !depMinimal(ps) && firstNonMinDep == nil {
+				firstNonMinDep = slices.Clone(ps)
+			}
+			return ok
+		},
+		depMinimal,
+		WithChecks(80), WithSeed(59), WithEnv(nil),
+	)
+	if len(firstNonMinDep) != 2 || firstNonMinDep[1].A < 5 || firstNonMinDep[1].B < 5 {
+		t.Fatalf("expected non-zero (A>=5, B>=5) initial DepSlice element 1, got %+v", firstNonMinDep)
+	}
+	spyDepReset.requirePass(t)
 }
 
 func TestCompositionalMetaPropertyOracle(t *testing.T) {

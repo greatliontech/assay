@@ -6,7 +6,7 @@ import (
 	"github.com/greatliontech/assay/internal/ir"
 )
 
-// --- Pass 1A: Two-Tier SpanRecursive Subtree Lifting ---
+// --- Tier 1 (Coarse): Two-Tier SpanRecursive Subtree Lifting ---
 
 func (s *shrinkState) shrinkRecursiveLifting() {
 	// Tier 1: exact in-memory *Gen[V] identity (GenID != 0).
@@ -50,7 +50,7 @@ func (s *shrinkState) shrinkRecursiveLifting() {
 	}
 }
 
-// --- Pass 1B & Pass 5A: SpanCollection (lengths in Pass 1B, dedup & swaps in Pass 5A) ---
+// --- Tier 1 (Coarse) & Tier 3 (Normalization & Paired-Delta): SpanCollection Lengths and Order ---
 
 func (s *shrinkState) shrinkCollectionLengths() {
 	s.shrinkSpanKind(ir.SpanCollection, func(nodes []ir.SpanNode, idx, ord int) bool {
@@ -77,12 +77,13 @@ func extractCollectionElems(nodes []ir.SpanNode, col ir.SpanNode) []ir.SpanNode 
 	return elems
 }
 
-func (s *shrinkState) resyncCollectionElems(ord int) []ir.SpanNode {
+func (s *shrinkState) resyncCollectionNodeAndElems(ord int) (ir.SpanNode, []ir.SpanNode) {
 	nodes, found, ok := s.findSpanByOrd(ir.SpanCollection, ord)
 	if !ok {
-		return nil
+		return ir.SpanNode{}, nil
 	}
-	return extractCollectionElems(nodes, nodes[found])
+	col := nodes[found]
+	return col, extractCollectionElems(nodes, col)
 }
 
 func (s *shrinkState) shrinkOneCollectionLength(nodes []ir.SpanNode, col ir.SpanNode, ord int) {
@@ -99,7 +100,7 @@ func (s *shrinkState) shrinkOneCollectionLength(nodes []ir.SpanNode, col ir.Span
 
 	elems := extractCollectionElems(nodes, col)
 	n := len(elems)
-	if n == 0 {
+	if n == 0 && (!col.Open || lenIdx < 0) {
 		return
 	}
 
@@ -186,6 +187,7 @@ func (s *shrinkState) shrinkOneCollectionLength(nodes []ir.SpanNode, col ir.Span
 			nodes2, found, okFind := s.findSpanByOrd(ir.SpanCollection, ord)
 			if !okFind {
 				elems = nil
+				lenIdx = -1
 				return true
 			}
 			col = nodes2[found]
@@ -206,6 +208,25 @@ func (s *shrinkState) shrinkOneCollectionLength(nodes []ir.SpanNode, col ir.Span
 		}
 		shrinkSliceLen(s, &elems, effectiveMin, trySubset)
 	}
+
+	// 1-probe stale-length clamp on Open prefix collections whose remaining recorded
+	// elements are all required (or where failure occurred before pushing element #0).
+	if col.Open && lenIdx >= 0 && s.used < s.budget && s.isKind(lenIdx, ir.EvInt) {
+		mn, mx, _ = intDomain(s.best, lenIdx)
+		clampLen := clampInt64(max(int64(len(elems)), mn), mn, mx)
+		if curLen := s.best.Events[lenIdx].IntVal; curLen > clampLen {
+			group := [1]int{lenIdx}
+			ok := s.proposeScalarGroupKind(group[:], ir.EvInt, propOpenColLen, func(int) (ir.Event, bool) {
+				return ir.IntEvent(clampLen), true
+			})
+			stepPastLen := int64(len(elems)) + 1
+			if !ok && s.used < s.budget && stepPastLen > clampLen && stepPastLen < curLen && stepPastLen <= mx {
+				_ = s.proposeScalarGroupKind(group[:], ir.EvInt, propOpenColLen, func(int) (ir.Event, bool) {
+					return ir.IntEvent(stepPastLen), true
+				})
+			}
+		}
+	}
 }
 
 func (s *shrinkState) shrinkOneCollectionOrder(nodes []ir.SpanNode, col ir.SpanNode, ord int) {
@@ -214,12 +235,68 @@ func (s *shrinkState) shrinkOneCollectionOrder(nodes []ir.SpanNode, col ir.SpanN
 		return
 	}
 
-	// 1. Monotonic element deduplication evaluated against destination slot metadata
-	//    via compareShrinkTapes (never synthetically force-closing an open truncated
-	//    source element into a closed earlier slot).
-	for i := 0; i < len(elems) && s.used < s.budget; i++ {
+	// 1. 1-trial strict-weak-order full-sort probe over contiguous closed prefix elements
+	//    evaluated against elems[0]'s fixed reference EventMeta slice (never touching
+	//    trailing Open elements and never violating strict weak order on heterogeneous DepSlice).
+	closedCount := 0
+	for closedCount < len(elems) && !elems[closedCount].Open {
+		closedCount++
+	}
+	if closedCount >= 2 && s.used < s.budget {
+		refMeta := s.best.Meta[elems[0].Start:elems[0].End]
+		type indexedColElem struct {
+			node    ir.SpanNode
+			tape    Tape
+			metrics tapeMetrics
+		}
+		indexed := make([]indexedColElem, closedCount)
+		for i := range closedCount {
+			el := elems[i]
+			sub := Tape{
+				Events: s.best.Events[el.Start:el.End],
+				Meta:   s.best.Meta[el.Start:el.End],
+			}
+			indexed[i] = indexedColElem{
+				node:    el,
+				tape:    sub,
+				metrics: computeTapeMetrics(sub),
+			}
+		}
+		cmpElem := func(a, b indexedColElem) int {
+			return compareSubtreeMetricsWithRefMeta(a.tape, b.tape, a.metrics, b.metrics, refMeta)
+		}
+		if !slices.IsSortedFunc(indexed, cmpElem) {
+			sorted := slices.Clone(indexed)
+			slices.SortStableFunc(sorted, cmpElem)
+			spanStart := elems[0].Start
+			spanEnd := elems[closedCount-1].End
+			evs := make([]ir.Event, 0, spanEnd-spanStart)
+			metas := make([]EventMeta, 0, spanEnd-spanStart)
+			for i := range closedCount {
+				src := sorted[i].node
+				evs = append(evs, s.best.Events[src.Start:src.End]...)
+				metas = append(metas, s.best.Meta[src.Start:src.End]...)
+				if i+1 < closedCount && elems[i].End < elems[i+1].Start {
+					evs = append(evs, s.best.Events[elems[i].End:elems[i+1].Start]...)
+					metas = append(metas, s.best.Meta[elems[i].End:elems[i+1].Start]...)
+				}
+			}
+			if s.tryCand(Splice(s.best, spanStart, spanEnd, evs, metas)) {
+				col, elems = s.resyncCollectionNodeAndElems(ord)
+			}
+		}
+	}
+
+	// 2. Monotonic element deduplication evaluated against destination slot metadata
+	//    via compareShrinkTapes (skipped on closed unique collections when !s.discarded,
+	//    and never synthetically force-closing an open truncated source element into a
+	//    closed earlier slot).
+	canDedup := func() bool {
+		return len(elems) >= 2 && (col.Open || !s.best.MetaAt(col.Start).IsUniqueCollection() || s.discarded)
+	}
+	for i := 0; canDedup() && i < len(elems) && s.used < s.budget; i++ {
 		subI := Tape{Events: s.best.Events[elems[i].Start:elems[i].End], Meta: s.best.Meta[elems[i].Start:elems[i].End]}
-		for j := i + 1; i < len(elems) && j < min(len(elems), i+1+dedupElemWindow) && s.used < s.budget; j++ {
+		for j := i + 1; canDedup() && j < min(len(elems), i+1+dedupElemWindow) && s.used < s.budget; j++ {
 			subJ := Tape{Events: s.best.Events[elems[j].Start:elems[j].End], Meta: s.best.Meta[elems[j].Start:elems[j].End]}
 			replaced := compareShrinkTapes(subI, subJ) < 0 &&
 				s.tryCand(ReplaceSpan(s.best, elems[j], elems[i]))
@@ -227,7 +304,7 @@ func (s *shrinkState) shrinkOneCollectionOrder(nodes []ir.SpanNode, col ir.SpanN
 				replaced = s.tryCand(ReplaceSpan(s.best, elems[i], elems[j]))
 			}
 			if replaced {
-				elems = s.resyncCollectionElems(ord)
+				col, elems = s.resyncCollectionNodeAndElems(ord)
 				if i < len(elems) {
 					subI = Tape{Events: s.best.Events[elems[i].Start:elems[i].End], Meta: s.best.Meta[elems[i].Start:elems[i].End]}
 				}
@@ -235,7 +312,7 @@ func (s *shrinkState) shrinkOneCollectionOrder(nodes []ir.SpanNode, col ir.SpanN
 		}
 	}
 
-	// 2. Monotonic adjacent element swaps moving a strictly smaller element
+	// 3. Monotonic adjacent element swaps moving a strictly smaller element
 	//    under the left slot's metadata leftward (never swap an Open trailing element).
 	for s.used < s.budget {
 		swapped := false
@@ -258,7 +335,7 @@ func (s *shrinkState) shrinkOneCollectionOrder(nodes []ir.SpanNode, col ir.SpanN
 						a.Start, a.End = start+lenB+gap, start+lenB+gap+lenA
 						elems[i], elems[i+1] = b, a
 					} else {
-						elems = s.resyncCollectionElems(ord)
+						_, elems = s.resyncCollectionNodeAndElems(ord)
 					}
 				}
 			}
@@ -269,7 +346,7 @@ func (s *shrinkState) shrinkOneCollectionOrder(nodes []ir.SpanNode, col ir.SpanN
 	}
 }
 
-// --- Pass 1C: SpanSubslice Index-Set Shrinking + Canonical Knuth-S Re-Encoding ---
+// --- Tier 1 (Coarse) & Tier 2 (Fine): SpanSubslice Index-Set Shrinking + Canonical Knuth-S Re-Encoding ---
 
 func validSubsliceIndices(indices []int, meta EventMeta) bool {
 	minL, maxL, subN, ok := meta.SubsliceBounds()
@@ -480,14 +557,34 @@ func insertUnselectedAt(sorted []int, rank int) []int {
 	return out
 }
 
-func (s *shrinkState) shrinkSubslices() {
+func probeCanonicalPrefix(seq []int, tryFn func([]int) bool) bool {
+	for i, v := range seq {
+		if v != i {
+			canon := make([]int, len(seq))
+			for j := range canon {
+				canon[j] = j
+			}
+			return tryFn(canon)
+		}
+	}
+	return true
+}
+
+func (s *shrinkState) shrinkSubslicesCoarse() {
 	s.shrinkSpanKind(ir.SpanSubslice, func(nodes []ir.SpanNode, idx, ord int) bool {
-		s.shrinkOneSubslice(nodes[idx], ord)
+		s.shrinkOneSubsliceCoarse(nodes[idx], ord)
 		return false
 	})
 }
 
-func (s *shrinkState) shrinkOneSubslice(sp ir.SpanNode, ord int) {
+func (s *shrinkState) shrinkSubslicesFine() {
+	s.shrinkSpanKind(ir.SpanSubslice, func(nodes []ir.SpanNode, idx, ord int) bool {
+		s.shrinkOneSubsliceFine(nodes[idx], ord)
+		return false
+	})
+}
+
+func (s *shrinkState) shrinkOneSubsliceCoarse(sp ir.SpanNode, ord int) {
 	meta := s.best.MetaAt(sp.Start)
 	idxs, ok := DecodeSubsliceIndices(s.best.Events, sp, meta)
 	if !ok {
@@ -496,27 +593,26 @@ func (s *shrinkState) shrinkOneSubslice(sp ir.SpanNode, ord int) {
 	minL, _, _, _ := meta.SubsliceBounds()
 	tryIndices := s.makeSelectionTryFn(sp, ord, &idxs, validSubsliceIndices, EncodeSubsliceSpan, DecodeSubsliceIndices)
 
-	// 1. Length reduction down to minL in-place.
 	if len(idxs) > minL {
 		shrinkSliceLen(s, &idxs, minL, tryIndices)
 	}
 	if len(idxs) == 0 {
 		return
 	}
+	_ = probeCanonicalPrefix(idxs, tryIndices)
+}
 
-	// 2. Monotonic leftward index shift toward 0..k-1 across all unselected
-	//    indices < idxs[j] (jumping across required elements while preserving
-	//    binary-search lo).
-	if idxs[len(idxs)-1] != len(idxs)-1 {
-		canon := make([]int, len(idxs))
-		for i := range canon {
-			canon[i] = i
-		}
-		if tryIndices(canon) {
-			return
-		}
+func (s *shrinkState) shrinkOneSubsliceFine(sp ir.SpanNode, ord int) {
+	meta := s.best.MetaAt(sp.Start)
+	idxs, ok := DecodeSubsliceIndices(s.best.Events, sp, meta)
+	if !ok || len(idxs) == 0 {
+		return
 	}
-	// 2A. Within-gap leftward binary search (preserving slot ordering and live lo).
+	tryIndices := s.makeSelectionTryFn(sp, ord, &idxs, validSubsliceIndices, EncodeSubsliceSpan, DecodeSubsliceIndices)
+	if probeCanonicalPrefix(idxs, tryIndices) {
+		return
+	}
+	// 1. Within-gap leftward binary search (preserving slot ordering and live lo).
 	for j := 0; j < len(idxs) && s.used < s.budget; j++ {
 		lo := 0
 		if j > 0 {
@@ -548,8 +644,8 @@ func (s *shrinkState) shrinkOneSubslice(sp ir.SpanNode, ord int) {
 		}
 	}
 
-	// 2B. Cross-element leftward jump into unselected gaps < idxs[j-1] for
-	//     elements blocked behind a required left neighbor.
+	// 2. Cross-element leftward jump into unselected gaps < idxs[j-1] for
+	//    elements blocked behind a required left neighbor.
 	for j := 1; j < len(idxs) && s.used < s.budget; j++ {
 		early := idxs[j-1] - (j - 1)
 		if early <= 0 {
@@ -575,7 +671,7 @@ func (s *shrinkState) shrinkOneSubslice(sp ir.SpanNode, ord int) {
 	}
 }
 
-// --- Pass 1D: SpanPermSlice Ordered-Subsequence Shrinking + Canonical Partial-Lehmer Re-Encoding ---
+// --- Tier 1 (Coarse), Tier 2 (Fine) & Tier 3 (Normalization & Paired-Delta): SpanPermSlice Shrinking + Canonical Partial-Lehmer Re-Encoding ---
 
 // DecodePartialLehmer decodes partial Lehmer digits (0 <= digits[i] <= n-1-i)
 // into a k-element ordered subsequence of distinct indices in [0..n-1],
@@ -726,14 +822,28 @@ func takenPoolBelow(seq []int, j int) []int {
 	return taken
 }
 
-func (s *shrinkState) shrinkPermSlices() {
+func (s *shrinkState) shrinkPermSlicesCoarse() {
 	s.shrinkSpanKind(ir.SpanPermSlice, func(nodes []ir.SpanNode, idx, ord int) bool {
-		s.shrinkOnePermSlice(nodes[idx], ord)
+		s.shrinkOnePermSliceCoarse(nodes[idx], ord)
 		return false
 	})
 }
 
-func (s *shrinkState) shrinkOnePermSlice(sp ir.SpanNode, ord int) {
+func (s *shrinkState) shrinkPermSlicesFine() {
+	s.shrinkSpanKind(ir.SpanPermSlice, func(nodes []ir.SpanNode, idx, ord int) bool {
+		s.shrinkOnePermSliceFine(nodes[idx], ord)
+		return false
+	})
+}
+
+func (s *shrinkState) shrinkPermSlicesOrder() {
+	s.shrinkSpanKind(ir.SpanPermSlice, func(nodes []ir.SpanNode, idx, ord int) bool {
+		s.shrinkOnePermSliceOrder(nodes[idx], ord)
+		return false
+	})
+}
+
+func (s *shrinkState) shrinkOnePermSliceCoarse(sp ir.SpanNode, ord int) {
 	meta := s.best.MetaAt(sp.Start)
 	seq, ok := DecodePermSliceIndices(s.best.Events, sp, meta)
 	if !ok {
@@ -742,33 +852,24 @@ func (s *shrinkState) shrinkOnePermSlice(sp ir.SpanNode, ord int) {
 	minL, _, _, _ := meta.PermSliceBounds()
 	trySeq := s.makeSelectionTryFn(sp, ord, &seq, validPermSliceIndices, EncodePermSliceSpan, DecodePermSliceIndices)
 
-	// 1. Length reduction down to minL in-place.
 	if len(seq) > minL {
 		shrinkSliceLen(s, &seq, minL, trySeq)
 	}
 	if len(seq) == 0 {
 		return
 	}
+	_ = probeCanonicalPrefix(seq, trySeq)
+}
 
-	// 2. Direct canonical prefix probe [0, 1, ..., k-1].
-	isCanon := true
-	for i, v := range seq {
-		if v != i {
-			isCanon = false
-			break
-		}
+func (s *shrinkState) shrinkOnePermSliceFine(sp ir.SpanNode, ord int) {
+	meta := s.best.MetaAt(sp.Start)
+	seq, ok := DecodePermSliceIndices(s.best.Events, sp, meta)
+	if !ok || len(seq) == 0 {
+		return
 	}
-	if !isCanon {
-		canon := make([]int, len(seq))
-		for i := range canon {
-			canon[i] = i
-		}
-		if trySeq(canon) {
-			return
-		}
-	}
+	trySeq := s.makeSelectionTryFn(sp, ord, &seq, validPermSliceIndices, EncodePermSliceSpan, DecodePermSliceIndices)
 
-	// 3. Smaller unused pool-index binary search across elements in [0, seq[j]) \ seq.
+	// Smaller unused pool-index binary search across elements in [0, seq[j]) \ seq.
 	for j := 0; j < len(seq) && s.used < s.budget; j++ {
 		takenBelow := takenPoolBelow(seq, j)
 		hi := seq[j] - len(takenBelow)
@@ -795,8 +896,24 @@ func (s *shrinkState) shrinkOnePermSlice(sp ir.SpanNode, ord int) {
 			}
 		}
 	}
+}
 
-	// 4. Monotonic adjacent inversion swaps.
+func (s *shrinkState) shrinkOnePermSliceOrder(sp ir.SpanNode, ord int) {
+	meta := s.best.MetaAt(sp.Start)
+	seq, ok := DecodePermSliceIndices(s.best.Events, sp, meta)
+	if !ok || len(seq) < 2 {
+		return
+	}
+	trySeq := s.makeSelectionTryFn(sp, ord, &seq, validPermSliceIndices, EncodePermSliceSpan, DecodePermSliceIndices)
+
+	// 1. 1-trial full-sort probe before adjacent inversion swaps.
+	if !slices.IsSorted(seq) {
+		sorted := slices.Clone(seq)
+		slices.Sort(sorted)
+		_ = trySeq(sorted)
+	}
+
+	// 2. Monotonic adjacent inversion swaps.
 	for s.used < s.budget {
 		swapped := false
 		for j := 0; j+1 < len(seq) && s.used < s.budget; j++ {
@@ -814,7 +931,7 @@ func (s *shrinkState) shrinkOnePermSlice(sp ir.SpanNode, ord int) {
 	}
 }
 
-// --- Pass 2 & Pass 5B: Perm Lehmer-Code Inversion Reduction ---
+// --- Tier 1 (Coarse) & Tier 3 (Normalization & Paired-Delta): Perm Lehmer-Code Inversion Reduction ---
 
 // DecodeLehmer decodes n-1 Lehmer digits (0 <= d[i] <= n-1-i) into the
 // corresponding permutation of [0..n-1].
@@ -830,13 +947,13 @@ func EncodeLehmer(perm []int) []int {
 
 func (s *shrinkState) nextPermRange(from int) (start, end int) {
 	for i := from; i < len(s.best.Events); {
-		if s.best.Events[i].Kind != ir.EvInt || s.best.Meta[i].aux == 0 {
+		if s.best.Events[i].Kind != ir.EvInt || s.best.Meta[i].permGroup() == 0 {
 			i++
 			continue
 		}
-		gid := s.best.Meta[i].aux
+		gid := s.best.Meta[i].permGroup()
 		j := i + 1
-		for j < len(s.best.Events) && s.best.Events[j].Kind == ir.EvInt && s.best.Meta[j].aux == gid {
+		for j < len(s.best.Events) && s.best.Events[j].Kind == ir.EvInt && s.best.Meta[j].permGroup() == gid {
 			j++
 		}
 		return i, j
@@ -879,7 +996,7 @@ func (s *shrinkState) syncPermDigits(start, end int, digits []int) (firstActive,
 	if end > len(s.best.Events) {
 		return 0, 0, false
 	}
-	gid := s.best.Meta[start].aux
+	gid := s.best.Meta[start].permGroup()
 	if gid == 0 {
 		return 0, 0, false
 	}
@@ -887,7 +1004,7 @@ func (s *shrinkState) syncPermDigits(start, end int, digits []int) (firstActive,
 	firstActive = k
 	activeLen = 0
 	for i := range k {
-		if s.best.Events[start+i].Kind != ir.EvInt || s.best.Meta[start+i].aux != gid {
+		if s.best.Events[start+i].Kind != ir.EvInt || s.best.Meta[start+i].permGroup() != gid {
 			return 0, 0, false
 		}
 		v := clampInt64(s.best.Events[start+i].IntVal, 0, int64(k-i))

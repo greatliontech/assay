@@ -1160,6 +1160,17 @@ bindings {
   content_hash: "c7f56e34b8bc2adc9ac1d6efabe756895907afa768c97237d76db26e4135c18e"
   source_hash: "0c97a590407ce5d98da772cea7cc1319a8d55327569ccf748b72acf66e22b252"
   backend: "go"
+  symbol: "github.com/greatliontech/assay.TestMapOfSampleWeightedSiblingSpanBranchAndUniqueCollectionShrinkModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "aa6d5db4ef8d1ac401fee86f88614ecc967471ffdaed32361e2916a3951a8d49"
+  clause_label: "choice-combinators"
+}
+
+bindings {
+  requirement_id: "REQ-gen-composition"
+  content_hash: "c7f56e34b8bc2adc9ac1d6efabe756895907afa768c97237d76db26e4135c18e"
+  source_hash: "0c97a590407ce5d98da772cea7cc1319a8d55327569ccf748b72acf66e22b252"
+  backend: "go"
   symbol: "github.com/greatliontech/assay.TestGeneratorSixModeUniversalContractLaws"
   role: BINDING_ROLE_TESTS
   shape_hash: "5bbba35b13b0c9d463fe672384ea2c52b5d89db1a1d4a1e1c274415c935b4251"

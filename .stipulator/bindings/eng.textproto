@@ -802,6 +802,28 @@ bindings {
 }
 
 bindings {
+  requirement_id: "REQ-eng-spans"
+  content_hash: "a893741291b5ca20798a83236ffe180cbc710fa245d6e0f9019f43fb5bc9a70c"
+  source_hash: "6a15a353874531c05d55c49201320532b2eec424c61ca6ede6f4763811a55777"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.CollectionMeta"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "193c4d11a3813a97b5422a7cf929c1883e35238a06e09e54a704881aff6affa6"
+  clause_label: "combinator-framing"
+}
+
+bindings {
+  requirement_id: "REQ-eng-spans"
+  content_hash: "a893741291b5ca20798a83236ffe180cbc710fa245d6e0f9019f43fb5bc9a70c"
+  source_hash: "6a15a353874531c05d55c49201320532b2eec424c61ca6ede6f4763811a55777"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestMapOfSampleWeightedSiblingSpanBranchAndUniqueCollectionShrinkModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "aa6d5db4ef8d1ac401fee86f88614ecc967471ffdaed32361e2916a3951a8d49"
+  clause_label: "combinator-framing"
+}
+
+bindings {
   requirement_id: "REQ-eng-shrink-fixpoint"
   content_hash: "91ba895343ae61a8632976fca7132aae94edc9323ae52703ef19b9f0d5359fd8"
   source_hash: "79182624b9c69a65ef18bf611fa125c2f917bbf448a307fd7877a11fc9dfdddb"
@@ -809,6 +831,46 @@ bindings {
   symbol: "github.com/greatliontech/assay/internal/shrink.Shrink"
   role: BINDING_ROLE_IMPLEMENTS
   shape_hash: "373fb754cd98e62695a3ddde5b98fb6b532cc4052b45591811cb3881b02f4d80"
+}
+
+bindings {
+  requirement_id: "REQ-eng-shrink-fixpoint"
+  content_hash: "91ba895343ae61a8632976fca7132aae94edc9323ae52703ef19b9f0d5359fd8"
+  source_hash: "79182624b9c69a65ef18bf611fa125c2f917bbf448a307fd7877a11fc9dfdddb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.CollectionMeta"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "193c4d11a3813a97b5422a7cf929c1883e35238a06e09e54a704881aff6affa6"
+}
+
+bindings {
+  requirement_id: "REQ-eng-shrink-fixpoint"
+  content_hash: "91ba895343ae61a8632976fca7132aae94edc9323ae52703ef19b9f0d5359fd8"
+  source_hash: "79182624b9c69a65ef18bf611fa125c2f917bbf448a307fd7877a11fc9dfdddb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.EventMeta.IsUniqueCollection"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "445a3f7c50cc69daad6046037fa1595ce089f16de1656fff1737b92cf0041b89"
+}
+
+bindings {
+  requirement_id: "REQ-eng-shrink-fixpoint"
+  content_hash: "91ba895343ae61a8632976fca7132aae94edc9323ae52703ef19b9f0d5359fd8"
+  source_hash: "79182624b9c69a65ef18bf611fa125c2f917bbf448a307fd7877a11fc9dfdddb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.LeafChoiceMeta"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "1a8bf6dc60f52e8968b3a85259510a722be2bf2bbce40efa58142c48ab0d206c"
+}
+
+bindings {
+  requirement_id: "REQ-eng-shrink-fixpoint"
+  content_hash: "91ba895343ae61a8632976fca7132aae94edc9323ae52703ef19b9f0d5359fd8"
+  source_hash: "79182624b9c69a65ef18bf611fa125c2f917bbf448a307fd7877a11fc9dfdddb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.EventMeta.IsLeafChoice"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "ddb27f5595036456e769fa3feee2c9e4c92faf9ad91625c99d8c069502caf7cc"
 }
 
 bindings {
@@ -1651,9 +1713,31 @@ bindings {
   content_hash: "91ba895343ae61a8632976fca7132aae94edc9323ae52703ef19b9f0d5359fd8"
   source_hash: "79182624b9c69a65ef18bf611fa125c2f917bbf448a307fd7877a11fc9dfdddb"
   backend: "go"
-  symbol: "github.com/greatliontech/assay/internal/shrink.shrinkState.shrinkOnePermSlice"
+  symbol: "github.com/greatliontech/assay/internal/shrink.shrinkState.shrinkOnePermSliceCoarse"
   role: BINDING_ROLE_IMPLEMENTS
-  shape_hash: "b78bf1e14901df39aecf4d2e9c6f4a2d3e151d9dbca4f761cc4801eb28d7dfa5"
+  shape_hash: "13aa98a0d97210d292397cf26648c730f5ced76516e75e25ffcbddaa07592d3f"
+  clause_label: "perm-slice"
+}
+
+bindings {
+  requirement_id: "REQ-eng-shrink-fixpoint"
+  content_hash: "91ba895343ae61a8632976fca7132aae94edc9323ae52703ef19b9f0d5359fd8"
+  source_hash: "79182624b9c69a65ef18bf611fa125c2f917bbf448a307fd7877a11fc9dfdddb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.shrinkState.shrinkOnePermSliceFine"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "42be52d6ecc57275422eb8a173c43581571ceb6dab95100d4e586f0df3a88905"
+  clause_label: "perm-slice"
+}
+
+bindings {
+  requirement_id: "REQ-eng-shrink-fixpoint"
+  content_hash: "91ba895343ae61a8632976fca7132aae94edc9323ae52703ef19b9f0d5359fd8"
+  source_hash: "79182624b9c69a65ef18bf611fa125c2f917bbf448a307fd7877a11fc9dfdddb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.shrinkState.shrinkOnePermSliceOrder"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "5072341e79d1ba7866fe01c36b0c045df8592066e63824d0dfd9e55a1674e854"
   clause_label: "perm-slice"
 }
 
@@ -1687,5 +1771,104 @@ bindings {
   symbol: "github.com/greatliontech/assay/internal/shrink.TestShrinkPermSliceDigitDomainUnificationContracts"
   role: BINDING_ROLE_TESTS
   shape_hash: "f453c1d4e916099341e1255521ee4764710014a6c0303fe31f8b617159b64c33"
+  clause_label: "coupled-draws"
+}
+
+bindings {
+  requirement_id: "REQ-eng-shrink-fixpoint"
+  content_hash: "91ba895343ae61a8632976fca7132aae94edc9323ae52703ef19b9f0d5359fd8"
+  source_hash: "79182624b9c69a65ef18bf611fa125c2f917bbf448a307fd7877a11fc9dfdddb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.TestShrinkTwoTierCoarseFirstModelsAndFullSortProbes"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "464102dac1ad03ff97cbb0d9e828b4b0a8803b178c3df46f3b47a0f0f8a40e98"
+  clause_label: "collections"
+}
+
+bindings {
+  requirement_id: "REQ-eng-shrink-fixpoint"
+  content_hash: "91ba895343ae61a8632976fca7132aae94edc9323ae52703ef19b9f0d5359fd8"
+  source_hash: "79182624b9c69a65ef18bf611fa125c2f917bbf448a307fd7877a11fc9dfdddb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.TestShrinkTwoTierCoarseFirstModelsAndFullSortProbes"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "464102dac1ad03ff97cbb0d9e828b4b0a8803b178c3df46f3b47a0f0f8a40e98"
+  clause_label: "primitives"
+}
+
+bindings {
+  requirement_id: "REQ-eng-shrink-fixpoint"
+  content_hash: "91ba895343ae61a8632976fca7132aae94edc9323ae52703ef19b9f0d5359fd8"
+  source_hash: "79182624b9c69a65ef18bf611fa125c2f917bbf448a307fd7877a11fc9dfdddb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.TestShrinkTwoTierCoarseFirstModelsAndFullSortProbes"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "464102dac1ad03ff97cbb0d9e828b4b0a8803b178c3df46f3b47a0f0f8a40e98"
   clause_label: "perm-slice"
+}
+
+bindings {
+  requirement_id: "REQ-eng-shrink-fixpoint"
+  content_hash: "91ba895343ae61a8632976fca7132aae94edc9323ae52703ef19b9f0d5359fd8"
+  source_hash: "79182624b9c69a65ef18bf611fa125c2f917bbf448a307fd7877a11fc9dfdddb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.TestShrinkWholeSpanTargetsUniqueDedupAndChoiceBisectionContracts"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "80586948aa313504ce44aac2455c60bfa202fe499f1e4d662248fd19668af390"
+  clause_label: "collections"
+}
+
+bindings {
+  requirement_id: "REQ-eng-shrink-fixpoint"
+  content_hash: "91ba895343ae61a8632976fca7132aae94edc9323ae52703ef19b9f0d5359fd8"
+  source_hash: "79182624b9c69a65ef18bf611fa125c2f917bbf448a307fd7877a11fc9dfdddb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.TestShrinkWholeSpanTargetsUniqueDedupAndChoiceBisectionContracts"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "80586948aa313504ce44aac2455c60bfa202fe499f1e4d662248fd19668af390"
+  clause_label: "primitives"
+}
+
+bindings {
+  requirement_id: "REQ-eng-shrink-fixpoint"
+  content_hash: "91ba895343ae61a8632976fca7132aae94edc9323ae52703ef19b9f0d5359fd8"
+  source_hash: "79182624b9c69a65ef18bf611fa125c2f917bbf448a307fd7877a11fc9dfdddb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.TestCompareSubtreesWithRefMetaStrictWeakOrderAndMetaLaws"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "129714bd12d97ffb7df6331c583b2b9eda41f796f667172cda15d0e34da370be"
+  clause_label: "collections"
+}
+
+bindings {
+  requirement_id: "REQ-eng-shrink-fixpoint"
+  content_hash: "91ba895343ae61a8632976fca7132aae94edc9323ae52703ef19b9f0d5359fd8"
+  source_hash: "79182624b9c69a65ef18bf611fa125c2f917bbf448a307fd7877a11fc9dfdddb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/shrink.TestShrinkRealizedTapeMemoizationAndLeafBranchFaultControls"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "48bc98edc19897ce91b3e7f3a4f51ea0b50ebddb582d7fa8cef5d22b560601c2"
+  clause_label: "primitives"
+}
+
+bindings {
+  requirement_id: "REQ-eng-shrink-fixpoint"
+  content_hash: "91ba895343ae61a8632976fca7132aae94edc9323ae52703ef19b9f0d5359fd8"
+  source_hash: "79182624b9c69a65ef18bf611fa125c2f917bbf448a307fd7877a11fc9dfdddb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestMapOfSampleWeightedSiblingSpanBranchAndUniqueCollectionShrinkModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "aa6d5db4ef8d1ac401fee86f88614ecc967471ffdaed32361e2916a3951a8d49"
+  clause_label: "collections"
+}
+
+bindings {
+  requirement_id: "REQ-eng-shrink-fixpoint"
+  content_hash: "91ba895343ae61a8632976fca7132aae94edc9323ae52703ef19b9f0d5359fd8"
+  source_hash: "79182624b9c69a65ef18bf611fa125c2f917bbf448a307fd7877a11fc9dfdddb"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestMapOfSampleWeightedSiblingSpanBranchAndUniqueCollectionShrinkModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "aa6d5db4ef8d1ac401fee86f88614ecc967471ffdaed32361e2916a3951a8d49"
+  clause_label: "primitives"
 }

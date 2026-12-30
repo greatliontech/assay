@@ -24,6 +24,11 @@ type EvalResult struct {
 	// of the candidate when Accepted is true. If both Recorded.Events and
 	// Recorded.Meta are nil, the shrinker adopts the candidate tape directly.
 	Recorded Tape
+	// Realized optionally holds the post-replay realized Choice-IR events of a
+	// rejected candidate (!Accepted), allowing the visited cache to memoize the
+	// realized digest so subsequent candidates producing the same realized draw
+	// stream skip re-evaluation without consuming shrink budget.
+	Realized []ir.Event
 	// Discarded reports whether the failing replay exited via t.Discard after
 	// recording a non-fatal failure.
 	Discarded bool
@@ -83,6 +88,7 @@ type shrinkState struct {
 	best               Tape
 	bestDigest         [sha256.Size]byte
 	lastCandDigest     [sha256.Size]byte
+	lastSnapBack       bool
 	discarded          bool
 	discardTaint       string
 	spanEnds           []int
@@ -93,7 +99,6 @@ type shrinkState struct {
 	eval               func(Tape) EvalResult
 	onAccept           func(Tape)
 	onCommit           func(shrinkTransition)
-	improved           bool
 }
 
 // Shrink minimizes initial using a deterministic step-budget fixpoint loop
@@ -146,31 +151,45 @@ func shrinkWithObserver(initial Tape, cfg Config, eval func(Tape) EvalResult, on
 	}
 
 	for st.used < st.budget {
-		st.improved = false
+		// Tier 1: Coarse structural, control, and whole-span target-reset fixpoint loop.
+		for st.used < st.budget {
+			coarseBefore := st.bestDigest
+			st.shrinkRecursiveLifting()
+			st.shrinkCollectionLengths()
+			st.shrinkSubslicesCoarse()
+			st.shrinkPermSlicesCoarse()
+			st.shrinkPermSpans()
+			st.shrinkWholeSpanTargets()
+			st.shrinkPrimitivesCoarse()
+			if st.bestDigest == coarseBefore {
+				break
+			}
+		}
+		if st.used >= st.budget {
+			break
+		}
 
-		// 1. Structural size/depth reduction (recursive lifting, collection lengths, subslices, perm-slices).
-		st.shrinkRecursiveLifting()
-		st.shrinkCollectionLengths()
-		st.shrinkSubslices()
-		st.shrinkPermSlices()
-
-		// 2. Permutation Lehmer-code O(log k) identity, suffix, and prefix zeroing.
-		st.shrinkPermSpans()
-
-		// 3. Coupled equal-value groups (scalars and alphabet-intersection sequences).
+		// Tier 2: Fine-grained coupled-equal and per-primitive bisection passes.
+		fineBefore := st.bestDigest
 		st.shrinkCoupledEqual()
+		st.shrinkSubslicesFine()
+		st.shrinkPermSlicesFine()
+		st.shrinkPrimitivesFine()
+		if st.bestDigest != fineBefore {
+			continue
+		}
+		if st.used >= st.budget {
+			break
+		}
 
-		// 4. Per-primitive value shrinking (zeros unconstrained elements/digits in O(N)).
-		st.shrinkPrimitives()
-
-		// 5. Post-primitive ordering & dedup normalization (collection dedup/swaps, perm swaps).
+		// Tier 3: Normalization ordering, deduplication, and paired-delta transfer passes.
+		normBefore := st.bestDigest
 		st.shrinkCollectionOrder()
+		st.shrinkPermSlicesOrder()
 		st.shrinkPermSwaps()
-
-		// 6. Acyclic i < j paired-delta transfers (after unconstrained scalars are zeroed).
+		st.shrinkSequenceOrder()
 		st.shrinkPairedDelta()
-
-		if !st.improved {
+		if st.bestDigest == normBefore {
 			break
 		}
 	}
@@ -201,6 +220,7 @@ func (s *shrinkState) acceptDiscardState(res EvalResult) bool {
 // incumbents, and permanently tightens discard-tainted state upon committing
 // any non-discarded candidate.
 func (s *shrinkState) tryCandKind(cand Tape, kind proposalKind) bool {
+	s.lastSnapBack = false
 	if compareShrinkTapes(cand, s.best) >= 0 {
 		return false
 	}
@@ -213,16 +233,26 @@ func (s *shrinkState) tryCandKind(cand Tape, kind proposalKind) bool {
 		s.used++
 		res = s.eval(cand.Clone())
 		if res.Accepted {
+			res.Realized = nil
 			if res.Recorded.Events != nil || res.Recorded.Meta != nil {
 				if !isAlignedShrinkTape(res.Recorded) {
 					panic("shrink: EvalResult.Recorded Meta must align 1-to-1 with Events")
 				}
 				res.Recorded = res.Recorded.Clone()
 			}
+			s.visited[dig] = res
 		} else {
+			realEvents := res.Realized
 			res.Recorded = Tape{}
+			res.Realized = nil
+			s.visited[dig] = res
+			if len(realEvents) > 0 {
+				realDig := ir.TapeDigest(realEvents)
+				if _, exists := s.visited[realDig]; !exists {
+					s.visited[realDig] = EvalResult{}
+				}
+			}
 		}
-		s.visited[dig] = res
 	}
 	s.lastCandDigest = dig
 	if !res.Accepted || !s.acceptDiscardState(res) {
@@ -237,6 +267,7 @@ func (s *shrinkState) tryCandKind(cand Tape, kind proposalKind) bool {
 	}
 	recDig := ir.TapeDigest(next.Events)
 	if _, seen := s.acceptedIncumbents[recDig]; seen {
+		s.lastSnapBack = recDig == s.bestDigest
 		return false
 	}
 	if hasRecorded && compareShrinkTapes(next, s.best) >= 0 {
@@ -261,9 +292,6 @@ func (s *shrinkState) tryCandKind(cand Tape, kind proposalKind) bool {
 			return false
 		}
 	}
-	if diverged {
-		s.spanEnds = nil
-	}
 	prevBest := s.best
 	prevDisc := s.discarded
 	prevTaint := s.discardTaint
@@ -275,9 +303,9 @@ func (s *shrinkState) tryCandKind(cand Tape, kind proposalKind) bool {
 	s.acceptedIncumbents[recDig] = struct{}{}
 	s.best = next
 	s.bestDigest = recDig
+	s.spanEnds = nil
 	s.discarded = nextDisc
 	s.discardTaint = nextTaint
-	s.improved = true
 	if s.onAccept != nil {
 		s.onAccept(next.Clone())
 	}
@@ -299,8 +327,8 @@ func (s *shrinkState) tryCandKind(cand Tape, kind proposalKind) bool {
 }
 
 // getSpanEnds returns cached matching EvPopSpan indices for s.best.Events,
-// recomputing them only after a structural pass commit or adaptive-replay
-// layout divergence invalidates s.spanEnds.
+// recomputing them lazily after an accepted incumbent commit invalidates
+// s.spanEnds.
 func (s *shrinkState) getSpanEnds() []int {
 	if s.spanEnds == nil {
 		s.spanEnds = closedSpanEnds(s.best.Events)
@@ -543,14 +571,14 @@ func shrinkSliceLen[E any](s *shrinkState, seq *[]E, minL int, trySeq func([]E) 
 	}
 }
 
-func findSpanInEventsByOrd(events []ir.Event, kind ir.SpanKind, ord int) ([]ir.SpanNode, int, bool) {
+func findSpanInEventsWhere(events []ir.Event, match func(nodes []ir.SpanNode, idx int) bool, ord int) ([]ir.SpanNode, int, bool) {
 	nodes, balanced := ir.BuildSpanTree(events)
 	if !balanced {
 		return nil, -1, false
 	}
 	seen := 0
 	for nIdx := 1; nIdx < len(nodes); nIdx++ {
-		if nodes[nIdx].Kind == kind {
+		if match(nodes, nIdx) {
 			if seen == ord {
 				return nodes, nIdx, true
 			}
@@ -560,15 +588,21 @@ func findSpanInEventsByOrd(events []ir.Event, kind ir.SpanKind, ord int) ([]ir.S
 	return nodes, -1, false
 }
 
-func (s *shrinkState) findSpanByOrd(kind ir.SpanKind, ord int) ([]ir.SpanNode, int, bool) {
-	return findSpanInEventsByOrd(s.best.Events, kind, ord)
+func (s *shrinkState) findSpanWhereByOrd(match func(nodes []ir.SpanNode, idx int) bool, ord int) ([]ir.SpanNode, int, bool) {
+	return findSpanInEventsWhere(s.best.Events, match, ord)
 }
 
-// shrinkSpanKind walks spans of kind in pre-order using a cached span tree and
-// monotonic ordinal cursor. It rebuilds the span tree strictly when s.best
-// changes (O(N) with 1 BuildSpanTree on any no-progress pass), staying on ord
-// when shrinkOne returns true and advancing ord++ once ord finishes.
-func (s *shrinkState) shrinkSpanKind(kind ir.SpanKind, shrinkOne func(nodes []ir.SpanNode, idx, ord int) bool) {
+func (s *shrinkState) findSpanByOrd(kind ir.SpanKind, ord int) ([]ir.SpanNode, int, bool) {
+	return s.findSpanWhereByOrd(func(nodes []ir.SpanNode, idx int) bool {
+		return nodes[idx].Kind == kind
+	}, ord)
+}
+
+// shrinkSpansWhere walks spans matching match in pre-order using a cached span
+// tree and monotonic ordinal cursor. It rebuilds the span tree strictly when
+// s.best changes (O(N) with 1 BuildSpanTree on any no-progress pass), staying
+// on ord when shrinkOne returns true and advancing ord++ once ord finishes.
+func (s *shrinkState) shrinkSpansWhere(match func(nodes []ir.SpanNode, idx int) bool, shrinkOne func(nodes []ir.SpanNode, idx, ord int) bool) {
 	nodes, balanced := ir.BuildSpanTree(s.best.Events)
 	if !balanced {
 		return
@@ -576,7 +610,7 @@ func (s *shrinkState) shrinkSpanKind(kind ir.SpanKind, shrinkOne func(nodes []ir
 	ord := 0
 	scanIdx := 1
 	for s.used < s.budget {
-		for scanIdx < len(nodes) && nodes[scanIdx].Kind != kind {
+		for scanIdx < len(nodes) && !match(nodes, scanIdx) {
 			scanIdx++
 		}
 		if scanIdx >= len(nodes) {
@@ -591,13 +625,18 @@ func (s *shrinkState) shrinkSpanKind(kind ir.SpanKind, shrinkOne func(nodes []ir
 			scanIdx++
 			continue
 		}
-		s.spanEnds = nil
 		var ok bool
-		nodes, scanIdx, ok = s.findSpanByOrd(kind, ord)
+		nodes, scanIdx, ok = s.findSpanWhereByOrd(match, ord)
 		if !ok {
 			return
 		}
 	}
+}
+
+func (s *shrinkState) shrinkSpanKind(kind ir.SpanKind, shrinkOne func(nodes []ir.SpanNode, idx, ord int) bool) {
+	s.shrinkSpansWhere(func(nodes []ir.SpanNode, idx int) bool {
+		return nodes[idx].Kind == kind
+	}, shrinkOne)
 }
 
 // indexSpanCloses populates dst (allocating len(events) when cap(dst) < len(events))
@@ -658,9 +697,10 @@ func isStructuralLenEvent(t Tape, i int) bool {
 }
 
 // classifyPrimitiveIntAt reports in O(1) whether slot idx on live s.best is an
-// EvInt eligible for standalone Pass 4 shrinking (excluding closed
-// SpanCollection and metadata-owned SpanSubslice/SpanPermSlice length headers)
-// and whether it is currently an unclosed Open SpanCollection length header.
+// EvInt eligible for standalone Tier 1 (Coarse) and Tier 2 (Fine) primitive
+// shrinking (excluding closed SpanCollection and metadata-owned
+// SpanSubslice/SpanPermSlice length headers) and whether it is currently an
+// unclosed Open SpanCollection length header.
 func (s *shrinkState) classifyPrimitiveIntAt(idx int) (canShrink, openColLen bool) {
 	if !s.isKind(idx, ir.EvInt) {
 		return false, false

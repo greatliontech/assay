@@ -125,6 +125,12 @@ func (r *recReplay) Choice(weights []uint32) int {
 	return int(idx)
 }
 
+func (r *recReplay) LeafChoice(weights []uint32) int {
+	idx, _ := r.cur.Choice(weights)
+	r.emit(ir.ChoiceEvent(idx), LeafChoiceMeta(weights))
+	return int(idx)
+}
+
 func (r *recReplay) Bytes(minL, maxL int, alpha *ir.ByteAlphabet) []byte {
 	var a ir.ByteAlphabet
 	if alpha != nil {
@@ -351,6 +357,7 @@ func auditShrink(
 	}
 
 	seenCands := make(map[[sha256.Size]byte]int)
+	seenRejectedRealized := make(map[[sha256.Size]byte]struct{})
 	var lastEvalDig [sha256.Size]byte
 	hasLastEval := false
 	evalCalls := 0
@@ -372,12 +379,19 @@ func auditShrink(
 			if seenCands[dig] > 1 {
 				r.Fatalf("duplicate candidate evaluation: digest %x evaluated %d times", dig, seenCands[dig])
 			}
+			if _, seenReal := seenRejectedRealized[dig]; seenReal {
+				r.Fatalf("duplicate realized-tape evaluation: candidate digest %x matches already-rejected realized tape", dig)
+			}
 			if cmp := compareShrinkTapes(cand, liveIncumbent); cmp >= 0 {
 				r.Fatalf("proposed candidate shrink-order regression: compareShrinkTapes(cand, incumbent) = %d >= 0", cmp)
 			}
 			lastEvalDig = dig
 			hasLastEval = true
-			return eval(cand)
+			res := eval(cand)
+			if !res.Accepted && len(res.Realized) > 0 {
+				seenRejectedRealized[ir.TapeDigest(res.Realized)] = struct{}{}
+			}
+			return res
 		}
 	}
 
@@ -531,6 +545,10 @@ func auditTape(r shrinkFailReporter, label string, t Tape) {
 			case ir.SpanRecursive:
 				if m.kind != metaNone && m.kind != metaRecursive {
 					r.Fatalf("%s: SpanRecursive[%d] unexpected metadata kind %d", label, i, m.kind)
+				}
+			case ir.SpanCollection:
+				if m.kind != metaNone && m.kind != metaCollection {
+					r.Fatalf("%s: SpanCollection[%d] unexpected metadata kind %d", label, i, m.kind)
 				}
 			case ir.SpanSubslice:
 				if m.kind != metaNone {
@@ -1055,6 +1073,16 @@ func TestShrinkHarnessAuditorDetectsInjectedFaults(t *testing.T) {
 			name:       "push_recursive_wrong_meta",
 			tape:       Tape{Events: []ir.Event{ir.PushSpanEvent(ir.SpanRecursive, "R"), ir.PopSpanEvent()}, Meta: []EventMeta{IntMeta(0, 1, 0), {}}},
 			wantSubstr: "SpanRecursive[0] unexpected metadata kind",
+		},
+		{
+			name:       "push_collection_wrong_meta",
+			tape:       Tape{Events: []ir.Event{ir.PushSpanEvent(ir.SpanCollection, ""), ir.PopSpanEvent()}, Meta: []EventMeta{IntMeta(0, 1, 0), {}}},
+			wantSubstr: "SpanCollection[0] unexpected metadata kind",
+		},
+		{
+			name:       "push_draw_collection_meta",
+			tape:       Tape{Events: []ir.Event{ir.PushSpanEvent(ir.SpanDraw, "x"), ir.PopSpanEvent()}, Meta: []EventMeta{CollectionMeta(true), {}}},
+			wantSubstr: "unexpected metadata kind",
 		},
 		{
 			name:       "push_subslice_invalid_bounds",

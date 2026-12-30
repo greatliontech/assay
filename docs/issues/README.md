@@ -4,7 +4,6 @@ Tracked defects, vacuity hazards, scaling bottlenecks, and ergonomic consolidati
 
 | Issue | Summary | Lands |
 | :--- | :--- | :--- |
-| [shrinker-pass-order-and-dedup.md](shrinker-pass-order-and-dedup.md) | Two-tier coarse-first shrinker schedule, rejected realized-tape memoization, full-sort probes, and metadata guards | Chunk 3 |
 | [runner-check-bounds-assertshrinks-hasreached.md](runner-check-bounds-assertshrinks-hasreached.md) | `WithMaxChecks`, `WithMinChecks` floor, `MustExhaust`+`WithChecks` refusal, `AssertShrinks` hardening, `(*T).HasReached`, and `(*T).WithoutDraws` | Chunk 4 |
 | [deferred-panic-poisoning-recursive-depth-runerange.md](deferred-panic-poisoning-recursive-depth-runerange.md) | `Deferred` `sync.Once` panic poisoning, `WithMaxDepth` / `Recursive`, and `RuneRange` | Chunk 4 |
 | [makefuzz-diagnostics-and-weighted-recursion.md](makefuzz-diagnostics-and-weighted-recursion.md) | `MakeFuzz` zero drawn-value capture on failure and unweighted recursive choice blowup | Chunk 4 |

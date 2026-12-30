@@ -558,7 +558,7 @@ func Slice[E any](elem *Gen[E], min, max int, opts ...LenOption) *Gen[[]E] {
 		return newGen(func(*T) []E { return []E{} })
 	}
 	return newGen(func(t *T) []E {
-		t.pushSpan(ir.SpanCollection, "", shrink.EventMeta{})
+		t.pushSpan(ir.SpanCollection, "", shrink.CollectionMeta(false))
 		n := t.chooseLen(min, max, dist)
 		out := make([]E, n)
 		for i := range n {
@@ -587,7 +587,7 @@ func DepSlice[E any](elemFn func(*T, []E) E, min, max int, opts ...LenOption) *G
 		return newGen(func(*T) []E { return []E{} })
 	}
 	return newGen(func(t *T) []E {
-		t.pushSpan(ir.SpanCollection, "", shrink.EventMeta{})
+		t.pushSpan(ir.SpanCollection, "", shrink.CollectionMeta(false))
 		n := t.chooseLen(min, max, dist)
 		out := make([]E, 0, n)
 		for i := range n {
@@ -638,7 +638,7 @@ func buildUniqueSliceGen[E any, K comparable](
 		return newGen(func(*T) []E { return []E{} })
 	}
 	return newGen(func(t *T) []E {
-		t.pushSpan(ir.SpanCollection, "", shrink.EventMeta{})
+		t.pushSpan(ir.SpanCollection, "", shrink.CollectionMeta(true))
 		n := t.chooseLen(min, max, dist)
 		out := make([]E, 0, n)
 		seen := make(map[K]struct{}, n)
@@ -682,7 +682,7 @@ func MapOf[K comparable, V any](k *Gen[K], v *Gen[V], min, max int, opts ...LenO
 	}
 	origin := captureDiscardOrigin("mapof")
 	return newGen(func(t *T) map[K]V {
-		t.pushSpan(ir.SpanCollection, "", shrink.EventMeta{})
+		t.pushSpan(ir.SpanCollection, "", shrink.CollectionMeta(true))
 		n := t.chooseLen(min, max, dist)
 		out := make(map[K]V, n)
 		for range n {
@@ -844,7 +844,7 @@ func Sample[V any](vals ...V) *Gen[V] {
 	}
 	inst := new(byte)
 	return newGen(func(t *T) V {
-		idx := t.chooseChoice(weights, inst, false)
+		idx := t.chooseLeafChoice(weights, inst)
 		return items[idx]
 	})
 }

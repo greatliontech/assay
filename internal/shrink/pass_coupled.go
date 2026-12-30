@@ -7,7 +7,7 @@ import (
 	"github.com/greatliontech/assay/internal/ir"
 )
 
-// --- Pass 3: Coupled Equal Scalars and Alphabet-Intersection Sequences ---
+// --- Tier 2 (Fine): Coupled Equal Scalars and Alphabet-Intersection Sequences ---
 
 func (s *shrinkState) shrinkCoupledEqual() {
 	s.shrinkCoupledInts()
@@ -18,18 +18,47 @@ func (s *shrinkState) shrinkCoupledEqual() {
 	s.shrinkCoupledRunes()
 }
 
+func isCoupledScalarInt(t Tape, idx int) bool {
+	return idx >= 0 &&
+		idx < len(t.Events) &&
+		t.Events[idx].Kind == ir.EvInt &&
+		!isStructuralLenEvent(t, idx) &&
+		t.MetaAt(idx).permGroup() == 0
+}
+
+func (s *shrinkState) isCoupledEligibleInt(idx int) bool {
+	if !isCoupledScalarInt(s.best, idx) {
+		return false
+	}
+	_, inSel := s.enclosingOwnedSelectionEnd(idx)
+	return !inSel
+}
+
+func (s *shrinkState) scanNonSelectionEvents(visit func(idx int, ev ir.Event)) {
+	for i := 0; i < len(s.best.Events); i++ {
+		ev := s.best.Events[i]
+		if ev.Kind == ir.EvPushSpan {
+			if skipTo, ok := s.ownedSelectionEndAt(i); ok {
+				i = skipTo
+			}
+			continue
+		}
+		visit(i, ev)
+	}
+}
+
 func (s *shrinkState) shrinkCoupledInts() {
 	byVal := make(map[int64][]int)
 	var keys []int64
-	for i, ev := range s.best.Events {
-		if ev.Kind != ir.EvInt || isStructuralLenEvent(s.best, i) {
-			continue
+	s.scanNonSelectionEvents(func(i int, ev ir.Event) {
+		if !isCoupledScalarInt(s.best, i) {
+			return
 		}
 		if _, ok := byVal[ev.IntVal]; !ok {
 			keys = append(keys, ev.IntVal)
 		}
 		byVal[ev.IntVal] = append(byVal[ev.IntVal], i)
-	}
+	})
 	for _, val := range keys {
 		group := byVal[val]
 		if len(group) < 2 || s.used >= s.budget {
@@ -84,7 +113,7 @@ func (s *shrinkState) shrinkIntGroup(group []int) {
 	tryAll := func(v int64) bool {
 		evV := ir.IntEvent(v)
 		return s.proposeScalarGroup(group, ir.EvInt, func(idx int) (ir.Event, bool) {
-			if isStructuralLenEvent(s.best, idx) {
+			if !s.isCoupledEligibleInt(idx) {
 				return ir.Event{}, false
 			}
 			mn, mx, _ := intDomain(s.best, idx)
@@ -119,15 +148,15 @@ func (s *shrinkState) shrinkIntGroup(group []int) {
 func (s *shrinkState) shrinkCoupledUints() {
 	byVal := make(map[uint64][]int)
 	var keys []uint64
-	for i, ev := range s.best.Events {
+	s.scanNonSelectionEvents(func(i int, ev ir.Event) {
 		if ev.Kind != ir.EvUint {
-			continue
+			return
 		}
 		if _, ok := byVal[ev.UintVal]; !ok {
 			keys = append(keys, ev.UintVal)
 		}
 		byVal[ev.UintVal] = append(byVal[ev.UintVal], i)
-	}
+	})
 	for _, val := range keys {
 		group := byVal[val]
 		if len(group) < 2 || s.used >= s.budget {
@@ -212,15 +241,15 @@ func (s *shrinkState) shrinkCoupledFloats(bits uint8) {
 	}
 	byBits := make(map[uint64][]int)
 	var keys []uint64
-	for i, ev := range s.best.Events {
+	s.scanNonSelectionEvents(func(i int, ev ir.Event) {
 		if ev.Kind != kind {
-			continue
+			return
 		}
 		if _, ok := byBits[ev.UintVal]; !ok {
 			keys = append(keys, ev.UintVal)
 		}
 		byBits[ev.UintVal] = append(byBits[ev.UintVal], i)
-	}
+	})
 	for _, rawBits := range keys {
 		group := byBits[rawBits]
 		if len(group) < 2 || s.used >= s.budget {
@@ -389,16 +418,16 @@ func (s *shrinkState) coupledRunesDomain(group []int) (minL int, alpha0, shared 
 func (s *shrinkState) shrinkCoupledBytes() {
 	byVal := make(map[string][]int)
 	var keys []string
-	for i, ev := range s.best.Events {
+	s.scanNonSelectionEvents(func(i int, ev ir.Event) {
 		if ev.Kind != ir.EvBytes || len(ev.BytesVal) == 0 {
-			continue
+			return
 		}
 		k := string(ev.BytesVal)
 		if _, ok := byVal[k]; !ok {
 			keys = append(keys, k)
 		}
 		byVal[k] = append(byVal[k], i)
-	}
+	})
 	for _, key := range keys {
 		group := byVal[key]
 		if len(group) < 2 || s.used >= s.budget {
@@ -451,16 +480,16 @@ func (s *shrinkState) shrinkCoupledBytes() {
 func (s *shrinkState) shrinkCoupledRunes() {
 	byVal := make(map[string][]int)
 	var keys []string
-	for i, ev := range s.best.Events {
+	s.scanNonSelectionEvents(func(i int, ev ir.Event) {
 		if ev.Kind != ir.EvRunes || len(ev.StrVal) == 0 {
-			continue
+			return
 		}
 		k := ev.StrVal
 		if _, ok := byVal[k]; !ok {
 			keys = append(keys, k)
 		}
 		byVal[k] = append(byVal[k], i)
-	}
+	})
 	for _, key := range keys {
 		group := byVal[key]
 		if len(group) < 2 || s.used >= s.budget {
@@ -511,21 +540,21 @@ func (s *shrinkState) shrinkCoupledRunes() {
 	}
 }
 
-// --- Pass 6: Window-Capped Acyclic i < j Paired-Delta Transfers ---
+// --- Tier 3 (Normalization & Paired-Delta): Window-Capped Acyclic i < j Paired-Delta Transfers ---
 
 func (s *shrinkState) shrinkPairedDelta() {
 	var intIdxs []int
 	var uintIdxs []int
-	for i, ev := range s.best.Events {
+	s.scanNonSelectionEvents(func(i int, ev ir.Event) {
 		switch ev.Kind {
 		case ir.EvInt:
-			if !isStructuralLenEvent(s.best, i) {
+			if isCoupledScalarInt(s.best, i) {
 				intIdxs = append(intIdxs, i)
 			}
 		case ir.EvUint:
 			uintIdxs = append(uintIdxs, i)
 		}
-	}
+	})
 	for i := 0; i < len(intIdxs) && s.used < s.budget; i++ {
 		for j := i + 1; j < len(intIdxs) && j <= i+pairedDeltaWindow && s.used < s.budget; j++ {
 			s.shrinkPairDelta(intIdxs[i], intIdxs[j], ir.EvInt, -1)
@@ -541,10 +570,13 @@ func (s *shrinkState) shrinkPairedDelta() {
 }
 
 func (s *shrinkState) readOrderedU64(idx int, kind ir.EventKind) (val, mn, mx, tgt uint64, ok bool) {
-	if !s.isKind(idx, kind) || (kind == ir.EvInt && isStructuralLenEvent(s.best, idx)) {
+	if !s.isKind(idx, kind) {
 		return 0, 0, 0, 0, false
 	}
 	if kind == ir.EvInt {
+		if !s.isCoupledEligibleInt(idx) {
+			return 0, 0, 0, 0, false
+		}
 		aMn, aMx, aTgt := intDomain(s.best, idx)
 		return ir.Int64ToOrderU64(s.best.Events[idx].IntVal), ir.Int64ToOrderU64(aMn), ir.Int64ToOrderU64(aMx), ir.Int64ToOrderU64(aTgt), true
 	}

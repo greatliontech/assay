@@ -1374,7 +1374,7 @@ func TestShrinkVisitedCacheDeterminismAndIdempotencyLaw(t *testing.T) {
 	evs3[0], evs3[8], evs3[16] = ir.IntEvent(2), ir.IntEvent(2), ir.IntEvent(2)
 	res3Eq := checkedShrink(t,
 		Tape{Events: evs3, Meta: meta3},
-		Config{Budget: 3},
+		Config{Budget: 6},
 		func(cand Tape) EvalResult {
 			a, b, c := cand.Events[0].IntVal, cand.Events[8].IntVal, cand.Events[16].IntVal
 			if a == 0 && b == 0 && c == 1 {
@@ -1610,5 +1610,183 @@ func TestTargetScoreDeltaTemperatureAndAnnealLaws(t *testing.T) {
 	}
 	if hotAcc <= coldAcc || hotAcc < 300 || coldAcc > 50 {
 		t.Fatalf("AcceptAnneal hot=%d/400 cold=%d/400 failed temperature monotonicity", hotAcc, coldAcc)
+	}
+}
+
+func TestCompareSubtreesWithRefMetaStrictWeakOrderAndMetaLaws(t *testing.T) {
+	// 1. Metadata constructor and cloning laws for LeafChoiceMeta and CollectionMeta.
+	rawWts := []uint32{1, 2, 3}
+	lcm := LeafChoiceMeta(rawWts)
+	rawWts[0] = 99
+	if !lcm.IsLeafChoice() || lcm.IsUniqueCollection() || lcm.choiceWeights[0] != 1 {
+		t.Fatalf("LeafChoiceMeta failed defensive clone or predicate law: %+v", lcm)
+	}
+	bcm := ChoiceMeta([]uint32{1, 2})
+	if bcm.IsLeafChoice() || (EventMeta{}).IsLeafChoice() {
+		t.Fatalf("ChoiceMeta or zero EventMeta reported IsLeafChoice() == true")
+	}
+	ucTrue := CollectionMeta(true)
+	ucFalse := CollectionMeta(false)
+	if !ucTrue.IsUniqueCollection() || ucTrue.IsLeafChoice() || ucFalse.IsUniqueCollection() || (EventMeta{}).IsUniqueCollection() {
+		t.Fatalf("CollectionMeta uniqueness predicate law failed: true=%v false=%v", ucTrue.IsUniqueCollection(), ucFalse.IsUniqueCollection())
+	}
+
+	// 2. Logical complexity law: non-leaf ChoiceMeta preceding PushSpan(SpanBranch) contributes 0
+	//    added complexity (logicalComp == 1), whereas LeafChoiceMeta preceding PushSpan(SpanBranch)
+	//    contributes 1 complexity (logicalComp == 2).
+	nonLeafBranch := Tape{
+		Events: []ir.Event{ir.ChoiceEvent(1), ir.PushSpanEvent(ir.SpanBranch, "1"), ir.PopSpanEvent()},
+		Meta:   []EventMeta{ChoiceMeta([]uint32{1, 1}), {}, {}},
+	}
+	leafBeforeBranch := Tape{
+		Events: []ir.Event{ir.ChoiceEvent(1), ir.PushSpanEvent(ir.SpanBranch, "1"), ir.PopSpanEvent()},
+		Meta:   []EventMeta{LeafChoiceMeta([]uint32{1, 1}), {}, {}},
+	}
+	if got := computeTapeMetrics(nonLeafBranch).logicalComp; got != 1 {
+		t.Fatalf("ChoiceMeta + SpanBranch logicalComp = %d, want 1", got)
+	}
+	if got := computeTapeMetrics(leafBeforeBranch).logicalComp; got != 2 {
+		t.Fatalf("LeafChoiceMeta + SpanBranch logicalComp = %d, want 2", got)
+	}
+	if compareShrinkTapes(nonLeafBranch, leafBeforeBranch) >= 0 {
+		t.Fatalf("expected nonLeafBranch (logicalComp=1) < leafBeforeBranch (logicalComp=2)")
+	}
+
+	// 3. Strict-weak-order law on compareSubtreeMetricsWithRefMeta across heterogeneous ShrinkTo
+	//    element tapes (including shorter/longer element tapes falling back to zero EventMeta past
+	//    len(refMeta)).
+	elemA := Tape{
+		Events: []ir.Event{ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(0), ir.PopSpanEvent()},
+		Meta:   []EventMeta{{}, IntMeta(0, 20, 0), {}},
+	}
+	elemB := Tape{
+		Events: []ir.Event{ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(10), ir.PopSpanEvent()},
+		Meta:   []EventMeta{{}, IntMeta(0, 20, 10), {}},
+	}
+	// Demonstrate why asymmetric compareShrinkTapes cannot be passed to SortStableFunc on DepSlice:
+	if compareShrinkTapes(elemA, elemB) <= 0 || compareShrinkTapes(elemB, elemA) <= 0 {
+		t.Fatalf("expected asymmetric compareShrinkTapes cycle on heterogeneous ShrinkTo targets")
+	}
+
+	corpus := []Tape{
+		elemA,
+		elemB,
+		{
+			Events: []ir.Event{ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(5), ir.PopSpanEvent()},
+			Meta:   []EventMeta{{}, IntMeta(0, 20, 20), {}},
+		},
+		{
+			Events: []ir.Event{ir.PushSpanEvent(ir.SpanElement, ""), ir.IntEvent(5), ir.BoolEvent(true), ir.PopSpanEvent()},
+			Meta:   []EventMeta{{}, IntMeta(0, 20, 5), {}, {}},
+		},
+		{
+			Events: []ir.Event{ir.PushSpanEvent(ir.SpanElement, ""), ir.PopSpanEvent()},
+			Meta:   []EventMeta{{}, {}},
+		},
+	}
+	metrics := make([]tapeMetrics, len(corpus))
+	for i, sub := range corpus {
+		metrics[i] = computeTapeMetrics(sub)
+	}
+	for _, ref := range [][]EventMeta{elemA.Meta, elemB.Meta, {}, nil} {
+		for i, a := range corpus {
+			if c := compareSubtreeMetricsWithRefMeta(a, a, metrics[i], metrics[i], ref); c != 0 {
+				t.Fatalf("irreflexivity violated at %d: cmp(a, a) = %d", i, c)
+			}
+			for j, b := range corpus {
+				cab := compareSubtreeMetricsWithRefMeta(a, b, metrics[i], metrics[j], ref)
+				cba := compareSubtreeMetricsWithRefMeta(b, a, metrics[j], metrics[i], ref)
+				if cab != -cba {
+					t.Fatalf("antisymmetry violated (%d, %d): cmp(a,b)=%d cmp(b,a)=%d", i, j, cab, cba)
+				}
+				for k, c := range corpus {
+					cbc := compareSubtreeMetricsWithRefMeta(b, c, metrics[j], metrics[k], ref)
+					cac := compareSubtreeMetricsWithRefMeta(a, c, metrics[i], metrics[k], ref)
+					if cab < 0 && cbc < 0 && cac >= 0 {
+						t.Fatalf("transitivity violated (%d, %d, %d): %d, %d -> %d", i, j, k, cab, cbc, cac)
+					}
+					if cab == 0 && cbc == 0 && cac != 0 {
+						t.Fatalf("incomparability transitivity violated (%d, %d, %d): %d", i, j, k, cac)
+					}
+				}
+			}
+		}
+	}
+
+	// 4. Coarse Step 5 snap-back continuation laws on EvUint, EvFloat32, and EvFloat64:
+	//    when the 1-probe target check accepts and snaps Recorded back to bestDigest,
+	//    shrinkPrimitivesCoarse immediately continues local bisection on Trial #2 before
+	//    moving on to a trailing EvBool.
+	snapUint := checkedShrinkOpts(t, Tape{
+		Events: []ir.Event{ir.UintEvent(10), ir.BoolEvent(true)},
+		Meta:   []EventMeta{UintMeta(0, 20, 0), {}},
+	}, Config{Budget: 2}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+		u, b := cand.Events[0].UintVal, cand.Events[1].BoolVal
+		if u == 0 && b {
+			return EvalResult{
+				Accepted: true,
+				Recorded: Tape{
+					Events: []ir.Event{ir.UintEvent(10), ir.BoolEvent(true)},
+					Meta:   []EventMeta{UintMeta(0, 20, 0), {}},
+				},
+			}
+		}
+		if u >= 5 && b {
+			return EvalResult{Accepted: true, Recorded: cand}
+		}
+		return EvalResult{}
+	})
+	if snapUint.Best.Events[0].UintVal != 5 {
+		t.Fatalf("EvUint snap-back did not continue bisection on trial 2: got %d, want 5", snapUint.Best.Events[0].UintVal)
+	}
+
+	loF32, hiF32, _ := ir.Float32RangeBounds(0, 8, 0)
+	snapF32 := checkedShrinkOpts(t, Tape{
+		Events: []ir.Event{ir.Float32Event(8.0), ir.BoolEvent(true)},
+		Meta:   []EventMeta{FloatMeta(0, loF32, hiF32), {}},
+	}, Config{Budget: 2}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+		f := math.Float32frombits(uint32(cand.Events[0].UintVal))
+		b := cand.Events[1].BoolVal
+		if f == 0 && b {
+			return EvalResult{
+				Accepted: true,
+				Recorded: Tape{
+					Events: []ir.Event{ir.Float32Event(8.0), ir.BoolEvent(true)},
+					Meta:   []EventMeta{FloatMeta(0, loF32, hiF32), {}},
+				},
+			}
+		}
+		if f >= 1.0 && b {
+			return EvalResult{Accepted: true, Recorded: cand}
+		}
+		return EvalResult{}
+	})
+	if got := math.Float32frombits(uint32(snapF32.Best.Events[0].UintVal)); got >= 8.0 {
+		t.Fatalf("EvFloat32 snap-back did not continue bisection on trial 2: got %v < 8.0 expected", got)
+	}
+
+	loF64, hiF64, _ := ir.Float64RangeBounds(0, 8, 0)
+	snapF64 := checkedShrinkOpts(t, Tape{
+		Events: []ir.Event{ir.Float64Event(8.0), ir.BoolEvent(true)},
+		Meta:   []EventMeta{FloatMeta(0, loF64, hiF64), {}},
+	}, Config{Budget: 2}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+		f := math.Float64frombits(cand.Events[0].UintVal)
+		b := cand.Events[1].BoolVal
+		if f == 0 && b {
+			return EvalResult{
+				Accepted: true,
+				Recorded: Tape{
+					Events: []ir.Event{ir.Float64Event(8.0), ir.BoolEvent(true)},
+					Meta:   []EventMeta{FloatMeta(0, loF64, hiF64), {}},
+				},
+			}
+		}
+		if f >= 1.0 && b {
+			return EvalResult{Accepted: true, Recorded: cand}
+		}
+		return EvalResult{}
+	})
+	if got := math.Float64frombits(snapF64.Best.Events[0].UintVal); got >= 8.0 {
+		t.Fatalf("EvFloat64 snap-back did not continue bisection on trial 2: got %v < 8.0 expected", got)
 	}
 }

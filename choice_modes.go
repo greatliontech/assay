@@ -124,9 +124,19 @@ func (t *T) recordEvent(ev ir.Event, meta shrink.EventMeta) {
 }
 
 func (t *T) recordChoiceEvent(chosen uint64, weights []uint32) {
+	t.recordChoiceEventWithMeta(chosen, weights, false)
+}
+
+func (t *T) recordChoiceEventWithMeta(chosen uint64, weights []uint32, isLeaf bool) {
 	t.mu.Lock()
 	if t.recordMeta {
-		t.tape.Record(ir.ChoiceEvent(chosen), shrink.ChoiceMeta(weights))
+		var meta shrink.EventMeta
+		if isLeaf {
+			meta = shrink.LeafChoiceMeta(weights)
+		} else {
+			meta = shrink.ChoiceMeta(weights)
+		}
+		t.tape.Record(ir.ChoiceEvent(chosen), meta)
 	} else {
 		t.tape.RecordBare(ir.ChoiceEvent(chosen))
 	}
@@ -675,11 +685,19 @@ func (t *T) walkChooseChoice(weights []uint32, mask []bool, recDepth int) (uint6
 	return t.walk.ChooseChoice(t.choiceScratch, mask, recDepth, choicetree.DefaultMaxRecDepth)
 }
 
+func (t *T) chooseLeafChoice(weights []uint32, swarmInstID *byte) uint64 {
+	return t.chooseChoiceCore(weights, weights, swarmInstID, false, false, true)
+}
+
 func (t *T) chooseChoice(weights []uint32, swarmInstID *byte, isRecursiveBranch bool) uint64 {
-	return t.chooseChoiceWithSwarm(weights, weights, swarmInstID, false, isRecursiveBranch)
+	return t.chooseChoiceCore(weights, weights, swarmInstID, false, isRecursiveBranch, false)
 }
 
 func (t *T) chooseChoiceWithSwarm(weights, swarmWeights []uint32, swarmInstID *byte, forceSwarm, isRecursiveBranch bool) uint64 {
+	return t.chooseChoiceCore(weights, swarmWeights, swarmInstID, forceSwarm, isRecursiveBranch, false)
+}
+
+func (t *T) chooseChoiceCore(weights, swarmWeights []uint32, swarmInstID *byte, forceSwarm, isRecursiveBranch, isLeaf bool) uint64 {
 	t.closePrologue()
 	firstPos, posArms := ir.PositiveArms(weights)
 	if posArms == 0 {
@@ -723,7 +741,7 @@ func (t *T) chooseChoiceWithSwarm(weights, swarmWeights []uint32, swarmInstID *b
 	case modeMakeFuzz:
 		return t.fuzz.chooseChoice(weights)
 	}
-	t.recordChoiceEvent(chosen, weights)
+	t.recordChoiceEventWithMeta(chosen, weights, isLeaf)
 	return chosen
 }
 

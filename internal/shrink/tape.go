@@ -22,6 +22,7 @@ type metaKind uint8
 const (
 	metaNone metaKind = iota
 	metaRecursive
+	metaCollection
 	metaSubslice
 	metaPermSlice
 	metaInt
@@ -52,6 +53,16 @@ type EventMeta struct {
 // in-memory *Gen[V] identity genID (0 if absent).
 func RecursiveMeta(genID uintptr) EventMeta {
 	return EventMeta{lo: uint64(genID), kind: metaRecursive}
+}
+
+// CollectionMeta constructs EventMeta for a SpanCollection PushSpan, recording
+// whether child elements enforce unique keys.
+func CollectionMeta(uniqueElems bool) EventMeta {
+	var aux uint32
+	if uniqueElems {
+		aux = 1
+	}
+	return EventMeta{aux: aux, kind: metaCollection}
 }
 
 // SubsliceMeta constructs EventMeta for a SpanSubslice PushSpan over a source
@@ -117,11 +128,23 @@ func FloatMeta(flags ir.FloatFlags, minRank, maxRank uint64) EventMeta {
 	}
 }
 
-// ChoiceMeta constructs EventMeta for an EvChoice event, defensively cloning
-// weights so caller scratch buffers never alias recorded metadata.
+// ChoiceMeta constructs EventMeta for a branch-capable EvChoice event,
+// defensively cloning weights so caller scratch buffers never alias recorded
+// metadata.
 func ChoiceMeta(weights []uint32) EventMeta {
 	return EventMeta{
 		choiceWeights: slices.Clone(weights),
+		kind:          metaChoice,
+	}
+}
+
+// LeafChoiceMeta constructs EventMeta for a terminal leaf EvChoice event that
+// has no paired SpanBranch, defensively cloning weights so caller scratch
+// buffers never alias recorded metadata.
+func LeafChoiceMeta(weights []uint32) EventMeta {
+	return EventMeta{
+		choiceWeights: slices.Clone(weights),
+		aux:           1,
 		kind:          metaChoice,
 	}
 }
@@ -154,6 +177,25 @@ func (m EventMeta) GenID() uintptr {
 		return 0
 	}
 	return uintptr(m.lo)
+}
+
+// IsUniqueCollection reports whether m marks a SpanCollection whose elements
+// enforce key uniqueness.
+func (m EventMeta) IsUniqueCollection() bool {
+	return m.kind == metaCollection && m.aux != 0
+}
+
+// IsLeafChoice reports whether m marks a terminal leaf EvChoice event with no
+// paired SpanBranch.
+func (m EventMeta) IsLeafChoice() bool {
+	return m.kind == metaChoice && m.aux != 0
+}
+
+func (m EventMeta) permGroup() uint32 {
+	if m.kind != metaInt {
+		return 0
+	}
+	return m.aux
 }
 
 func selectionMetaBounds(m EventMeta, want metaKind) (minLen, maxLen, n int, ok bool) {
@@ -473,11 +515,13 @@ type tapeMetrics struct {
 	spans       []spanMetric
 }
 
-func isBranchChoice(events []ir.Event, i int) bool {
-	return events[i].Kind == ir.EvChoice &&
-		i+1 < len(events) &&
-		events[i+1].Kind == ir.EvPushSpan &&
-		events[i+1].SpanKind == ir.SpanBranch
+func isBranchChoice(t Tape, i int) bool {
+	return i >= 0 &&
+		i+1 < len(t.Events) &&
+		t.Events[i].Kind == ir.EvChoice &&
+		!t.MetaAt(i).IsLeafChoice() &&
+		t.Events[i+1].Kind == ir.EvPushSpan &&
+		t.Events[i+1].SpanKind == ir.SpanBranch
 }
 
 func isOwnedSubsliceSpan(t Tape, i, bodyEnd int) bool {
@@ -565,7 +609,7 @@ func computeTapeMetricsInto(t Tape, closeBuf []int, spanBuf []spanMetric) tapeMe
 				}
 			}
 		default:
-			if ev.Kind == ir.EvChoice && isBranchChoice(t.Events, i) {
+			if ev.Kind == ir.EvChoice && isBranchChoice(t, i) {
 				continue
 			}
 			totalComp++
@@ -602,9 +646,9 @@ func eventKindOrderRank(k ir.EventKind) uint8 {
 // compareShrinkTapes evaluates the canonical stateless four-tier shrink order
 // of candidate a against incumbent b (evaluated against b's slot metadata):
 //  1. Total SpanRecursive count.
-//  2. Logical choice-tape complexity (non-PopSpan events, treating EvChoice
-//     immediately preceding PushSpan(SpanBranch) as 0 added complexity and each
-//     metadata-owned SpanSubslice subtree as 1).
+//  2. Logical choice-tape complexity (non-PopSpan events, treating non-leaf
+//     EvChoice immediately preceding PushSpan(SpanBranch) as 0 added complexity
+//     and each metadata-owned SpanSubslice subtree as 1).
 //  3. Left-to-right shared-prefix event and subtree order under incumbent b.Meta
 //     (PopSpan < PushSpan < Bool < Int < Uint < Float32 < Float64 < Choice < Bytes < Runes,
 //     shortlex (SpanKind, len(Tag), Tag) PushSpan tags, and matching PushSpan
@@ -616,6 +660,28 @@ func compareShrinkTapes(a, b Tape) int {
 	var spansA, spansB [32]spanMetric
 	mA := computeTapeMetricsInto(a, closeA[:0], spansA[:0])
 	mB := computeTapeMetricsInto(b, closeB[:0], spansB[:0])
+	return compareTapeMetricsAndEvents(a, b, mA, mB, b.MetaAt)
+}
+
+func refMetaAt(refMeta []EventMeta, i int) EventMeta {
+	if i >= 0 && i < len(refMeta) {
+		return refMeta[i]
+	}
+	return EventMeta{}
+}
+
+// compareSubtreeMetricsWithRefMeta evaluates the four-tier subtree order of a
+// against b from precomputed tapeMetrics using a single fixed reference
+// EventMeta slice (falling back to zero EventMeta out of range), forming a
+// strict weak order safe for full-sort probes even when collection elements
+// carry heterogeneous slot targets.
+func compareSubtreeMetricsWithRefMeta(a, b Tape, mA, mB tapeMetrics, refMeta []EventMeta) int {
+	return compareTapeMetricsAndEvents(a, b, mA, mB, func(i int) EventMeta {
+		return refMetaAt(refMeta, i)
+	})
+}
+
+func compareTapeMetricsAndEvents(a, b Tape, mA, mB tapeMetrics, metaAt func(int) EventMeta) int {
 	if c := cmp.Or(
 		cmp.Compare(mA.recCount, mB.recCount),
 		cmp.Compare(mA.logicalComp, mB.logicalComp),
@@ -624,7 +690,7 @@ func compareShrinkTapes(a, b Tape) int {
 	}
 	limit := min(len(a.Events), len(b.Events))
 	for i := range limit {
-		if c := compareEvents(a.Events[i], b.Events[i], b.MetaAt(i)); c != 0 {
+		if c := compareEvents(a.Events[i], b.Events[i], metaAt(i)); c != 0 {
 			return c
 		}
 		if a.Events[i].Kind == ir.EvPushSpan {
