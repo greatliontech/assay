@@ -16,9 +16,9 @@ import (
 // diagnostic message when they differ.
 type Diff[V any] func(got, want V) string
 
-// ErrDiff compares got against want, returning "" when the errors match and a
-// non-empty diagnostic message when they differ.
-type ErrDiff func(got, want error) string
+// ErrDiff aliases [Diff] for error values, returning "" when got and want
+// match and a non-empty diagnostic message when they differ.
+type ErrDiff = Diff[error]
 
 // Equal returns a [Diff] comparing comparable values with Go's == operator.
 func Equal[V comparable]() Diff[V] {
@@ -253,6 +253,26 @@ func SlicesEqual[E comparable]() Diff[[]E] {
 			return ""
 		}
 		return fmt.Sprintf("got %#v, want %#v", got, want)
+	}
+}
+
+// SliceDiff returns a [Diff] comparing slices element-by-element with elem.
+// Nil and empty slices compare equal. SliceDiff checks slice lengths first
+// without invoking elem on length mismatch, compares elements in ascending
+// index order 0 <= i < len(got), and panics if elem is nil.
+func SliceDiff[E any](elem Diff[E]) Diff[[]E] {
+	requireDiff("SliceDiff", elem)
+	return func(got, want []E) string {
+		if len(got) != len(want) {
+			return fmt.Sprintf("slice length mismatch: got len %d (%#v), want len %d (%#v)",
+				len(got), got, len(want), want)
+		}
+		for i := range got {
+			if d := elem(got[i], want[i]); d != "" {
+				return fmt.Sprintf("index %d mismatch: %s", i, d)
+			}
+		}
+		return ""
 	}
 }
 
@@ -654,17 +674,17 @@ func DecodeNoPanic[V any](gen *assay.Gen[V], c Codec[V]) func(*assay.T) {
 	}
 }
 
-// Differential returns a property comparing a function under test sut against a
-// reference implementation ref over inputs drawn from gen. Each trial checks
-// errDiff(gotErr, wantErr) == "" and, when both errors are nil, checks
-// valDiff(gotOut, wantOut) == "". Differential panics if gen, sut, ref,
-// valDiff, or errDiff is nil.
+// Differential returns a property comparing a single-return function under test
+// sut against a reference implementation ref over inputs drawn from gen. Each
+// trial checks diff(sut(in), ref(in)) == "". Because [ErrDiff] aliases [Diff]
+// for error values, Differential also compares error-only functions
+// func(In) error directly with an [ErrDiff]. Differential panics if gen, sut,
+// ref, or diff is nil.
 func Differential[In, Out any](
 	gen *assay.Gen[In],
-	sut func(In) (Out, error),
-	ref func(In) (Out, error),
-	valDiff Diff[Out],
-	errDiff ErrDiff,
+	sut func(In) Out,
+	ref func(In) Out,
+	diff Diff[Out],
 ) func(*assay.T) {
 	requireGen("Differential", gen)
 	if sut == nil {
@@ -673,20 +693,50 @@ func Differential[In, Out any](
 	if ref == nil {
 		panic("law: Differential requires non-nil ref callback")
 	}
-	requireDiff("Differential", valDiff)
+	requireDiff("Differential", diff)
+	return func(t *assay.T) {
+		in := gen.Draw(t, "in")
+		gotOut := sut(in)
+		wantOut := ref(in)
+		if d := diff(gotOut, wantOut); d != "" {
+			t.Fatalf("Differential: output mismatch on %#v: %s", in, d)
+		}
+	}
+}
+
+// DifferentialErr returns a property comparing an error-returning function
+// under test sut against a reference implementation ref over inputs drawn from
+// gen. Each trial checks errDiff(gotErr, wantErr) == "" and, when both errors
+// are nil, checks valDiff(gotOut, wantOut) == "". DifferentialErr panics if
+// gen, sut, ref, valDiff, or errDiff is nil.
+func DifferentialErr[In, Out any](
+	gen *assay.Gen[In],
+	sut func(In) (Out, error),
+	ref func(In) (Out, error),
+	valDiff Diff[Out],
+	errDiff ErrDiff,
+) func(*assay.T) {
+	requireGen("DifferentialErr", gen)
+	if sut == nil {
+		panic("law: DifferentialErr requires non-nil sut callback")
+	}
+	if ref == nil {
+		panic("law: DifferentialErr requires non-nil ref callback")
+	}
+	requireDiff("DifferentialErr", valDiff)
 	if errDiff == nil {
-		panic("law: Differential requires non-nil ErrDiff")
+		panic("law: DifferentialErr requires non-nil ErrDiff")
 	}
 	return func(t *assay.T) {
 		in := gen.Draw(t, "in")
 		gotOut, gotErr := sut(in)
 		wantOut, wantErr := ref(in)
 		if ed := errDiff(gotErr, wantErr); ed != "" {
-			t.Fatalf("Differential: error mismatch on %#v: %s", in, ed)
+			t.Fatalf("DifferentialErr: error mismatch on %#v: %s", in, ed)
 		}
 		if gotErr == nil && wantErr == nil {
 			if vd := valDiff(gotOut, wantOut); vd != "" {
-				t.Fatalf("Differential: value mismatch on %#v: %s", in, vd)
+				t.Fatalf("DifferentialErr: value mismatch on %#v: %s", in, vd)
 			}
 		}
 	}
@@ -828,44 +878,45 @@ func JoinSemilattice[V any](gen *assay.Gen[V], join func(V, V) V, diff Diff[V]) 
 	}
 }
 
-// Fault describes a named single-fault mutation and expected validation error
-// for [SingleFault].
-type Fault[V any] struct {
-	// Name identifies the fault arm in diagnostics and [assay.T.Event] telemetry.
+// Fault describes a named single-fault mutation of a valid baseline value V
+// and its expected non-baseline evaluation outcome R for [SingleFault].
+type Fault[V, R any] struct {
+	// Name identifies the fault arm in diagnostics, [assay.T.RequireReached] gates, and [assay.T.Event] telemetry.
 	Name string
 	// Pre reports whether the fault applies to a valid baseline value (nil means always eligible).
 	Pre func(V) bool
 	// Apply returns a faulted copy of a valid baseline value without mutating shared baseline state in place.
 	Apply func(*assay.T, V) V
-	// Want specifies the expected validation error compared against got via [ErrDiff].
-	Want error
+	// Want specifies the expected evaluation outcome compared against got via [Diff].
+	Want R
 }
 
-// SingleFault returns a property verifying paired valid-baseline acceptance and
-// single-fault rejection for validate over baselines drawn from gen. Each trial
+// SingleFault returns a property verifying paired valid-baseline agreement and
+// single-fault attribution for eval over baselines drawn from gen. Each trial
 // registers every declared fault Name via [assay.T.RequireReached] in the
-// pre-draw prologue, requires validate(v) == nil on the baseline value,
+// pre-draw prologue, requires diff(eval(v), clean) == "" on the baseline value,
 // discards the trial via [assay.T.Discard] when no fault satisfies
 // Pre == nil || Pre(v), selects one eligible fault over fixed full-slice arm
 // indices with zero-weight masking on ineligible faults, records
-// [assay.T.Event] with the chosen fault Name, and requires validate(faulted) to
-// return a non-nil error satisfying errDiff(gotErr, fault.Want) == "".
-// SingleFault clones faults at construction and panics on nil gen, nil
-// validate, nil errDiff, empty faults, empty or invalid UTF-8 Fault.Name,
-// duplicate Fault.Name, nil Fault.Apply, or nil Fault.Want.
-func SingleFault[V any](
+// [assay.T.Event] with the chosen fault Name, and evaluates got := eval(faulted),
+// failing first if diff(got, clean) == "" and otherwise if
+// diff(got, fault.Want) != "". SingleFault clones faults at construction,
+// validates structural preconditions first (panicking on nil gen, nil eval, nil
+// diff, empty faults, empty or invalid UTF-8 Fault.Name, duplicate Fault.Name,
+// or nil Fault.Apply), and then panics if any Fault satisfies
+// diff(fault.Want, clean) == "".
+func SingleFault[V, R any](
 	gen *assay.Gen[V],
-	validate func(V) error,
-	errDiff ErrDiff,
-	faults ...Fault[V],
+	eval func(V) R,
+	clean R,
+	diff Diff[R],
+	faults []Fault[V, R],
 ) func(*assay.T) {
 	requireGen("SingleFault", gen)
-	if validate == nil {
-		panic("law: SingleFault requires non-nil validate callback")
+	if eval == nil {
+		panic("law: SingleFault requires non-nil eval callback")
 	}
-	if errDiff == nil {
-		panic("law: SingleFault requires non-nil ErrDiff")
-	}
+	requireDiff("SingleFault", diff)
 	if len(faults) == 0 {
 		panic("law: SingleFault requires at least one Fault")
 	}
@@ -883,16 +934,18 @@ func SingleFault[V any](
 		if f.Apply == nil {
 			panic("law: SingleFault requires non-nil Fault.Apply")
 		}
-		if f.Want == nil {
-			panic("law: SingleFault requires non-nil Fault.Want")
-		}
 		faultNames[i] = f.Name
+	}
+	for _, f := range fs {
+		if diff(f.Want, clean) == "" {
+			panic("law: SingleFault Fault.Want matches clean baseline: " + f.Name)
+		}
 	}
 	return func(t *assay.T) {
 		t.RequireReached(faultNames...)
 		v := gen.Draw(t, "baseline")
-		if err := validate(v); err != nil {
-			t.Fatalf("SingleFault: baseline validate(%#v) failed: %v", v, err)
+		if bd := diff(eval(v), clean); bd != "" {
+			t.Fatalf("SingleFault: baseline eval(%#v) mismatch: %s", v, bd)
 		}
 		alts := make([]assay.WeightedAlt[V], len(fs))
 		anyEligible := false
@@ -914,12 +967,13 @@ func SingleFault[V any](
 		faulted := assay.Weighted(alts...).Draw(t, "fault")
 		f := fs[chosenIdx]
 		t.Event(f.Name)
-		gotErr := validate(faulted)
-		if gotErr == nil {
-			t.Fatalf("SingleFault (%s): validate(%#v) succeeded, want error matching %v", f.Name, faulted, f.Want)
+		got := eval(faulted)
+		if diff(got, clean) == "" {
+			t.Fatalf("SingleFault (%s): eval(%#v) matched clean baseline %#v, want %#v",
+				f.Name, faulted, clean, f.Want)
 		}
-		if ed := errDiff(gotErr, f.Want); ed != "" {
-			t.Fatalf("SingleFault (%s): validate(%#v) error mismatch: %s", f.Name, faulted, ed)
+		if d := diff(got, f.Want); d != "" {
+			t.Fatalf("SingleFault (%s): eval(%#v) outcome mismatch: %s", f.Name, faulted, d)
 		}
 	}
 }

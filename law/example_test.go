@@ -139,6 +139,33 @@ func (e *exampleTB) close() {
 	}
 }
 
+type exampleSpan struct {
+	name string
+	tags []string
+}
+
+func (a exampleSpan) Equal(b exampleSpan) bool {
+	return a.name == b.name && slices.Equal(a.tags, b.tags)
+}
+
+func ExampleSliceDiff() {
+	diff := law.SliceDiff(law.Equaler[exampleSpan]())
+
+	sameEmpty := diff(nil, []exampleSpan{})
+	sameItems := diff(
+		[]exampleSpan{{name: "auth", tags: []string{"v1", "prod"}}},
+		[]exampleSpan{{name: "auth", tags: []string{"v1", "prod"}}},
+	)
+	diffItem := diff(
+		[]exampleSpan{{name: "auth", tags: []string{"v1"}}, {name: "db", tags: []string{"ro"}}},
+		[]exampleSpan{{name: "auth", tags: []string{"v1"}}, {name: "db", tags: []string{"rw"}}},
+	)
+
+	fmt.Println(sameEmpty == "", sameItems == "", diffItem != "")
+	// Output:
+	// true true true
+}
+
 func ExampleRoundTrip() {
 	// In a real test, pass t (*testing.T).
 	tb := newExampleTB("ExampleRoundTrip")
@@ -262,6 +289,47 @@ func ExampleDifferential() {
 	tb := newExampleTB("ExampleDifferential")
 	defer tb.close()
 
+	fastIsqrt := func(n int) int {
+		if n < 2 {
+			return n
+		}
+		lo, hi := 1, n/2
+		for lo < hi {
+			mid := lo + (hi-lo+1)/2
+			if mid <= n/mid {
+				lo = mid
+			} else {
+				hi = mid - 1
+			}
+		}
+		return lo
+	}
+	refIsqrt := func(n int) int {
+		r := 0
+		for r+1 <= n/(r+1) {
+			r++
+		}
+		return r
+	}
+
+	prop := law.Differential(
+		assay.Range(0, 1000),
+		fastIsqrt,
+		refIsqrt,
+		law.Equal[int](),
+	)
+	stats := assay.Check(tb, prop, assay.WithChecks(50), assay.WithSeed(1), assay.WithEnv(nil))
+
+	fmt.Println("failed:", tb.Failed(), "checks:", stats.Checks)
+	// Output:
+	// failed: false checks: 50
+}
+
+func ExampleDifferentialErr() {
+	// In a real test, pass t (*testing.T).
+	tb := newExampleTB("ExampleDifferentialErr")
+	defer tb.close()
+
 	errNegative := errors.New("negative input")
 	fastIsqrt := func(n int) (int, error) {
 		if n < 0 {
@@ -292,7 +360,7 @@ func ExampleDifferential() {
 		return r, nil
 	}
 
-	prop := law.Differential(
+	prop := law.DifferentialErr(
 		assay.Range(-20, 1000),
 		fastIsqrt,
 		refIsqrt,
@@ -386,34 +454,37 @@ func ExampleSingleFault() {
 	prop := law.SingleFault(
 		cfgGen,
 		validateEndpoint,
+		nil,
 		law.ErrIs(errEmptyHost, errInvalidPort, errNegativeRetries),
-		law.Fault[endpointConfig]{
-			Name: "empty-host",
-			Apply: func(_ *assay.T, cfg endpointConfig) endpointConfig {
-				cfg.Host = ""
-				return cfg
+		[]law.Fault[endpointConfig, error]{
+			{
+				Name: "empty-host",
+				Apply: func(_ *assay.T, cfg endpointConfig) endpointConfig {
+					cfg.Host = ""
+					return cfg
+				},
+				Want: errEmptyHost,
 			},
-			Want: errEmptyHost,
-		},
-		law.Fault[endpointConfig]{
-			Name: "port-out-of-range",
-			Apply: func(t *assay.T, cfg endpointConfig) endpointConfig {
-				cfg.Port = assay.OneOf(
-					assay.Range(-100, 0),
-					assay.Range(65536, 70000),
-				).Draw(t, "bad_port")
-				return cfg
+			{
+				Name: "port-out-of-range",
+				Apply: func(t *assay.T, cfg endpointConfig) endpointConfig {
+					cfg.Port = assay.OneOf(
+						assay.Range(-100, 0),
+						assay.Range(65536, 70000),
+					).Draw(t, "bad_port")
+					return cfg
+				},
+				Want: errInvalidPort,
 			},
-			Want: errInvalidPort,
-		},
-		law.Fault[endpointConfig]{
-			Name: "negative-retries",
-			Pre:  func(cfg endpointConfig) bool { return cfg.MaxRetries > 0 },
-			Apply: func(_ *assay.T, cfg endpointConfig) endpointConfig {
-				cfg.MaxRetries = -cfg.MaxRetries
-				return cfg
+			{
+				Name: "negative-retries",
+				Pre:  func(cfg endpointConfig) bool { return cfg.MaxRetries > 0 },
+				Apply: func(_ *assay.T, cfg endpointConfig) endpointConfig {
+					cfg.MaxRetries = -cfg.MaxRetries
+					return cfg
+				},
+				Want: errNegativeRetries,
 			},
-			Want: errNegativeRetries,
 		},
 	)
 	stats := assay.Check(
@@ -427,4 +498,61 @@ func ExampleSingleFault() {
 	fmt.Println("failed:", tb.Failed(), "checks:", stats.Checks)
 	// Output:
 	// failed: false checks: 60
+}
+
+func ExampleSingleFault_diagnosticCodes() {
+	// In a real test, pass t (*testing.T).
+	tb := newExampleTB("ExampleSingleFault_diagnosticCodes")
+	defer tb.close()
+
+	type ruleSpec struct {
+		Name   string
+		Weight int
+	}
+	lintRule := func(r ruleSpec) []string {
+		var codes []string
+		if r.Name == "" {
+			codes = append(codes, "E_EMPTY_NAME")
+		}
+		if r.Weight <= 0 {
+			codes = append(codes, "E_NON_POSITIVE_WEIGHT")
+		}
+		return codes
+	}
+	ruleGen := assay.Custom(func(t *assay.T) ruleSpec {
+		return ruleSpec{
+			Name:   assay.String(1, 10, assay.ASCII()).Draw(t, "name"),
+			Weight: assay.Range(1, 100).Draw(t, "weight"),
+		}
+	})
+
+	prop := law.SingleFault(
+		ruleGen,
+		lintRule,
+		nil,
+		law.SlicesEqual[string](),
+		[]law.Fault[ruleSpec, []string]{
+			{
+				Name: "empty-name",
+				Apply: func(_ *assay.T, r ruleSpec) ruleSpec {
+					r.Name = ""
+					return r
+				},
+				Want: []string{"E_EMPTY_NAME"},
+			},
+			{
+				Name: "non-positive-weight",
+				Apply: func(t *assay.T, r ruleSpec) ruleSpec {
+					r.Weight = assay.Range(-20, 0).Draw(t, "bad_weight")
+					return r
+				},
+				Want: []string{"E_NON_POSITIVE_WEIGHT"},
+			},
+		},
+	)
+	stats := assay.Check(tb, prop, assay.WithChecks(40), assay.WithSeed(1), assay.WithEnv(nil))
+
+	fmt.Println("failed:", tb.Failed(), "checks:", stats.Checks)
+	// Output:
+	// failed: false checks: 40
 }

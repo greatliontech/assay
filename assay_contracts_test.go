@@ -1854,10 +1854,10 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 
 	wantLawExports := []string{
 		"Associative", "Bijection", "BijectionRoundTrip", "BytesEqual", "Canonical", "Codec", "Commutative",
-		"DecodeNoPanic", "Diff", "Differential", "Equal", "Equaler",
+		"DecodeNoPanic", "Diff", "Differential", "DifferentialErr", "Equal", "Equaler",
 		"ErrClass", "ErrDiff", "ErrIs", "ErrPresence", "Fault",
 		"Idempotent", "JoinSemilattice", "OrderPreserving", "PrefixCodec", "PrefixFree",
-		"RoundTrip", "SingleFault", "SlicesEqual", "TotalOrder", "TrailingGarbageRefused",
+		"RoundTrip", "SingleFault", "SliceDiff", "SlicesEqual", "TotalOrder", "TrailingGarbageRefused",
 		"TruncatedRefused",
 	}
 	slices.Sort(wantLawExports)
@@ -1999,9 +1999,26 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 	}); err != nil {
 		return err
 	}
+	diffNamed := lawScope.Lookup("Diff").Type().(*types.Named)
+	wantErrDiff, err := types.Instantiate(nil, diffNamed, []types.Type{errTyp}, false)
+	if err != nil {
+		return fmt.Errorf("instantiate law.Diff[error]: %w", err)
+	}
+	errDiffTN, ok := lawScope.Lookup("ErrDiff").(*types.TypeName)
+	if !ok || !errDiffTN.IsAlias() || !types.Identical(errDiffTN.Type(), wantErrDiff) {
+		return fmt.Errorf("REQ-law-diffs: law.ErrDiff must be type alias = Diff[error], got alias=%v type=%v",
+			ok && errDiffTN.IsAlias(), lawScope.Lookup("ErrDiff").Type())
+	}
+	if al, isAl := errDiffTN.Type().(*types.Alias); isAl && al.TypeParams() != nil {
+		return fmt.Errorf("REQ-law-diffs: law.ErrDiff alias must be non-generic, got %d type params", al.TypeParams().Len())
+	}
+
 	assayTPtr := types.NewPointer(assayScope.Lookup("T").Type())
 	faultNamed := lawScope.Lookup("Fault").Type().(*types.Named)
-	faultV := faultNamed.TypeParams().At(0)
+	if faultNamed.TypeParams().Len() != 2 {
+		return fmt.Errorf("REQ-law-faults: law.Fault type params = %d, want 2", faultNamed.TypeParams().Len())
+	}
+	faultV, faultR := faultNamed.TypeParams().At(0), faultNamed.TypeParams().At(1)
 	if err := checkExactStructFields("REQ-law-faults: law.Fault", faultNamed.Underlying().(*types.Struct), []struct {
 		name string
 		typ  types.Type
@@ -2009,7 +2026,7 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		{"Name", types.Typ[types.String]},
 		{"Pre", types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", faultV)), types.NewTuple(types.NewVar(0, nil, "", types.Typ[types.Bool])), false)},
 		{"Apply", types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", assayTPtr), types.NewVar(0, nil, "", faultV)), types.NewTuple(types.NewVar(0, nil, "", faultV)), false)},
-		{"Want", errTyp},
+		{"Want", faultR},
 	}); err != nil {
 		return err
 	}
@@ -7243,6 +7260,18 @@ func TestModuleArchitecturePurityScopeAndStratificationAnalyzers(t *testing.T) {
 		replaceProdFile(c, lawPkgPath, "law.go", "law/law.go",
 			"func BytesEqual() Diff[[]byte] {\n\treturn func(got, want []byte) string {",
 			"type hiddenDiff func([]byte, []byte) string\nfunc BytesEqual() hiddenDiff {\n\treturn func(got, want []byte) string {",
+		)
+	})
+	mustReject("errdiff_non_alias_defined_type_rejected", "law.ErrDiff must be type alias = Diff[error]", func(c *moduleCorpusSnapshot) {
+		replaceProdFile(c, lawPkgPath, "law.go", "law/law.go",
+			"type ErrDiff = Diff[error]",
+			"type ErrDiff func(got, want error) string",
+		)
+	})
+	mustReject("errdiff_raw_func_alias_rejected", "law.ErrDiff must be type alias = Diff[error]", func(c *moduleCorpusSnapshot) {
+		replaceProdFile(c, lawPkgPath, "law.go", "law/law.go",
+			"type ErrDiff = Diff[error]",
+			"type ErrDiff = func(got, want error) string",
 		)
 	})
 	mustReject("model_type_param_leak_on_invariant_callback", "WithInvariant signature =", func(c *moduleCorpusSnapshot) {

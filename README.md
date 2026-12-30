@@ -11,7 +11,7 @@
 
 ## Core Capabilities
 
-- **Zero external dependencies (`Go 1.25+`)**: Pure Go standard library across `assay` and `assay/law`, with no `init` functions and no mutable package-level state.
+- **Zero external dependencies (`Go 1.25+`)**: Pure Go standard library across `assay` and `assay/law`, with no `init` functions and no cross-test persistent global state.
 - **Integrated structural and coupled counterexample shrinking**: Shrinks scalars, Unicode strings, byte slices, collections, recursive structures, and state-machine traces directly over the recorded choice hierarchy while preserving failure verdict identity and relationships across dependent draws.
 - **Deterministic seeding by default with opt-in exploration**: Derives a stable seed from test and caller identity on every `go test` run, with opt-in randomized exploration via `ASSAY_SEED=random` and explicit seed pinning via `WithSeed` or `ASSAY_SEED=<uint64>`.
 - **Exact finite exhaustion (`MustExhaust`)**: Explores an entire finite choice space without replacement over a path-compressed choice tree and fails if the space exceeds the caller's bound or yields zero non-discarded checks.
@@ -65,7 +65,7 @@ When a property fails, `assay.Check` verifies determinism, shrinks to a minimal 
 ASSAY_REPLAY="assay1:..." go test github.com/acme/sliceutil -run '^TestDoubleReverse$'
 ```
 
-Each `assay.Check` call owns one `t.Name()` target scope for deterministic seed derivation and `ASSAY_REPLAY` target verification. When one `Test*` function runs multiple `assay.Check` properties, wrap each `assay.Check` call in its own `t.Run` subtest.
+Each `assay.Check` call owns one `t.Name()` target scope for deterministic seed derivation and `ASSAY_REPLAY` target verification. Calling `assay.Check` more than once on the same live `*testing.T` panics immediately with guidance to wrap each `assay.Check` call in its own `t.Run` subtest.
 
 ## Guides and Recipes
 
@@ -358,7 +358,7 @@ func FuzzSplitHostPort(f *testing.F) {
 
 ### Codec, Bijection, Differential, Algebraic, and Single-Fault Laws
 
-Companion package `github.com/greatliontech/assay/law` provides ready-to-run `func(*assay.T)` properties backed by typed `Diff` and `ErrDiff` comparison seams, covering byte codecs, typed in-memory bijections, differential equivalence, order and algebraic identities, and paired single-fault negative attribution (`Fault`, `SingleFault`, which automatically requires every declared fault arm to be reached via pre-draw `(*assay.T).RequireReached`):
+Companion package `github.com/greatliontech/assay/law` provides ready-to-run `func(*assay.T)` properties backed by typed `Diff` (`ErrDiff = Diff[error]`, `SliceDiff`) comparison seams, covering byte codecs, typed in-memory bijections, single-return and error-returning differential equivalence (`Differential`, `DifferentialErr`), order and algebraic identities, and paired single-fault negative attribution (`Fault`, `SingleFault`, which automatically requires every declared fault arm to be reached via pre-draw `(*assay.T).RequireReached`). No function in `assay/law` accepts `*testing.T` or creates `t.Run` subtests internally, so wrap each `assay.Check` call in its own `t.Run` subtest when grouping multiple laws in one test:
 
 ```go
 package wire_test
@@ -368,11 +368,21 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/greatliontech/assay"
 	"github.com/greatliontech/assay/law"
 )
+
+type taggedSpan struct {
+	label string
+	tags  []string
+}
+
+func (a taggedSpan) Equal(b taggedSpan) bool {
+	return a.label == b.label && slices.Equal(a.tags, b.tags)
+}
 
 func TestCodecDifferentialAndAlgebraicLaws(t *testing.T) {
 	u32Gen := assay.Int[uint32]()
@@ -433,6 +443,44 @@ func TestCodecDifferentialAndAlgebraicLaws(t *testing.T) {
 		assay.Check(t, law.BijectionRoundTrip(assay.Range(0, 255), gridBijection, law.Equal[int]()))
 	})
 
+	spanGen := assay.Custom(func(t *assay.T) taggedSpan {
+		return taggedSpan{
+			label: assay.String(1, 6, assay.ASCII()).Draw(t, "label"),
+			tags:  assay.Slice(assay.String(1, 4, assay.ASCII()), 0, 4).Draw(t, "tags"),
+		}
+	})
+	normalizeFast := func(in []taggedSpan) []taggedSpan {
+		out := make([]taggedSpan, len(in))
+		for i, sp := range in {
+			tags := slices.Clone(sp.tags)
+			slices.Sort(tags)
+			out[i] = taggedSpan{label: sp.label, tags: slices.Compact(tags)}
+		}
+		return out
+	}
+	normalizeRef := func(in []taggedSpan) []taggedSpan {
+		out := make([]taggedSpan, 0, len(in))
+		for _, sp := range in {
+			var uniq []string
+			for _, tag := range sp.tags {
+				if !slices.Contains(uniq, tag) {
+					uniq = append(uniq, tag)
+				}
+			}
+			slices.Sort(uniq)
+			out = append(out, taggedSpan{label: sp.label, tags: uniq})
+		}
+		return out
+	}
+	t.Run("Differential", func(t *testing.T) {
+		assay.Check(t, law.Differential(
+			assay.Slice(spanGen, 0, 5),
+			normalizeFast,
+			normalizeRef,
+			law.SliceDiff(law.Equaler[taggedSpan]()),
+		))
+	})
+
 	errNegative := errors.New("negative input")
 	fastIsqrt := func(n int) (int, error) {
 		if n < 0 {
@@ -462,8 +510,8 @@ func TestCodecDifferentialAndAlgebraicLaws(t *testing.T) {
 		}
 		return r, nil
 	}
-	t.Run("Differential", func(t *testing.T) {
-		assay.Check(t, law.Differential(
+	t.Run("DifferentialErr", func(t *testing.T) {
+		assay.Check(t, law.DifferentialErr(
 			assay.Range(-20, 1000),
 			fastIsqrt,
 			refIsqrt,
@@ -518,34 +566,37 @@ func TestCodecDifferentialAndAlgebraicLaws(t *testing.T) {
 			law.SingleFault(
 				endpointGen,
 				validateEndpoint,
+				nil,
 				law.ErrIs(errEmptyHost, errInvalidPort, errNegativeRetries),
-				law.Fault[endpoint]{
-					Name: "empty-host",
-					Apply: func(_ *assay.T, ep endpoint) endpoint {
-						ep.host = ""
-						return ep
+				[]law.Fault[endpoint, error]{
+					{
+						Name: "empty-host",
+						Apply: func(_ *assay.T, ep endpoint) endpoint {
+							ep.host = ""
+							return ep
+						},
+						Want: errEmptyHost,
 					},
-					Want: errEmptyHost,
-				},
-				law.Fault[endpoint]{
-					Name: "port-out-of-range",
-					Apply: func(t *assay.T, ep endpoint) endpoint {
-						ep.port = assay.OneOf(
-							assay.Range(-100, 0),
-							assay.Range(65536, 70000),
-						).Draw(t, "bad_port")
-						return ep
+					{
+						Name: "port-out-of-range",
+						Apply: func(t *assay.T, ep endpoint) endpoint {
+							ep.port = assay.OneOf(
+								assay.Range(-100, 0),
+								assay.Range(65536, 70000),
+							).Draw(t, "bad_port")
+							return ep
+						},
+						Want: errInvalidPort,
 					},
-					Want: errInvalidPort,
-				},
-				law.Fault[endpoint]{
-					Name: "negative-retries",
-					Pre:  func(ep endpoint) bool { return ep.retries > 0 },
-					Apply: func(_ *assay.T, ep endpoint) endpoint {
-						ep.retries = -ep.retries
-						return ep
+					{
+						Name: "negative-retries",
+						Pre:  func(ep endpoint) bool { return ep.retries > 0 },
+						Apply: func(_ *assay.T, ep endpoint) endpoint {
+							ep.retries = -ep.retries
+							return ep
+						},
+						Want: errNegativeRetries,
 					},
-					Want: errNegativeRetries,
 				},
 			),
 			assay.WithSwarm(),

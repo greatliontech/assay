@@ -17,6 +17,7 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 
 	eqDiff := law.Equal[uint16]()
 	eqrDiff := law.Equaler[caseInsensitiveText]()
+	sliceObjDiff := law.SliceDiff(eqrDiff)
 	bytesDiff := law.BytesEqual()
 	slicesDiff := law.SlicesEqual[int]()
 	presDiff := law.ErrPresence()
@@ -44,6 +45,11 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 		{"PrefixFree", law.PrefixFree(u16Gen, goodPrefix, eqDiff)},
 		{"DecodeNoPanic", law.DecodeNoPanic(u16Gen, goodCodec)},
 		{"Differential", law.Differential(u16Gen,
+			func(v uint16) uint16 { return v >> 1 },
+			func(v uint16) uint16 { return v / 2 },
+			eqDiff,
+		)},
+		{"DifferentialErr", law.DifferentialErr(u16Gen,
 			func(v uint16) (uint16, error) {
 				if v == 0 {
 					return 0, sentErr
@@ -76,17 +82,38 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 				}
 				return nil
 			},
+			nil,
 			isDiff,
-			law.Fault[int]{
-				Name:  "underflow",
-				Apply: func(at *assay.T, _ int) int { return -assay.Range(1, 10).Draw(at, "under") },
-				Want:  sentErr,
+			[]law.Fault[int, error]{
+				{
+					Name:  "underflow",
+					Apply: func(at *assay.T, _ int) int { return -assay.Range(1, 10).Draw(at, "under") },
+					Want:  sentErr,
+				},
+				{
+					Name:  "overflow",
+					Pre:   func(v int) bool { return v >= 10 },
+					Apply: func(at *assay.T, v int) int { return 101 + v + assay.Range(0, 5).Draw(at, "over") },
+					Want:  sentErr,
+				},
 			},
-			law.Fault[int]{
-				Name:  "overflow",
-				Pre:   func(v int) bool { return v >= 10 },
-				Apply: func(at *assay.T, v int) int { return 101 + v + assay.Range(0, 5).Draw(at, "over") },
-				Want:  sentErr,
+		)},
+		{"SingleFaultSlice", law.SingleFault(
+			assay.Range(0, 100),
+			func(v int) []caseInsensitiveText {
+				if v < 0 {
+					return []caseInsensitiveText{"UnderFlow"}
+				}
+				return nil
+			},
+			nil,
+			sliceObjDiff,
+			[]law.Fault[int, []caseInsensitiveText]{
+				{
+					Name:  "underflow-code",
+					Apply: func(at *assay.T, _ int) int { return -assay.Range(1, 10).Draw(at, "under") },
+					Want:  []caseInsensitiveText{"underflow"},
+				},
 			},
 		)},
 	}
@@ -105,6 +132,11 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 			}
 			if eqrDiff("Ab", "aB") != "" || eqrDiff("a", "b") == "" {
 				errCh <- "Equaler race mismatch"
+				return
+			}
+			if sliceObjDiff([]caseInsensitiveText{"Ab"}, []caseInsensitiveText{"aB"}) != "" ||
+				sliceObjDiff([]caseInsensitiveText{"a"}, []caseInsensitiveText{"b"}) == "" {
+				errCh <- "SliceDiff race mismatch"
 				return
 			}
 			if bytesDiff([]byte{1}, []byte{1}) != "" || bytesDiff([]byte{1}, []byte{2}) == "" {
@@ -188,6 +220,24 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 	fDiff, pDiff, dDiff := runIsolatedCheck(baseTemp, "ShrinkDifferentialThreshold",
 		law.Differential(
 			assay.Range(0, 1000),
+			func(x int) int {
+				if x >= 42 {
+					return x - 1
+				}
+				return x
+			},
+			func(x int) int { return x },
+			law.Equal[int](),
+		),
+		[]assay.Option{assay.WithChecks(50), assay.WithSeed(77)},
+	)
+	if !fDiff || pDiff || !strings.Contains(dDiff, "draw in = 42") {
+		t.Fatalf("Differential threshold failed=%v panicked=%v, want minimal 'draw in = 42':\n%s", fDiff, pDiff, dDiff)
+	}
+
+	fDiffErr, pDiffErr, dDiffErr := runIsolatedCheck(baseTemp, "ShrinkDifferentialErrValueThreshold",
+		law.DifferentialErr(
+			assay.Range(0, 1000),
 			func(x int) (int, error) {
 				if x >= 42 {
 					return x - 1, nil
@@ -200,8 +250,27 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 		),
 		[]assay.Option{assay.WithChecks(50), assay.WithSeed(77)},
 	)
-	if !fDiff || pDiff || !strings.Contains(dDiff, "draw in = 42") {
-		t.Fatalf("Differential threshold failed=%v panicked=%v, want minimal 'draw in = 42':\n%s", fDiff, pDiff, dDiff)
+	if !fDiffErr || pDiffErr || !strings.Contains(dDiffErr, "draw in = 42") {
+		t.Fatalf("DifferentialErr value threshold failed=%v panicked=%v, want minimal 'draw in = 42':\n%s", fDiffErr, pDiffErr, dDiffErr)
+	}
+
+	fDiffErrOnly, pDiffErrOnly, dDiffErrOnly := runIsolatedCheck(baseTemp, "ShrinkDifferentialErrErrorThreshold",
+		law.DifferentialErr(
+			assay.Range(0, 1000),
+			func(x int) (int, error) {
+				if x >= 42 {
+					return 0, sentErr
+				}
+				return x, nil
+			},
+			func(x int) (int, error) { return x, nil },
+			law.Equal[int](),
+			law.ErrPresence(),
+		),
+		[]assay.Option{assay.WithChecks(50), assay.WithSeed(77)},
+	)
+	if !fDiffErrOnly || pDiffErrOnly || !strings.Contains(dDiffErrOnly, "draw in = 42") {
+		t.Fatalf("DifferentialErr error threshold failed=%v panicked=%v, want minimal 'draw in = 42':\n%s", fDiffErrOnly, pDiffErrOnly, dDiffErrOnly)
 	}
 
 	// 3. Top-level draw label rendering and empty-encoding discard attribution across remaining law constructors:
@@ -306,15 +375,39 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 			wantLabels: []string{"draw a =", "draw b =", "draw c ="},
 		},
 		{
+			name: "Differential_Labels",
+			prop: law.Differential(
+				assay.Range(0, 1),
+				func(x int) int { return x + 1 },
+				func(x int) int { return x },
+				law.Equal[int](),
+			),
+			wantLabels: []string{"draw in ="},
+		},
+		{
+			name: "DifferentialErr_Labels",
+			prop: law.DifferentialErr(
+				assay.Range(0, 1),
+				func(x int) (int, error) { return x + 1, nil },
+				func(x int) (int, error) { return x, nil },
+				law.Equal[int](),
+				law.ErrPresence(),
+			),
+			wantLabels: []string{"draw in ="},
+		},
+		{
 			name: "SingleFault_Labels",
 			prop: law.SingleFault(
 				assay.Range(1, 2),
 				func(int) error { return nil },
+				nil,
 				law.ErrPresence(),
-				law.Fault[int]{
-					Name:  "unrejected-fault",
-					Apply: func(_ *assay.T, v int) int { return -v },
-					Want:  sentErr,
+				[]law.Fault[int, error]{
+					{
+						Name:  "unrejected-fault",
+						Apply: func(_ *assay.T, v int) int { return -v },
+						Want:  sentErr,
+					},
 				},
 			),
 			wantLabels: []string{"draw baseline =", "draw fault ="},
@@ -324,12 +417,15 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 			prop: law.SingleFault(
 				int1,
 				func(int) error { return nil },
+				nil,
 				law.ErrPresence(),
-				law.Fault[int]{
-					Name:  "never-eligible",
-					Pre:   func(int) bool { return false },
-					Apply: func(_ *assay.T, v int) int { return -v },
-					Want:  sentErr,
+				[]law.Fault[int, error]{
+					{
+						Name:  "never-eligible",
+						Pre:   func(int) bool { return false },
+						Apply: func(_ *assay.T, v int) int { return -v },
+						Want:  sentErr,
+					},
 				},
 			),
 			wantLabels: []string{"SingleFault: no eligible fault for baseline"},
