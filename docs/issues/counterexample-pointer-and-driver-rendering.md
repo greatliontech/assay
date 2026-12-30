@@ -1,0 +1,39 @@
+# Exported Pointer-Safe `FormatValue`, `WithRequireOpsReached`, Pre-Mutation `Driver` Replay, `InputOp.Format` Decoupling, and Step Attribution
+
+Lands: Chunk 5
+
+## Demonstrated Faults and Ergonomic Sharp Edges
+
+1. **Opaque ASLR hex addresses `0xc000...` in `draw <label> = ...`, `drv.Replay(...)`, and `assay/law` diagnostics (`assay.go:288-293`, `runner.go:876-882`, `state.go:544-556`, `law/law.go:29`)**:
+   - Raw `fmt.Sprintf("%#v", v)` prints pointers inside structs, slices, or maps (such as recursive ASTs `&Node{Left: &Node{...}}` or optional protocol request pointer fields `Params{CancelID: &id, Edits: []*Edit{...}}`) as `(*pkg.Node)(0xc00012a030)`, hiding shrunk counterexample values behind non-deterministic heap addresses across both root `assay` and `assay/law`.
+2. **Post-mutation corruption of `drv.Replay(...)` and `Plan` inputs (`state.go:50-65, 762-798, 982-1008, 1066`)**:
+   - `onChosenStep` stores raw `drawnInputStep{op, in}` (sharing slice/map/pointer backing storage with `modelFn` and `execFn`) and defers formatting until `OnFailure` runs at trial end (and `GenPlan` passes `onChosenStep: nil`). Any in-place slice sort, byte mask, or map mutation inside `modelFn` or `execFn` corrupts the rendered `drv.Replay(...)` and `Plan`/`Step` strings so replaying fails to reproduce the failure.
+3. **`InputOp.Format(fn)` overwrites `Call.GoString()` and `drv.Replay(...)` with non-compilable prose (`state.go:551-556`)**:
+   - When `.Format(func(in PutIn) string { return fmt.Sprintf("%s:%d", in.Key, in.Val) })` is configured for readable trace logs, `Call.GoString()` and `OnFailure` emit `Put.Call(alpha:42)` (invalid Go syntax) instead of keeping valid Go literal syntax in `Call.GoString()` / `drv.Replay(...)` and appending `// #k: alpha:42` comments.
+4. **Silent dead-`.Pre(...)` operation vacuity in `Driver` (`state.go:740-760`, `runner.go:258-337`)**:
+   - `evaluateStatefulVacuity` fails only when zero total operations execute across the entire `Driver`. If 1 of 9 positive-weight `Operation`s registered in `NewDriver` has an unsatisfiable `.Pre(...)` bug, `Check` passes silently unless the caller manually instruments every executor with `et.Event(name)` and duplicates all operation names in `assay.RequireReached(...)`.
+5. **Unwrapped single-line traces, missing step-index failure attribution, eager `Call` dual-formatting, and multi-line draw indentation (`state.go:108-122, 154-269, 522-535, 985-1000, 1090-1133`, `render.go:108-124`, `doc.go:19`)**:
+   - Multi-step `drv.Replay(...)` renders on a single horizontal line with zero `#k` step indices (1,500+ chars on 10-step protocol failures), and multi-line `draw` / failure messages in `render.go` lack continuation-line indentation.
+   - Failures inside an `execFn` or invariant `checkFn` across `Run`, `Property`, `Plan.Run`, `Plan.CheckInit`, `Step.Exec`, and `Replay` omit `[init invariant]` / `[step #k: OpName(...)]` attribution.
+   - `InputOp.Call(in)` eagerly allocates two `fmt.Sprintf` strings on every call even in passing `Replay` tests where neither `String()` nor `GoString()` is ever read.
+   - `DriverStats.Executed` Godoc and `doc.go` parent-plus-subtest `Check` isolation guidance need minor precision updates.
+
+## Causal Fix
+
+1. **Exported deterministic cycle-safe Go-value renderer `assay.FormatValue(v any) string` (`render.go`, used by `assay.go`, `runner.go`, `state.go`, and `assay/law`)**:
+   - Honor callable/panic-guarded `fmt.GoStringer` first (guarding against nil-pointer value-receiver wrapper panics).
+   - Recursively format pointers in compilable Go 1.25 syntax: `&T{...}` for structs, arrays, and non-nil slices/maps, `&[]T{<elem>}[0]` for scalar values, pointer-to-pointer values, and non-nil pointers to nil slices/maps (for example `&[][]int{nil}[0]`), `(*T)(nil)` / `[]T(nil)` / `map[K]V(nil)` for typed nils, and `nil` for untyped `any(nil)`, tracking active-ancestor `Pointer`, non-empty `Slice`, and non-nil `Map` backing identities (popping on unwind so shared DAG nodes render valid Go while cyclic graphs terminate with `"<cycle>"`), sorting map keys deterministically, emitting zero raw `0xc000...` heap addresses, and bounding output length.
+   - Use `FormatValue` in `Draw`, `AssertShrinks`, `Call.GoString()`, and default `Step.GoString()` (when `InputOp.Format` is nil), and indent continuation lines of multi-line `draw` values and multi-line failure messages consistently in `render.go`.
+2. **`WithRequireOpsReached() DriverOption` and unreached-op `AUTO` search bias (`assay.go`, `state.go`, `runner.go`)**:
+   - Add `WithRequireOpsReached() DriverOption` (idempotent when repeated): key per-Driver `Executed` tracking by `REQ-run-healthcheck`'s `driverIdentity` (so both outer-constructed and trial-local `NewDriver` calls, as well as multi-phase reopen flows, aggregate cleanly across non-discarded trials in $O(\text{distinct drivers})$ memory). On passing non-replay `Check` runs where a `Driver` configured with `WithRequireOpsReached()` executes `Run` (including `Property`) or `GenPlan` with `MaxSteps > 0`, fail `TB` with the sorted per-operation `Executed` distribution if any positive-weight registered `Operation` has `Executed[op.opName()] == 0` across non-discarded trials of that `driverIdentity`.
+   - When `WithRequireOpsReached()` is enabled on a `Driver`, bias telemetry-tracking `modeAuto` (`!t.skipTelemetry`) operation selection toward eligible positive-weight operations not yet executed on prior completed non-discarded trials of that `driverIdentity` in the current `Check` run using `uint32`-saturated weights `uint32(min(uint64(w)*32, math.MaxUint32))` (leaving `AssertShrinks`, `MustExhaust`, shrinking, flaky-replay, `ASSAY_REPLAY`, and `MakeFuzz` completely invariant).
+3. **Pre-execution `Driver` step snapshotting, Go-valid `Call.GoString()`, multi-line `drv.Replay(...)`, lazy `Call` formatting, and step attribution (`state.go`)**:
+   - Keep `InputOp.Format(fn)` governing human-readable `Call.String()`, `Step.String()`, `Step.GoString()`, `Plan.String()`, and `Plan.GoString()`, while `Call.GoString()` always renders valid Go syntax `<OpName>.Call(<FormatValue(in)>)`.
+   - Snapshot step formatting before `drawn.bindModel(m)` across **both** `Run`/`Property` (when `t.captureDraws` is `true`) and `GenPlan` (storing `index int` and pre-mutation formatted strings on `Step[M, S]`) so in-place mutations in `modelFn` or `execFn` never corrupt `drv.Replay(...)`, `Plan`, `Step`, or `[step #k: ...]` attribution.
+   - Format multi-step `OnFailure` `drv.Replay(...)` across indented lines with `// #k` (or `// #k: <fn(in)>` when `Format != nil`), and store lazy formatting thunks on `Call[M, S]` so passing `drv.Replay` tests perform zero `fmt.Sprintf` string allocations.
+   - Record active step context (`[init invariant]` vs `[step #k: <Step.String()>]`) on the active/standalone executor `*T` during `Run`, `Property`, `Plan.CheckInit`, `Plan.Run`, `Step.Exec`, and `Replay` so failure/panic diagnostics attribute the exact failing step automatically without altering call-site verdict latching.
+   - Clarify `DriverStats.Executed` Godoc and `doc.go` parent-vs-child `t.Run` `Check` isolation.
+
+## Verification
+
+- Tests in `assay_models_test.go`, `assay_faults_test.go`, `assay_contracts_test.go`, and `assay_harness_test.go` covering `FormatValue` on pointer-heavy AST/protocol structs (cyclic, acyclic, scalar pointers, typed nils), `WithRequireOpsReached()` dead-`.Pre` detection and large-op `AUTO` coverage, in-place slice/map mutating `modelFn`/`execFn` across `Run` and `GenPlan`, `InputOp.Format` + `Call.GoString()` / `drv.Replay(...)`, step-attributed invariant and executor failures across all 4 `Driver` modes (including standalone `Step.Exec`), zero-format-alloc passing `Replay`, `100.0%` coverage, `GOARCH=386`, mutation probes, and `stipulator` bindings.
