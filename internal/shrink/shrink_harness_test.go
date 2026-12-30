@@ -1796,7 +1796,7 @@ func TestShrinkHarnessAuditorDetectsInjectedFaults(t *testing.T) {
 		auditShrink(r, badHooks, openSeed, Config{Budget: 5}, shrinkAuditOpts{}, func(Tape) EvalResult { return EvalResult{} })
 	})
 
-	// 9. Duplicate candidate evaluation.
+	// 9. Duplicate candidate and duplicate realized-tape evaluation.
 	mustDetect("duplicate_candidate_eval", "duplicate candidate evaluation", func(r shrinkFailReporter) {
 		badHooks := shrinkHooks{
 			run: func(initial Tape, _ Config, eval func(Tape) EvalResult, _ func(shrinkTransition)) Result {
@@ -1807,6 +1807,34 @@ func TestShrinkHarnessAuditorDetectsInjectedFaults(t *testing.T) {
 			},
 		}
 		auditShrink(r, badHooks, baseSeed, Config{Budget: 5}, shrinkAuditOpts{}, acceptGe5)
+	})
+	mustDetect("duplicate_realized_tape_eval", "duplicate realized-tape evaluation", func(r shrinkFailReporter) {
+		pairSeed := Tape{
+			Events: []ir.Event{ir.IntEvent(10), ir.IntEvent(10)},
+			Meta:   []EventMeta{IntMeta(0, 20, 0), IntMeta(0, 20, 0)},
+		}
+		realizedTarget := []ir.Event{ir.IntEvent(0), ir.IntEvent(10)}
+		badHooks := shrinkHooks{
+			run: func(initial Tape, _ Config, eval func(Tape) EvalResult, _ func(shrinkTransition)) Result {
+				firstCand := Tape{
+					Events: []ir.Event{ir.IntEvent(5), ir.IntEvent(10)},
+					Meta:   []EventMeta{IntMeta(0, 20, 0), IntMeta(0, 20, 0)},
+				}
+				_ = eval(firstCand)
+				dupRealizedCand := Tape{
+					Events: ir.CloneEvents(realizedTarget),
+					Meta:   []EventMeta{IntMeta(0, 20, 0), IntMeta(0, 20, 0)},
+				}
+				_ = eval(dupRealizedCand)
+				return Result{Best: initial, Trials: 2}
+			},
+		}
+		auditShrink(r, badHooks, pairSeed, Config{Budget: 10}, shrinkAuditOpts{}, func(cand Tape) EvalResult {
+			if cand.Events[0].IntVal == 5 {
+				return EvalResult{Accepted: false, Realized: ir.CloneEvents(realizedTarget)}
+			}
+			return EvalResult{}
+		})
 	})
 
 	// 10. Budget overrun & trial-count mismatch & Best-digest mismatch.

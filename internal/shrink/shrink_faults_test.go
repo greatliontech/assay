@@ -1429,46 +1429,7 @@ func TestShrinkMetadataAlignmentPanics(t *testing.T) {
 }
 
 func TestShrinkRealizedTapeMemoizationAndLeafBranchFaultControls(t *testing.T) {
-	baseSeed := Tape{
-		Events: []ir.Event{ir.IntEvent(10), ir.IntEvent(10)},
-		Meta:   []EventMeta{IntMeta(0, 20, 0), IntMeta(0, 20, 0)},
-	}
-	realizedTarget := []ir.Event{ir.IntEvent(0), ir.IntEvent(10)}
-
-	// 1. Direct harness self-test: auditShrink MUST fail loudly when a buggy shrinker
-	//    re-evaluates a candidate whose digest was already returned in EvalResult.Realized
-	//    by an earlier rejected candidate evaluation.
-	badHooks := shrinkHooks{
-		run: func(initial Tape, _ Config, eval func(Tape) EvalResult, _ func(shrinkTransition)) Result {
-			firstCand := Tape{
-				Events: []ir.Event{ir.IntEvent(5), ir.IntEvent(10)},
-				Meta:   []EventMeta{IntMeta(0, 20, 0), IntMeta(0, 20, 0)},
-			}
-			_ = eval(firstCand)
-			dupRealizedCand := Tape{
-				Events: ir.CloneEvents(realizedTarget),
-				Meta:   []EventMeta{IntMeta(0, 20, 0), IntMeta(0, 20, 0)},
-			}
-			_ = eval(dupRealizedCand)
-			return Result{Best: initial, Trials: 2}
-		},
-	}
-	failed, msg := runShrinkAuditCapture(func(r shrinkFailReporter) {
-		auditShrink(r, badHooks, baseSeed, Config{Budget: 10}, shrinkAuditOpts{}, func(cand Tape) EvalResult {
-			if cand.Events[0].IntVal == 5 {
-				return EvalResult{Accepted: false, Realized: ir.CloneEvents(realizedTarget)}
-			}
-			return EvalResult{}
-		})
-	})
-	if !failed || !slices.Contains([]bool{len(msg) > 0}, true) || msg == "" {
-		t.Fatalf("expected auditShrink to reject duplicate realized-tape evaluation")
-	}
-	if want := "duplicate realized-tape evaluation"; !bytes.Contains([]byte(msg), []byte(want)) {
-		t.Fatalf("auditShrink message = %q, want substring %q", msg, want)
-	}
-
-	// 2. Positive production control: Shrink memoizes rejected EvalResult.Realized digests in
+	// 1. Positive production control: Shrink memoizes rejected EvalResult.Realized digests in
 	//    s.visited so later passes proposing that exact realized event stream skip eval and
 	//    consume 0 extra trials, while never overwriting an already-cached Accepted entry.
 	drawPairSeed := Tape{
@@ -1609,7 +1570,7 @@ func TestShrinkRealizedTapeMemoizationAndLeafBranchFaultControls(t *testing.T) {
 			sawRealizedAfterAccept, calls57First, resNoOverwrite.Best.Events[0].IntVal, resNoOverwrite.Best.Events[1].IntVal)
 	}
 
-	// 3. LeafChoiceMeta non-pruning of immediately following sibling SpanBranch(itoa(cur)) across
+	// 2. LeafChoiceMeta non-pruning of immediately following sibling SpanBranch(itoa(cur)) across
 	//    Coarse Step 4 whole-span reset, Coarse Step 5 lowest-arm probe, and Fine shrinkChoiceAt
 	//    (both <= 12 linear and > 12 binary search), plus oldTag != itoa(cur) non-pruning and
 	//    open-prefix dead-SpanBranch pruning on non-leaf ChoiceMeta.

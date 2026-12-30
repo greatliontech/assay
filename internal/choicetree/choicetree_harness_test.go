@@ -1582,6 +1582,9 @@ func TestChoiceTreeHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 		_, _ = w0.ChooseBool(0.5)
 		_ = w0.RewindReject(m)
 		_, _ = w0.ChooseChoice([]uint32{0, 1, 1}, []bool{false, true, false}, 0, DefaultMaxRecDepth)
+		if forcedArm, ferr := w0.ChooseChoice([]uint32{0, 1, 5}, []bool{false, false, true}, 3, 3); ferr != nil || forcedArm != 1 {
+			r.Fatalf("baseline forced ChooseChoice at recDepth=3, maxRecDepth=3 = (%d, %v), want (1, nil)", forcedArm, ferr)
+		}
 		_, _ = w0.ChooseBytes(260, 260, LenSmall, ir.FullByteAlphabet())
 		w0.Commit()
 
@@ -1693,7 +1696,7 @@ func TestChoiceTreeHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 		_, _ = w.ChooseBytes(1, 3, LenSmall, ir.ByteRangeAlphabet('a', 'c'))
 	})
 
-	// 3. Statically zero-weight arm selected by ChooseChoice.
+	// 3a. Statically zero-weight arm selected by ChooseChoice.
 	mustDetect("zero_weight_arm_selected", "selected zero-weight arm 0", func(r ctFailReporter) {
 		raw := NewTree()
 		hooks := prodChoiceTreeHooks(raw)
@@ -1704,6 +1707,30 @@ func TestChoiceTreeHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 		ct := newCheckedTreeWithHooks(r, raw, hooks)
 		w := ct.StartTrial(rng, 0, 0, false)
 		_, _ = w.ChooseChoice([]uint32{0, 2, 3}, nil, 0, DefaultMaxRecDepth)
+	})
+
+	// 3b. Non-firstPos arm selected at recDepth >= effMax under parameterized maxRecDepth.
+	mustDetect("forced_rec_depth_non_firstpos_arm", "ChooseChoice([0 1 5], recDepth=3, maxRecDepth=3) selected arm 2, want deterministic firstPos=1", func(r ctFailReporter) {
+		raw := NewTree()
+		hooks := prodChoiceTreeHooks(raw)
+		hooks.chooseChoice = func(_ *WalkCursor, _ []uint32, _ []bool, _, _ int) (uint64, error) {
+			return 2, nil
+		}
+		ct := newCheckedTreeWithHooks(r, raw, hooks)
+		w := ct.StartTrial(rng, 0, 0, false)
+		_, _ = w.ChooseChoice([]uint32{0, 1, 5}, nil, 3, 3)
+	})
+
+	// 3c. Spurious ErrDomainExhausted on forced 0-choice draw at recDepth >= effMax under parameterized maxRecDepth.
+	mustDetect("forced_rec_depth_err_domain_exhausted", "ChooseChoice([0 1 5], recDepth=3, maxRecDepth=3) returned ErrDomainExhausted on deterministic 0-choice draw", func(r ctFailReporter) {
+		raw := NewTree()
+		hooks := prodChoiceTreeHooks(raw)
+		hooks.chooseChoice = func(_ *WalkCursor, _ []uint32, _ []bool, _, _ int) (uint64, error) {
+			return 0, ErrDomainExhausted
+		}
+		ct := newCheckedTreeWithHooks(r, raw, hooks)
+		w := ct.StartTrial(rng, 0, 0, false)
+		_, _ = w.ChooseChoice([]uint32{0, 1, 5}, nil, 3, 3)
 	})
 
 	// 4. Patricia internal-node bound violation (> max(0, N - 1) for N distinct recorded paths).

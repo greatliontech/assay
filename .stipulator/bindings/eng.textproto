@@ -1872,3 +1872,36 @@ bindings {
   shape_hash: "aa6d5db4ef8d1ac401fee86f88614ecc967471ffdaed32361e2916a3951a8d49"
   clause_label: "primitives"
 }
+
+bindings {
+  requirement_id: "REQ-eng-primitives"
+  content_hash: "d9352b46911e86756ae7f07fefe82d22ff2eccb472c84e3b472c56f98b45f6c5"
+  source_hash: "e8ccae3b415aa485b5429ff3a802e55412254048d3fdd7fff213f8f6baaa346a"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/ir.RuneRangeAlphabet"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "13ad3727f775462f9236177c876da86b1735e61ec8141ffcce38f3b7616b1de0"
+  clause_label: "bytes-and-runes"
+}
+
+bindings {
+  requirement_id: "REQ-eng-primitives"
+  content_hash: "d9352b46911e86756ae7f07fefe82d22ff2eccb472c84e3b472c56f98b45f6c5"
+  source_hash: "e8ccae3b415aa485b5429ff3a802e55412254048d3fdd7fff213f8f6baaa346a"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/ir.TestRuneRangeAlphabetModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "23e97c06737d7a12736c1cebdb9dc9121f7f025947b8f344a0ea4291daf93076"
+  clause_label: "bytes-and-runes"
+}
+
+bindings {
+  requirement_id: "REQ-eng-primitives"
+  content_hash: "d9352b46911e86756ae7f07fefe82d22ff2eccb472c84e3b472c56f98b45f6c5"
+  source_hash: "e8ccae3b415aa485b5429ff3a802e55412254048d3fdd7fff213f8f6baaa346a"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/internal/ir.TestRuneRangeAlphabetFaultMatrix"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "b8fd19843a2d7e352463eb35d5c69e0d9afe532360c3c68a6d46028bab7ed1cb"
+  clause_label: "bytes-and-runes"
+}

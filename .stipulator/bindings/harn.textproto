@@ -453,17 +453,6 @@ bindings {
 }
 
 bindings {
-  requirement_id: "REQ-harn-shrink-auditors"
-  content_hash: "ce977f74337cfeb7d2f8f820e539fe56784b022436912444d663f1af7bf1d106"
-  source_hash: "55394aadea448aa3a96b6b24173f39620ea3d730f8d488e9a0f2cadc2421b592"
-  backend: "go"
-  symbol: "github.com/greatliontech/assay/internal/shrink.TestShrinkRealizedTapeMemoizationAndLeafBranchFaultControls"
-  role: BINDING_ROLE_TESTS
-  shape_hash: "48bc98edc19897ce91b3e7f3a4f51ea0b50ebddb582d7fa8cef5d22b560601c2"
-  clause_label: "fault-detection"
-}
-
-bindings {
   requirement_id: "REQ-harn-runner-spy"
   content_hash: "68ec9bd014acd179143971cda3d32a78c499dfa5e30076231f95123f845838e7"
   source_hash: "0068ddd6933fcfe408bc2266a996c2ea3a2d708d2238aecd13389536b40ce41c"

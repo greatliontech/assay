@@ -240,6 +240,18 @@ func ASCIIAlphabet() RuneAlphabet {
 	}
 }
 
+// RuneRangeAlphabet returns the contiguous legal Unicode scalar domain in
+// [lo, hi] (splitting around UTF-16 surrogates 0xD800..0xDFFF when lo < 0xD800
+// and hi > 0xDFFF), with shrink target 'a' when 'a' is in [lo, hi] else lo.
+// Panics if lo or hi is not a valid Unicode scalar value or lo > hi.
+func RuneRangeAlphabet(lo, hi rune) RuneAlphabet {
+	if !utf8.ValidRune(lo) || !utf8.ValidRune(hi) || lo > hi {
+		panic("assay/ir: RuneRange requires valid Unicode scalar bounds lo <= hi")
+	}
+	spans := appendScalarInterval(make([]RuneSpan, 0, 2), uint32(lo), uint32(hi))
+	return buildIntervalRuneAlphabet(RuneModeTable, spans)
+}
+
 // CustomRuneAlphabet deduplicates valid UTF-8 chars in first-occurrence order
 // (target alphabet[0]). Panics if chars is empty or invalid UTF-8.
 func CustomRuneAlphabet(chars string) RuneAlphabet {

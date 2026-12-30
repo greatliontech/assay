@@ -5,11 +5,13 @@ import (
 	"compress/flate"
 	"encoding/base64"
 	"encoding/binary"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Closed 1-to-1 per-emitter fault matrix for DecodeToken and wire codec.
@@ -778,5 +780,60 @@ func TestTryFromRuneTablesAndParseASCIIUint64FaultMatrix(t *testing.T) {
 				t.Fatalf("ClampChoiceArm(%d, %v) = (%d, %v), want (0, false)", raw, badWeights, got, ok)
 			}
 		}
+	}
+}
+
+func TestRuneRangeAlphabetFaultMatrix(t *testing.T) {
+	// Paired valid boundary controls across Unicode scalar endpoints and surrogate seam.
+	for _, vc := range []struct {
+		lo      rune
+		hi      rune
+		wantLen uint64
+	}{
+		{lo: 0x0000, hi: 0x0000, wantLen: 1},
+		{lo: 0xD7FF, hi: 0xD7FF, wantLen: 1},
+		{lo: 0xE000, hi: 0xE000, wantLen: 1},
+		{lo: 0xD7FF, hi: 0xE000, wantLen: 2},
+		{lo: utf8.MaxRune, hi: utf8.MaxRune, wantLen: 1},
+	} {
+		if alpha := RuneRangeAlphabet(vc.lo, vc.hi); alpha.Len() != vc.wantLen {
+			t.Fatalf("valid RuneRangeAlphabet(%U, %U).Len() = %d, want %d", vc.lo, vc.hi, alpha.Len(), vc.wantLen)
+		}
+	}
+
+	const wantPanic = "assay/ir: RuneRange requires valid Unicode scalar bounds lo <= hi"
+	faults := []struct {
+		name string
+		lo   rune
+		hi   rune
+	}{
+		{name: "negative_lo_minus_one", lo: -1, hi: 'z'},
+		{name: "negative_lo_min_int32", lo: math.MinInt32, hi: 0},
+		{name: "negative_both", lo: -5, hi: -1},
+		{name: "hi_above_max_rune", lo: 'a', hi: utf8.MaxRune + 1},
+		{name: "hi_max_int32", lo: 0, hi: math.MaxInt32},
+		{name: "both_above_max_rune", lo: utf8.MaxRune + 1, hi: utf8.MaxRune + 2},
+		{name: "surrogate_lo_low_edge", lo: 0xD800, hi: 0xE000},
+		{name: "surrogate_lo_mid", lo: 0xDBFF, hi: 0xE000},
+		{name: "surrogate_lo_high_edge", lo: 0xDFFF, hi: 0xE000},
+		{name: "surrogate_hi_low_edge", lo: 0xD7FF, hi: 0xD800},
+		{name: "surrogate_hi_mid", lo: 0xD7FF, hi: 0xDC00},
+		{name: "surrogate_hi_high_edge", lo: 0xD7FF, hi: 0xDFFF},
+		{name: "surrogate_singleton", lo: 0xD800, hi: 0xD800},
+		{name: "surrogate_span", lo: 0xD800, hi: 0xDFFF},
+		{name: "inverted_ascii", lo: 'b', hi: 'a'},
+		{name: "inverted_across_surrogates", lo: 0xE000, hi: 0xD7FF},
+		{name: "inverted_extremes", lo: utf8.MaxRune, hi: 0x0000},
+	}
+	for _, tc := range faults {
+		t.Run(tc.name, func(t *testing.T) {
+			defer func() {
+				rec := recover()
+				if rec != wantPanic {
+					t.Fatalf("RuneRangeAlphabet(0x%x, 0x%x) panic = %v, want %q", tc.lo, tc.hi, rec, wantPanic)
+				}
+			}()
+			_ = RuneRangeAlphabet(tc.lo, tc.hi)
+		})
 	}
 }

@@ -1785,3 +1785,223 @@ func TestPrimitiveOrderChoiceAndUintParseModels(t *testing.T) {
 		t.Fatalf("rtBitset32.Target() = %U, want U+10000", rtBitset32.Target())
 	}
 }
+
+func TestRuneRangeAlphabetModels(t *testing.T) {
+	rng := rand.New(rand.NewPCG(0x20ee2a6e, 0x00010203))
+
+	cases := []struct {
+		name       string
+		lo         rune
+		hi         rune
+		wantLen    uint64
+		wantTarget rune
+		wantSpans  []RuneSpan
+		maxSeqLen  int
+	}{
+		{
+			name:       "contains_a_interior",
+			lo:         'A',
+			hi:         'z',
+			wantLen:    58,
+			wantTarget: 'a',
+			wantSpans:  []RuneSpan{{Lo: 'A', Hi: 'z', Cumul: 0}},
+			maxSeqLen:  2,
+		},
+		{
+			name:       "contains_a_lower_bound",
+			lo:         'a',
+			hi:         'z',
+			wantLen:    26,
+			wantTarget: 'a',
+			wantSpans:  []RuneSpan{{Lo: 'a', Hi: 'z', Cumul: 0}},
+			maxSeqLen:  3,
+		},
+		{
+			name:       "contains_a_upper_bound",
+			lo:         '0',
+			hi:         'a',
+			wantLen:    50,
+			wantTarget: 'a',
+			wantSpans:  []RuneSpan{{Lo: '0', Hi: 'a', Cumul: 0}},
+			maxSeqLen:  2,
+		},
+		{
+			name:       "below_a_digits",
+			lo:         '0',
+			hi:         '9',
+			wantLen:    10,
+			wantTarget: '0',
+			wantSpans:  []RuneSpan{{Lo: '0', Hi: '9', Cumul: 0}},
+			maxSeqLen:  3,
+		},
+		{
+			name:       "adjacent_below_a",
+			lo:         'A',
+			hi:         '`',
+			wantLen:    32,
+			wantTarget: 'A',
+			wantSpans:  []RuneSpan{{Lo: 'A', Hi: '`', Cumul: 0}},
+			maxSeqLen:  2,
+		},
+		{
+			name:       "adjacent_above_a",
+			lo:         'b',
+			hi:         'z',
+			wantLen:    25,
+			wantTarget: 'b',
+			wantSpans:  []RuneSpan{{Lo: 'b', Hi: 'z', Cumul: 0}},
+			maxSeqLen:  3,
+		},
+		{
+			name:       "post_surrogate_supplementary",
+			lo:         0x1F600,
+			hi:         0x1F604,
+			wantLen:    5,
+			wantTarget: 0x1F600,
+			wantSpans:  []RuneSpan{{Lo: 0x1F600, Hi: 0x1F604, Cumul: 0}},
+			maxSeqLen:  3,
+		},
+		{
+			name:       "singleton_a",
+			lo:         'a',
+			hi:         'a',
+			wantLen:    1,
+			wantTarget: 'a',
+			wantSpans:  []RuneSpan{{Lo: 'a', Hi: 'a', Cumul: 0}},
+			maxSeqLen:  4,
+		},
+		{
+			name:       "singleton_non_a",
+			lo:         'x',
+			hi:         'x',
+			wantLen:    1,
+			wantTarget: 'x',
+			wantSpans:  []RuneSpan{{Lo: 'x', Hi: 'x', Cumul: 0}},
+			maxSeqLen:  4,
+		},
+		{
+			name:       "singleton_nul",
+			lo:         0x0000,
+			hi:         0x0000,
+			wantLen:    1,
+			wantTarget: 0x0000,
+			wantSpans:  []RuneSpan{{Lo: 0x0000, Hi: 0x0000, Cumul: 0}},
+			maxSeqLen:  4,
+		},
+		{
+			name:       "singleton_pre_surrogate_boundary",
+			lo:         0xD7FF,
+			hi:         0xD7FF,
+			wantLen:    1,
+			wantTarget: 0xD7FF,
+			wantSpans:  []RuneSpan{{Lo: 0xD7FF, Hi: 0xD7FF, Cumul: 0}},
+			maxSeqLen:  4,
+		},
+		{
+			name:       "singleton_post_surrogate_boundary",
+			lo:         0xE000,
+			hi:         0xE000,
+			wantLen:    1,
+			wantTarget: 0xE000,
+			wantSpans:  []RuneSpan{{Lo: 0xE000, Hi: 0xE000, Cumul: 0}},
+			maxSeqLen:  4,
+		},
+		{
+			name:       "singleton_max_scalar",
+			lo:         0x10FFFF,
+			hi:         0x10FFFF,
+			wantLen:    1,
+			wantTarget: 0x10FFFF,
+			wantSpans:  []RuneSpan{{Lo: 0x10FFFF, Hi: 0x10FFFF, Cumul: 0}},
+			maxSeqLen:  4,
+		},
+		{
+			name:       "surrogate_straddle_minimal_2",
+			lo:         0xD7FF,
+			hi:         0xE000,
+			wantLen:    2,
+			wantTarget: 0xD7FF,
+			wantSpans: []RuneSpan{
+				{Lo: 0xD7FF, Hi: 0xD7FF, Cumul: 0},
+				{Lo: 0xE000, Hi: 0xE000, Cumul: 1},
+			},
+			maxSeqLen: 4,
+		},
+		{
+			name:       "surrogate_straddle_4",
+			lo:         0xD7FE,
+			hi:         0xE001,
+			wantLen:    4,
+			wantTarget: 0xD7FE,
+			wantSpans: []RuneSpan{
+				{Lo: 0xD7FE, Hi: 0xD7FF, Cumul: 0},
+				{Lo: 0xE000, Hi: 0xE001, Cumul: 2},
+			},
+			maxSeqLen: 3,
+		},
+		{
+			name:       "full_unicode_scalar_domain",
+			lo:         0x0000,
+			hi:         0x10FFFF,
+			wantLen:    utf8Count,
+			wantTarget: 'a',
+			wantSpans: []RuneSpan{
+				{Lo: 0x0000, Hi: 0xD7FF, Cumul: 0},
+				{Lo: 0xE000, Hi: 0x10FFFF, Cumul: 0xD800},
+			},
+			maxSeqLen: 2,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			alpha := RuneRangeAlphabet(tc.lo, tc.hi)
+			assertRuneSpansOracle(t, tc.name, alpha, RuneModeTable, tc.wantSpans)
+			if alpha.Len() != tc.wantLen {
+				t.Fatalf("Len() = %d, want %d", alpha.Len(), tc.wantLen)
+			}
+			if alpha.Target() != tc.wantTarget {
+				t.Fatalf("Target() = %U, want %U", alpha.Target(), tc.wantTarget)
+			}
+			if alpha.At(0) != tc.lo {
+				t.Fatalf("At(0) = %U, want %U", alpha.At(0), tc.lo)
+			}
+			if alpha.At(tc.wantLen-1) != tc.hi {
+				t.Fatalf("At(%d) = %U, want %U", tc.wantLen-1, alpha.At(tc.wantLen-1), tc.hi)
+			}
+			if alpha.Contains(surrogateLo) || alpha.Contains(surrogateHi) {
+				t.Fatalf("RuneRangeAlphabet(%U, %U) accepted surrogate scalar", tc.lo, tc.hi)
+			}
+			checkedRuneAlphabetRank(t, alpha, tc.maxSeqLen, rng)
+		})
+	}
+
+	// Exact rank mapping across surrogate split on 0xD7FE..0xE001 and 0x0000..0x10FFFF.
+	straddle4 := RuneRangeAlphabet(0xD7FE, 0xE001)
+	wantStraddle4 := []rune{0xD7FE, 0xD7FF, 0xE000, 0xE001}
+	for i, wantR := range wantStraddle4 {
+		if gotR := straddle4.At(uint64(i)); gotR != wantR {
+			t.Fatalf("straddle4.At(%d) = %U, want %U", i, gotR, wantR)
+		}
+		if idx, ok := straddle4.IndexOf(wantR); !ok || idx != uint64(i) {
+			t.Fatalf("straddle4.IndexOf(%U) = (%d, %v), want (%d, true)", wantR, idx, ok, i)
+		}
+	}
+	full := RuneRangeAlphabet(0x0000, 0x10FFFF)
+	if full.At(0xD7FF) != 0xD7FF || full.At(0xD800) != 0xE000 || full.At(utf8Count-1) != 0x10FFFF {
+		t.Fatalf("full surrogate seam mapping mismatch: At(0xD7FF)=%U At(0xD800)=%U At(last)=%U",
+			full.At(0xD7FF), full.At(0xD800), full.At(utf8Count-1))
+	}
+
+	// Interval intersection over surrogate-straddling RuneRangeAlphabet pairs.
+	inter, ok := RuneRangeAlphabet(0xD7FD, 0xE002).Intersect(RuneRangeAlphabet(0xD7FF, 0xE001))
+	if !ok || inter.Len() != 3 || inter.Target() != 0xD7FF {
+		t.Fatalf("RuneRangeAlphabet.Intersect = (ok=%v, len=%d, target=%U), want (true, 3, U+D7FF)",
+			ok, inter.Len(), inter.Target())
+	}
+	assertRuneSpansOracle(t, "runerange_intersect", inter, RuneModeTable, []RuneSpan{
+		{Lo: 0xD7FF, Hi: 0xD7FF, Cumul: 0},
+		{Lo: 0xE000, Hi: 0xE001, Cumul: 1},
+	})
+	checkedRuneAlphabetRank(t, inter, 3, rng)
+}
