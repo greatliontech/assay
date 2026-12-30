@@ -1,6 +1,7 @@
 package assay
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"runtime"
@@ -26,8 +27,13 @@ func TestEntrypointAndOptionPanicPreconditions(t *testing.T) {
 	var nilGen *Gen[int64]
 
 	var typedNilT *T
+	var typedNilSpy *spyTB
 	assertPanics(t, "Check nil TB", func() { Check(nil, func(*T) {}) }, "Check requires non-nil TB")
 	assertPanics(t, "Check typed-nil *T", func() { Check(typedNilT, func(*T) {}) }, "Check requires non-nil TB")
+	assertPanics(t, "Check typed-nil *testing.T", func() { Check((*testing.T)(nil), func(*T) {}) }, "Check requires non-nil TB")
+	assertPanics(t, "Check typed-nil *testing.B", func() { Check((*testing.B)(nil), func(*T) {}) }, "Check requires non-nil TB")
+	assertPanics(t, "Check typed-nil *testing.F", func() { Check((*testing.F)(nil), func(*T) {}) }, "Check requires non-nil TB")
+	assertPanics(t, "Check typed-nil *spyTB", func() { Check(typedNilSpy, func(*T) {}) }, "Check requires non-nil TB")
 	assertPanics(t, "Check nil prop", func() { Check(spy, nil) }, "Check requires non-nil property")
 	assertPanics(t, "Check nil Option", func() { Check(spy, func(*T) {}, nil) }, "nil Option")
 	assertPanics(t, "MakeFuzz nil prop", func() { MakeFuzz(nil) }, "MakeFuzz requires non-nil property")
@@ -38,6 +44,18 @@ func TestEntrypointAndOptionPanicPreconditions(t *testing.T) {
 	}, "AssertShrinks requires non-nil TB")
 	assertPanics(t, "AssertShrinks typed-nil *T", func() {
 		AssertShrinks(typedNilT, intG, func(int64) bool { return true }, func(int64) bool { return true })
+	}, "AssertShrinks requires non-nil TB")
+	assertPanics(t, "AssertShrinks typed-nil *testing.T", func() {
+		AssertShrinks((*testing.T)(nil), intG, func(int64) bool { return true }, func(int64) bool { return true })
+	}, "AssertShrinks requires non-nil TB")
+	assertPanics(t, "AssertShrinks typed-nil *testing.B", func() {
+		AssertShrinks((*testing.B)(nil), intG, func(int64) bool { return true }, func(int64) bool { return true })
+	}, "AssertShrinks requires non-nil TB")
+	assertPanics(t, "AssertShrinks typed-nil *testing.F", func() {
+		AssertShrinks((*testing.F)(nil), intG, func(int64) bool { return true }, func(int64) bool { return true })
+	}, "AssertShrinks requires non-nil TB")
+	assertPanics(t, "AssertShrinks typed-nil *spyTB", func() {
+		AssertShrinks(typedNilSpy, intG, func(int64) bool { return true }, func(int64) bool { return true })
 	}, "AssertShrinks requires non-nil TB")
 	assertPanics(t, "AssertShrinks nil Gen", func() {
 		AssertShrinks(spy, nilGen, func(int64) bool { return true }, func(int64) bool { return true })
@@ -62,18 +80,35 @@ func TestEntrypointAndOptionPanicPreconditions(t *testing.T) {
 		_ = intG.Draw(at, "x")
 		assertPanics(t, "nested Check(at)", func() {
 			Check(at, func(*T) {})
-		})
+		}, "nested or leaked *assay.T passed as outer TB to Check")
 		assertPanics(t, "nested AssertShrinks(at)", func() {
 			AssertShrinks(at, intG, func(int64) bool { return true }, func(int64) bool { return true })
-		})
+		}, "nested or leaked *assay.T passed as outer TB to AssertShrinks")
 	}, WithChecks(1), WithEnv(nil))
 	nestedSpy.requirePass(t)
 	// Leaked/inactive *assay.T after trial exit MUST also panic loudly in Check, AssertShrinks, and runWithExecutorTB!
-	assertPanics(t, "Check(leakedT)", func() { Check(leakedT, func(*T) {}) })
+	assertPanics(t, "Check(leakedT)", func() {
+		Check(leakedT, func(*T) {})
+	}, "nested or leaked *assay.T passed as outer TB to Check")
 	assertPanics(t, "AssertShrinks(leakedT)", func() {
 		AssertShrinks(leakedT, intG, func(int64) bool { return true }, func(int64) bool { return true })
-	})
+	}, "nested or leaked *assay.T passed as outer TB to AssertShrinks")
 	assertPanics(t, "runWithExecutorTB(leakedT)", func() { runWithExecutorTB(leakedT, func(*T) {}) })
+
+	// Non-pointer value struct implementing TB must pass validateOuterTB without calling reflect.Value.IsNil on a struct.
+	valCheckSpy := newSpyTB(t, "ValueStructCheck")
+	Check(nonExitingTB{spyTB: valCheckSpy}, func(at *T) {
+		_ = intG.Draw(at, "x")
+	}, WithChecks(1), WithEnv(nil))
+	valCheckSpy.requirePass(t)
+
+	valShrinkSpy := newSpyTB(t, "ValueStructAssertShrinks")
+	AssertShrinks(nonExitingTB{spyTB: valShrinkSpy}, intG,
+		func(v int64) bool { return v >= 3 },
+		func(v int64) bool { return v == 3 },
+		WithSeed(1), WithEnv(nil),
+	)
+	valShrinkSpy.requirePass(t)
 
 	assertPanics(t, "WithChecks(0)", func() { WithChecks(0) })
 	assertPanics(t, "WithChecks(-1)", func() { WithChecks(-1) })
@@ -4293,4 +4328,283 @@ func (s *testMethodValueDriverSuite) prop(at *T) {
 	}
 	m, sut := 0, 0
 	drv.Run(at, &m, &sut)
+}
+
+func TestCheckTestingTScopeIsolationAndGuardRaces(t *testing.T) {
+	snapshotActiveScopes := func() (count int, isNil bool) {
+		activeCheckScopes.mu.Lock()
+		defer activeCheckScopes.mu.Unlock()
+		return len(activeCheckScopes.active), activeCheckScopes.active == nil
+	}
+	requireActiveScopes := func(where string, wantCount int, wantNil bool) {
+		t.Helper()
+		gotCount, gotNil := snapshotActiveScopes()
+		if gotCount != wantCount || gotNil != wantNil {
+			t.Fatalf("%s: activeCheckScopes = (len=%d, nil=%v), want (len=%d, nil=%v)",
+				where, gotCount, gotNil, wantCount, wantNil)
+		}
+	}
+
+	requireActiveScopes("initial", 0, true)
+
+	// 1. Check precondition panics execute before scope claiming, and non-*testing.T TBs
+	//    are clean no-ops that never populate activeCheckScopes or block reuse.
+	spy := newSpyTB(t, "PreconditionAndReuseSpy")
+	assertPanics(t, "Check nil prop before claim", func() {
+		Check(spy, nil)
+	}, "Check requires non-nil property")
+	requireActiveScopes("after nil prop panic", 0, true)
+
+	assertPanics(t, "Check nil Option before claim", func() {
+		Check(spy, func(*T) {}, nil)
+	}, "nil Option")
+	requireActiveScopes("after nil Option panic", 0, true)
+
+	claimTestingTScope(spy)
+	requireActiveScopes("after claimTestingTScope(spy)", 0, true)
+
+	claimTestingTScope(new(testing.T))
+	requireActiveScopes("after claimTestingTScope(new(testing.T))", 0, true)
+
+	for run := 0; run < 2; run++ {
+		st := Check(spy, func(at *T) {
+			_ = Bool().Draw(at, "b")
+		}, WithChecks(1), WithEnv(nil))
+		if st.Checks != 1 {
+			t.Fatalf("spy Check run #%d Checks = %d, want 1", run, st.Checks)
+		}
+		requireActiveScopes("after spy Check", 0, true)
+	}
+	spy.requirePass(t)
+
+	// 2. Real t.Run subtest *testing.T scope claim, nested child subtest coexistence,
+	//    duplicate-claim panic, automatic t.Cleanup eviction, and post-completion refusal.
+	var doneST *testing.T
+	var doneName string
+	t.Run("live_subtest_scope", func(st *testing.T) {
+		doneST = st
+		doneName = st.Name()
+		claimTestingTScope(st)
+		requireActiveScopes("inside live_subtest_scope after claim", 1, false)
+
+		assertPanics(t, "duplicate claim on live subtest", func() {
+			claimTestingTScope(st)
+		}, "assay: Check called more than once on "+strconv.Quote(doneName), "wrap each Check in its own t.Run subtest")
+		requireActiveScopes("inside live_subtest_scope after duplicate panic", 1, false)
+
+		st.Run("nested_child_subtest", func(child *testing.T) {
+			childName := child.Name()
+			claimTestingTScope(child)
+			requireActiveScopes("inside nested_child_subtest", 2, false)
+
+			assertPanics(t, "duplicate claim on child subtest", func() {
+				claimTestingTScope(child)
+			}, "assay: Check called more than once on "+strconv.Quote(childName))
+		})
+		requireActiveScopes("after nested_child_subtest cleanup eviction", 1, false)
+
+		assertPanics(t, "parent subtest still claimed after child eviction", func() {
+			claimTestingTScope(st)
+		}, "assay: Check called more than once on "+strconv.Quote(doneName))
+	})
+	requireActiveScopes("after live_subtest_scope completion", 0, true)
+
+	assertPanics(t, "claim on completed *testing.T", func() {
+		claimTestingTScope(doneST)
+	}, "assay: Check called on completed or tearing-down *testing.T "+strconv.Quote(doneName))
+	requireActiveScopes("after completed *testing.T panic", 0, true)
+
+	// 3. LIFO t.Cleanup teardown refusal: registering st.Cleanup BEFORE claimTestingTScope(st)
+	//    causes claimTestingTScope's eviction cleanup to run FIRST during teardown, and the
+	//    earlier-registered cleanup still cannot re-claim the tearing-down *testing.T.
+	preCleanupRan := false
+	t.Run("lifo_cleanup_after_eviction", func(st *testing.T) {
+		subName := st.Name()
+		st.Cleanup(func() {
+			preCleanupRan = true
+			requireActiveScopes("inside pre-registered cleanup after LIFO eviction", 0, true)
+			assertPanics(t, "claim inside LIFO tearing-down cleanup", func() {
+				claimTestingTScope(st)
+			}, "assay: Check called on completed or tearing-down *testing.T "+strconv.Quote(subName))
+			requireActiveScopes("after tearing-down cleanup panic", 0, true)
+		})
+		claimTestingTScope(st)
+		requireActiveScopes("inside lifo_cleanup_after_eviction", 1, false)
+	})
+	if !preCleanupRan {
+		t.Fatalf("pre-registered st.Cleanup did not execute")
+	}
+	requireActiveScopes("after lifo_cleanup_after_eviction", 0, true)
+
+	// 4. Direct checkScopeGuard unit checks: pre-canceled context, concurrent teardown race
+	//    cancelling ctx inside registerCleanup, multi-entry release, and 32-goroutine -race contention.
+	{
+		var g checkScopeGuard
+		preCanceledCtx, preCancel := context.WithCancel(context.Background())
+		preCancel()
+		regCalls := 0
+		assertPanics(t, "pre-canceled ctx claim", func() {
+			g.claim("k0", "TestPreCanceled", preCanceledCtx, func(func()) {
+				regCalls++
+			})
+		}, `assay: Check called on completed or tearing-down *testing.T "TestPreCanceled"`)
+		if regCalls != 0 || g.active != nil {
+			t.Fatalf("pre-canceled claim registered=%d active=%v, want 0 and nil", regCalls, g.active)
+		}
+
+		raceCtx, raceCancel := context.WithCancel(context.Background())
+		var lateCleanup func()
+		assertPanics(t, "ctx canceled during registerCleanup", func() {
+			g.claim("krace", "TestCleanupRace", raceCtx, func(fn func()) {
+				lateCleanup = fn
+				raceCancel()
+			})
+		}, `assay: Check called on completed or tearing-down *testing.T "TestCleanupRace"`)
+		if g.active != nil {
+			t.Fatalf("teardown race left non-nil g.active: %v", g.active)
+		}
+		if lateCleanup == nil {
+			t.Fatalf("registerCleanup did not capture cleanup callback")
+		}
+		lateCleanup()
+		if g.active != nil {
+			t.Fatalf("idempotent lateCleanup mutated g.active: %v", g.active)
+		}
+
+		liveCtx := context.Background()
+		var clean1, clean2 func()
+		g.claim("k1", "TestMulti1", liveCtx, func(fn func()) { clean1 = fn })
+		g.claim("k2", "TestMulti2", liveCtx, func(fn func()) { clean2 = fn })
+		if len(g.active) != 2 {
+			t.Fatalf("len(g.active) = %d, want 2", len(g.active))
+		}
+		assertPanics(t, "duplicate k1 while k2 active", func() {
+			g.claim("k1", "TestMulti1", liveCtx, func(func()) {})
+		}, `assay: Check called more than once on "TestMulti1"`)
+		clean1()
+		if g.active == nil || len(g.active) != 1 {
+			t.Fatalf("after releasing k1 of 2, g.active = %v (want len 1 non-nil)", g.active)
+		}
+		assertPanics(t, "duplicate k2 after k1 released", func() {
+			g.claim("k2", "TestMulti2", liveCtx, func(func()) {})
+		}, `assay: Check called more than once on "TestMulti2"`)
+		clean2()
+		if g.active != nil {
+			t.Fatalf("after releasing k2 of 2, g.active = %v, want nil", g.active)
+		}
+	}
+
+	// 5. Concurrent 32-goroutine contention on distinct keys and on a shared duplicate key.
+	{
+		const workers = 32
+		var g checkScopeGuard
+		liveCtx := context.Background()
+
+		startDistinct := make(chan struct{})
+		var wgDistinct sync.WaitGroup
+		wgDistinct.Add(workers)
+		for i := 0; i < workers; i++ {
+			key := i
+			go func() {
+				defer wgDistinct.Done()
+				<-startDistinct
+				var cln func()
+				g.claim(key, "TestConcDistinct", liveCtx, func(fn func()) { cln = fn })
+				runtime.Gosched()
+				cln()
+			}()
+		}
+		close(startDistinct)
+		wgDistinct.Wait()
+		if g.active != nil {
+			t.Fatalf("concurrent distinct claims left non-nil g.active: %v", g.active)
+		}
+
+		sharedKey := new(byte)
+		startShared := make(chan struct{})
+		var (
+			wgShared   sync.WaitGroup
+			resMu      sync.Mutex
+			wins       int
+			dupPanics  int
+			winCleanup func()
+		)
+		wgShared.Add(workers)
+		for i := 0; i < workers; i++ {
+			go func() {
+				defer wgShared.Done()
+				<-startShared
+				defer func() {
+					if r := recover(); r != nil {
+						msg := fmt.Sprint(r)
+						if strings.Contains(msg, `assay: Check called more than once on "TestConcShared"`) {
+							resMu.Lock()
+							dupPanics++
+							resMu.Unlock()
+							return
+						}
+						panic(r)
+					}
+				}()
+				var localCln func()
+				g.claim(sharedKey, "TestConcShared", liveCtx, func(fn func()) { localCln = fn })
+				resMu.Lock()
+				wins++
+				winCleanup = localCln
+				resMu.Unlock()
+			}()
+		}
+		close(startShared)
+		wgShared.Wait()
+		if wins != 1 || dupPanics != workers-1 || winCleanup == nil || len(g.active) != 1 {
+			t.Fatalf("shared concurrent race: wins=%d dupPanics=%d len(active)=%d, want (1, %d, 1)",
+				wins, dupPanics, len(g.active), workers-1)
+		}
+		winCleanup()
+		if g.active != nil {
+			t.Fatalf("shared concurrent winner cleanup left non-nil g.active: %v", g.active)
+		}
+	}
+
+	// 6. Bubbled *testing.T inside testing/synctest.Test: claiming an outer subtest st and an
+	//    inner synctest.Test(st, ...) bubble bt simultaneously proves pointer-identity keying
+	//    (since bt != st while bt.Name() == st.Name()), rejects duplicate claims inside the
+	//    bubble, evicts bt via bubble-scoped bt.Cleanup before synctest.Test returns while
+	//    keeping st claimed (and allowing a second sequential synctest.Test bubble sharing
+	//    st.Name()), evicts st on subtest exit, and rejects post-bubble claims on the completed bt.
+	var doneBubbleT *testing.T
+	t.Run("live_subtest_with_synctest_bubble", func(st *testing.T) {
+		claimTestingTScope(st)
+		requireActiveScopes("inside outer subtest before synctest bubble", 1, false)
+
+		synctest.Test(st, func(bt *testing.T) {
+			doneBubbleT = bt
+			if bt == st || bt.Name() != st.Name() {
+				st.Fatalf("expected distinct bubbled *testing.T sharing Name()=%q", st.Name())
+			}
+			claimTestingTScope(bt)
+			requireActiveScopes("inside first synctest bubble alongside claimed outer subtest", 2, false)
+			assertPanics(st, "duplicate claim inside synctest bubble", func() {
+				claimTestingTScope(bt)
+			}, "assay: Check called more than once on "+strconv.Quote(bt.Name()))
+			requireActiveScopes("inside first synctest bubble after duplicate panic", 2, false)
+		})
+		requireActiveScopes("after first synctest bubble cleanup eviction with outer subtest still active", 1, false)
+
+		assertPanics(st, "outer subtest still claimed after first synctest bubble eviction", func() {
+			claimTestingTScope(st)
+		}, "assay: Check called more than once on "+strconv.Quote(st.Name()))
+
+		synctest.Test(st, func(bt2 *testing.T) {
+			claimTestingTScope(bt2)
+			requireActiveScopes("inside second sequential synctest bubble alongside outer subtest", 2, false)
+		})
+		requireActiveScopes("after second synctest bubble cleanup eviction with outer subtest still active", 1, false)
+	})
+	requireActiveScopes("after outer subtest completion", 0, true)
+
+	assertPanics(t, "claim on completed synctest bubble *testing.T", func() {
+		claimTestingTScope(doneBubbleT)
+	}, "completed or tearing-down *testing.T")
+	requireActiveScopes("after completed synctest bubble panic", 0, true)
 }

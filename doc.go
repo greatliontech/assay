@@ -6,7 +6,7 @@
 // Companion package [github.com/greatliontech/assay/law] layers reusable codec,
 // differential, and algebraic property constructors on top of assay. Every
 // production package in the module uses only the Go standard library, declares
-// no init functions or mutable package-level state, performs no ambient
+// no init functions or cross-test persistent global state, performs no ambient
 // wall-clock or unsolicited filesystem reads, and executes safely inside
 // [testing/synctest] bubbles.
 //
@@ -17,10 +17,11 @@
 // [*testing.F]) and returns a [Stats] summary. Each [Check] call owns one
 // t.Name() target scope (isolate multiple [Check] calls within one test
 // function in distinct [testing.T.Run] subtests so ASSAY_REPLAY targets a
-// single property), and each trial executes on its own isolated goroutine with
-// a trial-scoped [T.Context], isolated [T.TempDir] directories, LIFO
-// [T.Cleanup] hooks, buffered logs, and panic or unexpected [runtime.Goexit]
-// recovery.
+// single property), panicking on nil or typed-nil t and if called more than
+// once on the same live [*testing.T] or on a tearing-down or completed
+// [*testing.T]. Each trial executes on its own isolated goroutine with a
+// trial-scoped [T.Context], isolated [T.TempDir] directories, LIFO [T.Cleanup]
+// hooks, buffered logs, and panic or unexpected [runtime.Goexit] recovery.
 //
 // When a trial fails, [Check] verifies determinism before and after shrinking
 // to a minimal counterexample sharing the initial failure verdict (customizable
@@ -29,8 +30,9 @@
 //
 // [AssertShrinks] tests generator and custom combinator shrinking directly by
 // finding a witness satisfying a fault predicate and verifying that shrinking
-// reaches a minimal predicate. [MakeFuzz] bridges any *[T] property into a
-// native [*testing.F] target callback accepting *[testing.T] and []byte.
+// reaches a minimal predicate (panicking on nil or typed-nil t). [MakeFuzz]
+// bridges any *[T] property into a native [*testing.F] target callback
+// accepting *[testing.T] and []byte.
 //
 // # Generators and Combinators
 //

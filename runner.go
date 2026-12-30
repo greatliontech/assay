@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 
 	"github.com/greatliontech/assay/internal/choicetree"
 	"github.com/greatliontech/assay/internal/ir"
@@ -53,30 +54,92 @@ func (env *runnerEnv) lazyBaseTempDir() string {
 	return env.baseTempDir
 }
 
+func isTypedNil(v any) bool {
+	switch rv := reflect.ValueOf(v); rv.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Map, reflect.Pointer, reflect.Slice:
+		return rv.IsNil()
+	default:
+		return false
+	}
+}
+
 func validateOuterTB(tb TB, caller string) {
-	if tb == nil {
+	if tb == nil || isTypedNil(tb) {
 		panic("assay: " + caller + " requires non-nil TB")
 	}
-	if at, ok := tb.(*T); ok {
-		if at == nil {
-			panic("assay: " + caller + " requires non-nil TB")
-		}
+	if _, ok := tb.(*T); ok {
 		panic("assay: nested or leaked *assay.T passed as outer TB to " + caller)
 	}
+}
+
+type checkScopeGuard struct {
+	mu     sync.Mutex
+	active map[any]struct{}
+}
+
+var activeCheckScopes checkScopeGuard
+
+func claimTestingTScope(tb TB) {
+	if _, ok := tb.(*testing.T); !ok {
+		return
+	}
+	ctx := tb.Context()
+	if ctx == nil {
+		return
+	}
+	activeCheckScopes.claim(tb, tb.Name(), ctx, tb.Cleanup)
+}
+
+func (g *checkScopeGuard) claim(key any, name string, ctx context.Context, registerCleanup func(func())) {
+	if ctx.Err() != nil {
+		panic(fmt.Sprintf("assay: Check called on completed or tearing-down *testing.T %q", name))
+	}
+	g.mu.Lock()
+	if _, dup := g.active[key]; dup {
+		g.mu.Unlock()
+		panic(fmt.Sprintf(
+			"assay: Check called more than once on %q: each Check binds its deterministic seed and ASSAY_REPLAY target to t.Name(), so wrap each Check in its own t.Run subtest",
+			name,
+		))
+	}
+	if g.active == nil {
+		g.active = make(map[any]struct{})
+	}
+	g.active[key] = struct{}{}
+	g.mu.Unlock()
+
+	registerCleanup(func() {
+		g.release(key)
+	})
+	if ctx.Err() != nil {
+		g.release(key)
+		panic(fmt.Sprintf("assay: Check called on completed or tearing-down *testing.T %q", name))
+	}
+}
+
+func (g *checkScopeGuard) release(key any) {
+	g.mu.Lock()
+	delete(g.active, key)
+	if len(g.active) == 0 {
+		g.active = nil
+	}
+	g.mu.Unlock()
 }
 
 // Check executes prop across generated, exhausted, or replayed trials according
 // to opts and ASSAY_* environment configuration. Each Check call owns one
 // t.Name() target scope, so multiple Check calls inside one test function
-// should run in distinct [testing.T.Run] subtests for single-target
-// ASSAY_REPLAY reproduction. Panics on nil t, nil prop, any nil [Option], or
-// *[T] passed as outer [TB].
+// must run in distinct [testing.T.Run] subtests for single-target
+// ASSAY_REPLAY reproduction. Panics on nil or typed-nil t, nil prop, any nil
+// [Option], *[T] passed as outer [TB], or when called more than once on the
+// same live [*testing.T] or on a tearing-down or completed [*testing.T].
 func Check(t TB, prop func(*T), opts ...Option) Stats {
 	validateOuterTB(t, "Check")
 	if prop == nil {
 		panic("assay: Check requires non-nil property")
 	}
 	rawCfg := applyRunOptions(opts)
+	claimTestingTScope(t)
 	id := extractRunIdentity(t, reflect.ValueOf(prop).Pointer())
 
 	t.Helper()
@@ -654,8 +717,8 @@ func (env *runnerEnv) handleSearchFailure(stats *Stats, orig trialResult, prop f
 // t if fault never triggers, if fault triggers only on values already
 // satisfying minimal, or if the minimized counterexample does not satisfy
 // minimal. It honors opts and [WithEnv] while ignoring ASSAY_REPLAY. Panics on
-// nil t, nil or uninitialized gen, nil fault, nil minimal, any nil [Option],
-// or *[T] passed as outer [TB].
+// nil or typed-nil t, nil or uninitialized gen, nil fault, nil minimal, any
+// nil [Option], or *[T] passed as outer [TB].
 func AssertShrinks[V any](t TB, gen *Gen[V], fault func(V) bool, minimal func(V) bool, opts ...Option) {
 	validateOuterTB(t, "AssertShrinks")
 	if !gen.valid() {

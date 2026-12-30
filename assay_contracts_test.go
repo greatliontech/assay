@@ -186,6 +186,44 @@ func TestInternalHelperTotalityAndEdgeContracts(t *testing.T) {
 		t.Fatalf("recordHelperFromPCs(nil) recorded helper: %v", atEmpty.helpers)
 	}
 
+	// Verify isTypedNil across nil, all five nilable method-bearing kinds (nil and non-nil),
+	// and non-nilable scalar or struct values carrying nil fields.
+	var (
+		nilChan  chan int
+		nilFunc  func()
+		nilMap   map[string]int
+		nilPtr   *int
+		nilSlice []int
+	)
+	for _, v := range []any{nilChan, nilFunc, nilMap, nilPtr, nilSlice} {
+		if !isTypedNil(v) {
+			t.Fatalf("isTypedNil(%T) = false, want true", v)
+		}
+	}
+	liveInt := 7
+	type structWithNils struct {
+		ch chan int
+		fn func()
+		m  map[string]int
+		p  *int
+		s  []int
+	}
+	for _, v := range []any{
+		nil,
+		make(chan int),
+		func() {},
+		map[string]int{},
+		&liveInt,
+		[]int{},
+		0,
+		"ok",
+		structWithNils{},
+	} {
+		if isTypedNil(v) {
+			t.Fatalf("isTypedNil(%T) = true, want false", v)
+		}
+	}
+
 	// Verify walkStackFramesFrom exact skip offset parity across < 64 fast path and >= 64 overflow path.
 	var probeWalk func(depth, skip int) (firstFn string, sawRoot bool)
 	probeWalk = func(depth, skip int) (firstFn string, sawRoot bool) {
@@ -2990,13 +3028,11 @@ func buildSuiteCallGraph(
 		return false
 	}
 
-	// Pre-collect all non-blank package-level test variables so any mutation or closure/channel
+	// Pre-collect all non-blank package-level variables across checkFiles (both test files and
+	// the single allowlisted activeCheckScopes guard in runner.go) so any mutation or closure/channel
 	// write across any file in the suite (AssignStmt, SendStmt, &v, method call, or slice/map
 	// write) attributes its outgoing references and verdict forwarders directly to g.edges[vObj].
 	for _, af := range checkFiles {
-		if !isTestFileAST[af] {
-			continue
-		}
 		for _, decl := range af.Decls {
 			gd, ok := decl.(*ast.GenDecl)
 			if !ok || gd.Tok != token.VAR {
@@ -3558,11 +3594,43 @@ func auditLevel2OuterAuthority(
 		}
 		switch fn.Name() {
 		case "Check", "MakeFuzz", "AssertShrinks", "runMakeFuzzTarget", "newRunnerEnv",
-			"runWithExecutorTB", "validateOuterTB", "extractRunIdentity":
+			"runWithExecutorTB", "validateOuterTB", "extractRunIdentity", "claimTestingTScope":
 			return true
 		default:
 			return false
 		}
+	}
+
+	isClaimTestingTScope := func(obj types.Object) bool {
+		fn, ok := normalizeGraphObj(obj).(*types.Func)
+		return ok && fn.Pkg() != nil && fn.Pkg().Path() == assayModulePath &&
+			fn.Type().(*types.Signature).Recv() == nil && fn.Name() == "claimTestingTScope"
+	}
+
+	isTestingTPtr := func(t types.Type) bool {
+		p, ok := types.Unalias(t).(*types.Pointer)
+		if !ok {
+			return false
+		}
+		named, ok := types.Unalias(p.Elem()).(*types.Named)
+		return ok && named.Origin().Obj() != nil && named.Origin().Obj().Pkg() != nil &&
+			named.Origin().Obj().Pkg().Path() == "testing" && named.Origin().Obj().Name() == "T"
+	}
+
+	isLiteralTypedNilConversion := func(e ast.Expr) bool {
+		for {
+			pe, isParen := e.(*ast.ParenExpr)
+			if !isParen {
+				break
+			}
+			e = pe.X
+		}
+		ce, isCall := e.(*ast.CallExpr)
+		if !isCall || len(ce.Args) != 1 || ce.Ellipsis.IsValid() || !tInfo.Types[ce.Fun].IsType() {
+			return false
+		}
+		argTV, ok := tInfo.Types[ce.Args[0]]
+		return ok && argTV.IsNil() && argTV.Type == types.Typ[types.UntypedNil]
 	}
 
 	isStandaloneBridgeMethod := func(obj types.Object) bool {
@@ -3828,6 +3896,13 @@ func auditLevel2OuterAuthority(
 		}
 		af := testOnlyFiles[fn]
 		directCalleeIdents := make(map[*ast.Ident]bool)
+		inScopeGuardIsolationTest := func(ancestors []ast.Node) bool {
+			if suitePkgPath != assayModulePath || fn != "assay_faults_test.go" || len(ancestors) < 2 {
+				return false
+			}
+			fd, ok := ancestors[1].(*ast.FuncDecl)
+			return ok && fd.Recv == nil && fd.Name.Name == "TestCheckTestingTScopeIsolationAndGuardRaces"
+		}
 
 		// Pass 1: record direct callees (plus uncallable reflect.TypeOf(<runnerFn>)), enforce
 		// zero aliasing of runner TB entrypoints, enforce the closed non-alias non-generic
@@ -4166,7 +4241,13 @@ func auditLevel2OuterAuthority(
 				if id := resolveExprIdent(p.Fun); id != nil {
 					calleeObj = normalizeGraphObj(tInfo.Uses[id])
 				}
+				if isLiteralTypedNilConversion(expr) {
+					return true
+				}
 				if argIdx == 0 && isStdTBType(tv.Type) && isStandaloneBridgeMethod(calleeObj) {
+					return true
+				}
+				if argIdx == 0 && isTestingTPtr(tv.Type) && isClaimTestingTScope(calleeObj) && inScopeGuardIsolationTest(stack) {
 					return true
 				}
 				ftv, ok := tInfo.Types[p.Fun]
@@ -4239,6 +4320,19 @@ func auditLevel2OuterAuthority(
 			switch x := n.(type) {
 			case *ast.Ident:
 				uObj := normalizeGraphObj(tInfo.Uses[x])
+				if vObj, isVar := uObj.(*types.Var); isVar && !vObj.IsField() &&
+					vObj.Pkg() != nil && vObj.Pkg().Path() == assayModulePath && vObj.Name() == "activeCheckScopes" {
+					if !inScopeGuardIsolationTest(p3Stack) {
+						seamErr = fmt.Errorf("REQ-harn-stratification: Level-2 test %s (%s) accesses activeCheckScopes outside TestCheckTestingTScopeIsolationAndGuardRaces",
+							suitePkgPath, fset.Position(x.Pos()))
+						return false
+					}
+				}
+				if isClaimTestingTScope(uObj) && !inScopeGuardIsolationTest(p3Stack) {
+					seamErr = fmt.Errorf("REQ-harn-stratification: Level-2 test %s (%s) invokes claimTestingTScope outside TestCheckTestingTScopeIsolationAndGuardRaces",
+						suitePkgPath, fset.Position(x.Pos()))
+					return false
+				}
 				if fnObj, isFn := uObj.(*types.Func); isFn &&
 					fnObj.Pkg() != nil && fnObj.Pkg().Path() == assayModulePath &&
 					fnObj.Type().(*types.Signature).Recv() != nil {
@@ -4742,6 +4836,152 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 		"Callers": true, "CallersFrames": true, "Frame": true, "Frames": true,
 		"FuncForPC": true, "Goexit": true, "KeepAlive": true,
 	}
+	stdSyncPkg, err := stdImp.Import("sync")
+	if err != nil {
+		return fmt.Errorf("import stdlib sync: %w", err)
+	}
+	syncMutexType := stdSyncPkg.Scope().Lookup("Mutex").Type()
+	wantActiveMapType := types.NewMap(types.Universe.Lookup("any").Type(), types.NewStruct(nil, nil))
+	isAllowedCheckScopeGuardVar := func(vObj types.Object) bool {
+		v, ok := vObj.(*types.Var)
+		if !ok || v == nil {
+			return false
+		}
+		named, ok := types.Unalias(v.Type()).(*types.Named)
+		if !ok || named.Origin().Obj() == nil || named.Origin().Obj().IsAlias() || named.TypeParams() != nil {
+			return false
+		}
+		obj := named.Origin().Obj()
+		if obj.Pkg() == nil || obj.Pkg().Path() != assayModulePath || obj.Name() != "checkScopeGuard" {
+			return false
+		}
+		st, ok := named.Underlying().(*types.Struct)
+		if !ok || st.NumFields() != 2 {
+			return false
+		}
+		if st.Field(0).Embedded() || st.Field(0).Name() != "mu" || !types.Identical(st.Field(0).Type(), syncMutexType) || st.Tag(0) != "" {
+			return false
+		}
+		if st.Field(1).Embedded() || st.Field(1).Name() != "active" || !types.Identical(st.Field(1).Type(), wantActiveMapType) || st.Tag(1) != "" {
+			return false
+		}
+		if types.NewMethodSet(named).Len() != 0 {
+			return false
+		}
+		ptrMSet := types.NewMethodSet(types.NewPointer(named))
+		if ptrMSet.Len() != 2 {
+			return false
+		}
+		gotMethods := []string{ptrMSet.At(0).Obj().Name(), ptrMSet.At(1).Obj().Name()}
+		slices.Sort(gotMethods)
+		return gotMethods[0] == "claim" && gotMethods[1] == "release"
+	}
+
+	auditCheckScopeClaimOrder := func(fn *ast.FuncDecl, info *types.Info) error {
+		if fn.Body == nil || fn.Type.Params == nil || len(fn.Type.Params.List) < 2 ||
+			len(fn.Type.Params.List[0].Names) == 0 || len(fn.Type.Params.List[1].Names) == 0 {
+			return fmt.Errorf("REQ-run-entrypoints: Check missing outer TB/prop parameters or body")
+		}
+		outerTBParamObj := info.Defs[fn.Type.Params.List[0].Names[0]]
+		propParamObj := info.Defs[fn.Type.Params.List[1].Names[0]]
+		nilObj := types.Universe.Lookup("nil")
+		wantSteps := []string{
+			"validateOuterTB",
+			"prop==nil",
+			"applyRunOptions",
+			"claimTestingTScope",
+			"extractRunIdentity",
+			"resolveRunConfig",
+		}
+		var gotSteps []string
+		recordCall := func(ce *ast.CallExpr, inAssign bool) {
+			id := resolveExprIdent(ce.Fun)
+			if id == nil {
+				return
+			}
+			switch id.Name {
+			case "claimTestingTScope":
+				if inAssign || ce.Ellipsis.IsValid() || len(ce.Args) != 1 {
+					gotSteps = append(gotSteps, "claimTestingTScope(wrong-shape)")
+					return
+				}
+				if argID := resolveExprIdent(ce.Args[0]); argID != nil && outerTBParamObj != nil && info.Uses[argID] == outerTBParamObj {
+					gotSteps = append(gotSteps, "claimTestingTScope")
+					return
+				}
+				gotSteps = append(gotSteps, "claimTestingTScope(wrong-arg)")
+			case "validateOuterTB":
+				if inAssign || len(ce.Args) < 1 {
+					gotSteps = append(gotSteps, "validateOuterTB(wrong-shape)")
+					return
+				}
+				if argID := resolveExprIdent(ce.Args[0]); argID != nil && outerTBParamObj != nil && info.Uses[argID] == outerTBParamObj {
+					gotSteps = append(gotSteps, "validateOuterTB")
+					return
+				}
+				gotSteps = append(gotSteps, "validateOuterTB(wrong-arg)")
+			case "applyRunOptions", "extractRunIdentity", "resolveRunConfig":
+				if !inAssign {
+					gotSteps = append(gotSteps, id.Name+"(unassigned)")
+					return
+				}
+				gotSteps = append(gotSteps, id.Name)
+			}
+		}
+		for _, stmt := range fn.Body.List {
+			switch s := stmt.(type) {
+			case *ast.ExprStmt:
+				if ce, ok := s.X.(*ast.CallExpr); ok {
+					recordCall(ce, false)
+				}
+			case *ast.AssignStmt:
+				for _, rhs := range s.Rhs {
+					if ce, ok := rhs.(*ast.CallExpr); ok {
+						recordCall(ce, true)
+					}
+				}
+			case *ast.IfStmt:
+				if s.Init == nil && s.Else == nil && s.Body != nil {
+					if be, ok := s.Cond.(*ast.BinaryExpr); ok && be.Op == token.EQL {
+						idX := resolveExprIdent(be.X)
+						idY := resolveExprIdent(be.Y)
+						if idX != nil && idY != nil && info.Uses[idX] == propParamObj && info.Uses[idY] == nilObj {
+							hasTopPanic := false
+							for _, bs := range s.Body.List {
+								if es, okES := bs.(*ast.ExprStmt); okES {
+									if pce, okCE := es.X.(*ast.CallExpr); okCE {
+										if pid := resolveExprIdent(pce.Fun); pid != nil && info.Uses[pid] == types.Universe.Lookup("panic") {
+											hasTopPanic = true
+										}
+									}
+								}
+							}
+							if hasTopPanic {
+								gotSteps = append(gotSteps, "prop==nil")
+							}
+						}
+					}
+				}
+			}
+		}
+		if !slices.Equal(gotSteps, wantSteps) {
+			return fmt.Errorf("REQ-run-entrypoints: Check prologue steps = %v, want %v", gotSteps, wantSteps)
+		}
+		claimRefsInCheck := 0
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok && id.Name == "claimTestingTScope" && info.Uses[id] != nil {
+				claimRefsInCheck++
+			}
+			return true
+		})
+		if claimRefsInCheck != 1 {
+			return fmt.Errorf("REQ-run-entrypoints: Check references claimTestingTScope %d times, want 1", claimRefsInCheck)
+		}
+		return nil
+	}
+
+	sawCheckDecl := false
+	var activeCheckScopesObj types.Object
 	for _, pkgPath := range topoOrder {
 		p := corpus.pkgs[pkgPath]
 		info := prodInfos[pkgPath]
@@ -4752,6 +4992,12 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 					if d.Recv == nil && d.Name.Name == "init" {
 						return fmt.Errorf("REQ-arch-purity: %s/%s declares forbidden init() function", pkgPath, fileName)
 					}
+					if pkgPath == assayModulePath && fileName == "runner.go" && d.Recv == nil && d.Name.Name == "Check" {
+						sawCheckDecl = true
+						if err := auditCheckScopeClaimOrder(d, info); err != nil {
+							return err
+						}
+					}
 				case *ast.GenDecl:
 					if d.Tok == token.VAR {
 						for _, spec := range d.Specs {
@@ -4760,10 +5006,17 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 								continue
 							}
 							for _, nameIdent := range vs.Names {
-								if nameIdent.Name != "_" {
-									return fmt.Errorf("REQ-arch-purity: %s/%s declares non-blank package-level var %q",
-										pkgPath, fileName, nameIdent.Name)
+								if nameIdent.Name == "_" {
+									continue
 								}
+								if pkgPath == assayModulePath && fileName == "runner.go" &&
+									len(vs.Names) == 1 && nameIdent.Name == "activeCheckScopes" &&
+									len(vs.Values) == 0 && isAllowedCheckScopeGuardVar(info.Defs[nameIdent]) {
+									activeCheckScopesObj = info.Defs[nameIdent]
+									continue
+								}
+								return fmt.Errorf("REQ-arch-purity: %s/%s declares non-blank package-level var %q",
+									pkgPath, fileName, nameIdent.Name)
 							}
 							for _, valExpr := range vs.Values {
 								var callErr error
@@ -4848,6 +5101,65 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 					return fmt.Errorf("REQ-arch-purity: %s calls errors.%s at %s", pkgPath, oname, pos)
 				}
 			}
+		}
+	}
+	if !sawCheckDecl {
+		return fmt.Errorf("REQ-run-entrypoints: missing Check declaration in %s/runner.go", assayModulePath)
+	}
+	if activeCheckScopesObj == nil {
+		return fmt.Errorf("REQ-run-entrypoints: missing activeCheckScopes declaration in %s/runner.go", assayModulePath)
+	}
+	{
+		assayProd := corpus.pkgs[assayModulePath].prodFiles
+		assayInfo := prodInfos[assayModulePath]
+		activeVarUses := 0
+		claimFnUses := 0
+		for fileName, af := range assayProd {
+			for _, decl := range af.Decls {
+				curFnName := ""
+				if fd, isFD := decl.(*ast.FuncDecl); isFD && fd.Recv == nil {
+					curFnName = fd.Name.Name
+				}
+				var scopeUseErr error
+				ast.Inspect(decl, func(n ast.Node) bool {
+					if scopeUseErr != nil || n == nil {
+						return false
+					}
+					id, isID := n.(*ast.Ident)
+					if !isID {
+						return true
+					}
+					u := assayInfo.Uses[id]
+					if u == nil {
+						return true
+					}
+					if u == activeCheckScopesObj {
+						if fileName != "runner.go" || curFnName != "claimTestingTScope" {
+							scopeUseErr = fmt.Errorf("REQ-arch-purity: %s/%s references activeCheckScopes outside runner.go claimTestingTScope (%s)",
+								assayModulePath, fileName, corpus.fset.Position(id.Pos()))
+							return false
+						}
+						activeVarUses++
+					} else if fnObj, isFn := u.(*types.Func); isFn && fnObj.Pkg() != nil &&
+						fnObj.Pkg().Path() == assayModulePath && fnObj.Type().(*types.Signature).Recv() == nil &&
+						fnObj.Name() == "claimTestingTScope" {
+						if fileName != "runner.go" || curFnName != "Check" {
+							scopeUseErr = fmt.Errorf("REQ-run-entrypoints: %s/%s references claimTestingTScope outside runner.go Check (%s)",
+								assayModulePath, fileName, corpus.fset.Position(id.Pos()))
+							return false
+						}
+						claimFnUses++
+					}
+					return true
+				})
+				if scopeUseErr != nil {
+					return scopeUseErr
+				}
+			}
+		}
+		if activeVarUses != 1 || claimFnUses != 1 {
+			return fmt.Errorf("REQ-arch-purity: runner.go scope-guard use counts = (activeCheckScopes=%d, claimTestingTScope=%d), want (1, 1)",
+				activeVarUses, claimFnUses)
 		}
 	}
 
@@ -5267,8 +5579,11 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 		assayModulePath + ".Check":                                 true,
 		assayModulePath + ".MakeFuzz":                              true,
 		assayModulePath + ".AssertShrinks":                         true,
+		assayModulePath + ".claimTestingTScope":                    true,
 		assayModulePath + ".runMakeFuzzTarget":                     true,
 		assayModulePath + ".newRunnerEnv":                          true,
+		"(*" + assayModulePath + ".checkScopeGuard).claim":         true,
+		"(*" + assayModulePath + ".checkScopeGuard).release":       true,
 		"(*" + assayModulePath + ".runnerEnv).runOneTrial":         true,
 		"(*" + assayModulePath + ".runnerEnv).executeSearch":       true,
 		"(*" + assayModulePath + ".runnerEnv).executeAssayReplay":  true,
@@ -5361,6 +5676,43 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 				allowedSpyExportedMethods,
 			)
 
+			totalL0Roots += len(suiteGraph.l0Roots)
+			allSuiteL0Roots := make([]types.Object, 0, len(suiteGraph.l0Roots)+len(suiteGraph.extraInitRoots))
+			allSuiteL0Roots = append(allSuiteL0Roots, suiteGraph.l0Roots...)
+			allSuiteL0Roots = append(allSuiteL0Roots, suiteGraph.extraInitRoots...)
+			for _, root := range allSuiteL0Roots {
+				seen := map[types.Object]bool{root: true}
+				q := []types.Object{root}
+				for len(q) > 0 {
+					cur := q[0]
+					q = q[1:]
+					for _, nxt := range suiteGraph.edges[cur] {
+						if nxt == nil {
+							continue
+						}
+						if fn, ok := nxt.(*types.Func); ok && fn.Pkg() != nil {
+							full := fn.FullName()
+							if forbiddenL0Targets[full] {
+								return fmt.Errorf("REQ-harn-stratification: Level-0 test %s.%s transitively invokes %s",
+									suite.suitePkgPath, root.Name(), full)
+							}
+						}
+						if !seen[nxt] {
+							seen[nxt] = true
+							if _, hasEdges := suiteGraph.edges[nxt]; hasEdges {
+								q = append(q, nxt)
+							}
+						}
+					}
+				}
+				for visitedObj := range seen {
+					if suiteGraph.pkgTestVars[visitedObj] {
+						return fmt.Errorf("REQ-harn-stratification: Level-0 test %s.%s accesses mutable test package var %s",
+							suite.suitePkgPath, root.Name(), visitedObj.Name())
+					}
+				}
+			}
+
 			if pkgPath == assayModulePath {
 				suiteTBNamed := tbNamedType
 				if suite.suitePkgPath == assayModulePath {
@@ -5397,43 +5749,6 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 						allowedSpyExportedMethods,
 					); err != nil {
 						return err
-					}
-				}
-			}
-
-			totalL0Roots += len(suiteGraph.l0Roots)
-			allSuiteL0Roots := make([]types.Object, 0, len(suiteGraph.l0Roots)+len(suiteGraph.extraInitRoots))
-			allSuiteL0Roots = append(allSuiteL0Roots, suiteGraph.l0Roots...)
-			allSuiteL0Roots = append(allSuiteL0Roots, suiteGraph.extraInitRoots...)
-			for _, root := range allSuiteL0Roots {
-				seen := map[types.Object]bool{root: true}
-				q := []types.Object{root}
-				for len(q) > 0 {
-					cur := q[0]
-					q = q[1:]
-					for _, nxt := range suiteGraph.edges[cur] {
-						if nxt == nil {
-							continue
-						}
-						if fn, ok := nxt.(*types.Func); ok && fn.Pkg() != nil {
-							full := fn.FullName()
-							if forbiddenL0Targets[full] {
-								return fmt.Errorf("REQ-harn-stratification: Level-0 test %s.%s transitively invokes %s",
-									suite.suitePkgPath, root.Name(), full)
-							}
-						}
-						if !seen[nxt] {
-							seen[nxt] = true
-							if _, hasEdges := suiteGraph.edges[nxt]; hasEdges {
-								q = append(q, nxt)
-							}
-						}
-					}
-				}
-				for visitedObj := range seen {
-					if suiteGraph.pkgTestVars[visitedObj] {
-						return fmt.Errorf("REQ-harn-stratification: Level-0 test %s.%s accesses mutable test package var %s",
-							suite.suitePkgPath, root.Name(), visitedObj.Name())
 					}
 				}
 			}
@@ -6751,6 +7066,82 @@ func TestModuleArchitecturePurityScopeAndStratificationAnalyzers(t *testing.T) {
 	mustReject("prod_nonblank_package_var", "non-blank package-level var", func(c *moduleCorpusSnapshot) {
 		c.pkgs[irPkgPath].prodFiles["inj_var.go"] = parseSynthetic("ir", "var leakedGlobalState = 1")
 	})
+	mustReject("prod_runner_other_nonblank_var", "non-blank package-level var \"extraRunnerScopeVar\"", func(c *moduleCorpusSnapshot) {
+		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
+			"var activeCheckScopes checkScopeGuard",
+			"var activeCheckScopes checkScopeGuard\nvar extraRunnerScopeVar checkScopeGuard",
+		)
+	})
+	mustReject("prod_runner_wrong_type_active_check_scopes", "non-blank package-level var \"activeCheckScopes\"", func(c *moduleCorpusSnapshot) {
+		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
+			"var activeCheckScopes checkScopeGuard",
+			"type wrongScopeGuard struct{ checkScopeGuard }\nvar activeCheckScopes wrongScopeGuard",
+		)
+	})
+	mustReject("prod_runner_mutated_check_scope_guard_struct", "non-blank package-level var \"activeCheckScopes\"", func(c *moduleCorpusSnapshot) {
+		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
+			"active map[any]struct{}",
+			"active map[any]struct{}\n\tleaked int",
+		)
+	})
+	mustReject("prod_runner_active_check_scopes_with_initializer", "non-blank package-level var \"activeCheckScopes\"", func(c *moduleCorpusSnapshot) {
+		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
+			"var activeCheckScopes checkScopeGuard",
+			"var activeCheckScopes = checkScopeGuard{}",
+		)
+	})
+	mustReject("prod_active_check_scopes_in_other_root_file", "assay/inj_scope.go declares non-blank package-level var \"activeCheckScopes\"", func(c *moduleCorpusSnapshot) {
+		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
+			"var activeCheckScopes checkScopeGuard",
+			"",
+		)
+		c.pkgs[assayModulePath].prodFiles["inj_scope.go"] = parseSynthetic("assay", "var activeCheckScopes checkScopeGuard\n")
+	})
+	mustReject("prod_active_check_scopes_in_law", "assay/law/inj_scope.go declares non-blank package-level var \"activeCheckScopes\"", func(c *moduleCorpusSnapshot) {
+		c.pkgs[lawPkgPath].prodFiles["inj_scope.go"] = parseSynthetic("law", "import \"sync\"\ntype checkScopeGuard struct { mu sync.Mutex; active map[any]struct{} }\nvar activeCheckScopes checkScopeGuard\n")
+	})
+	mustReject("prod_active_check_scopes_in_internal", "internal/ir/inj_scope.go declares non-blank package-level var \"activeCheckScopes\"", func(c *moduleCorpusSnapshot) {
+		c.pkgs[irPkgPath].prodFiles["inj_scope.go"] = parseSynthetic("ir", "import \"sync\"\ntype checkScopeGuard struct { mu sync.Mutex; active map[any]struct{} }\nvar activeCheckScopes checkScopeGuard\n")
+	})
+	mustReject("prod_check_missing_claim_testing_t_scope", "REQ-run-entrypoints: Check prologue steps", func(c *moduleCorpusSnapshot) {
+		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
+			"\tclaimTestingTScope(t)\n",
+			"",
+		)
+	})
+	mustReject("prod_check_claim_before_preconditions", "REQ-run-entrypoints: Check prologue steps", func(c *moduleCorpusSnapshot) {
+		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
+			"\tvalidateOuterTB(t, \"Check\")\n\tif prop == nil {\n\t\tpanic(\"assay: Check requires non-nil property\")\n\t}\n\trawCfg := applyRunOptions(opts)\n\tclaimTestingTScope(t)",
+			"\tvalidateOuterTB(t, \"Check\")\n\tclaimTestingTScope(t)\n\tif prop == nil {\n\t\tpanic(\"assay: Check requires non-nil property\")\n\t}\n\trawCfg := applyRunOptions(opts)",
+		)
+	})
+	mustReject("prod_check_claim_wrong_arg", "REQ-run-entrypoints: Check prologue steps", func(c *moduleCorpusSnapshot) {
+		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
+			"\tclaimTestingTScope(t)\n",
+			"\tclaimTestingTScope(nil)\n",
+		)
+	})
+	mustReject("prod_check_conditional_claim_testing_t_scope", "REQ-run-entrypoints: Check prologue steps", func(c *moduleCorpusSnapshot) {
+		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
+			"\tclaimTestingTScope(t)\n",
+			"\tif false {\n\t\tclaimTestingTScope(t)\n\t}\n",
+		)
+	})
+	mustReject("prod_check_deferred_claim_testing_t_scope", "REQ-run-entrypoints: Check prologue steps", func(c *moduleCorpusSnapshot) {
+		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
+			"\tclaimTestingTScope(t)\n",
+			"\tdefer claimTestingTScope(t)\n",
+		)
+	})
+	mustReject("prod_check_scope_guard_extra_method", "non-blank package-level var \"activeCheckScopes\"", func(c *moduleCorpusSnapshot) {
+		c.pkgs[assayModulePath].prodFiles["inj_guard_method.go"] = parseSynthetic("assay", "func (g *checkScopeGuard) extra() { _ = g }\n")
+	})
+	mustReject("prod_active_check_scopes_used_outside_claim_helper", "references activeCheckScopes outside runner.go claimTestingTScope", func(c *moduleCorpusSnapshot) {
+		c.pkgs[assayModulePath].prodFiles["inj_scope_read.go"] = parseSynthetic("assay", "func leakActiveScopesCount() int { return len(activeCheckScopes.active) }\n")
+	})
+	mustReject("prod_claim_testing_t_scope_called_outside_check", "references claimTestingTScope outside runner.go Check", func(c *moduleCorpusSnapshot) {
+		c.pkgs[assayModulePath].prodFiles["inj_claim_call.go"] = parseSynthetic("assay", "func bypassClaim(t TB) { claimTestingTScope(t) }\n")
+	})
 	mustReject("prod_blank_var_disguised_init_call", "executes function call inside package-level blank var", func(c *moduleCorpusSnapshot) {
 		c.pkgs[irPkgPath].prodFiles["inj_blank_call.go"] = parseSynthetic("ir", "func sideEffect() int { return 1 }\nvar _ = sideEffect()")
 	})
@@ -6942,6 +7333,72 @@ func TestInjectedGenericLevel0(t *testing.T) { l0GenericBox[int]{}.fire() }
 		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
 		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
 func TestDirectTestingTAuthority(t *testing.T) { (Check)(t, func(*T) {}) }
+`)
+	})
+	mustReject("level2_subtest_passes_testing_t_to_check_rejected", "passes or widens *testing.T", func(c *moduleCorpusSnapshot) {
+		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
+		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
+func TestSubtestDirectCheckRejected(t *testing.T) {
+	t.Run("sub", func(st *testing.T) { Check(st, func(*T) {}) })
+}
+`)
+	})
+	mustReject("level2_nil_var_testing_t_to_check_rejected", "passes or widens *testing.T", func(c *moduleCorpusSnapshot) {
+		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
+		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
+func TestNilVarTestingTToCheckRejected(t *testing.T) {
+	_ = t
+	var nilT *testing.T
+	Check(nilT, func(*T) {})
+}
+`)
+	})
+	mustReject("level2_testing_b_to_claim_testing_t_scope_rejected", "passes or widens *testing.B", func(c *moduleCorpusSnapshot) {
+		orig := c.pkgs[assayModulePath].testFiles["bench_test.go"]
+		c.pkgs[assayModulePath].testFiles["bench_test.go"] = appendDeclsToFile(orig, "assay", `
+func BenchmarkBadClaimScopeB(b *testing.B) { claimTestingTScope(b) }
+`)
+	})
+	mustReject("level0_calls_claim_testing_t_scope_rejected", "transitively invokes github.com/greatliontech/assay.claimTestingTScope", func(c *moduleCorpusSnapshot) {
+		orig := c.pkgs[assayModulePath].testFiles["assay_harness_test.go"]
+		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = appendDeclsToFile(orig, "assay", `
+func TestL0CallsClaimTestingTScope(t *testing.T) { claimTestingTScope(newSpyTB(t, "x")) }
+`)
+	})
+	mustReject("level0_accesses_active_check_scopes_rejected", "Level-0 test github.com/greatliontech/assay.TestL0AccessesActiveCheckScopes transitively invokes (*github.com/greatliontech/assay.checkScopeGuard).claim", func(c *moduleCorpusSnapshot) {
+		orig := c.pkgs[assayModulePath].testFiles["assay_harness_test.go"]
+		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = appendDeclsToFile(orig, "assay", `
+func TestL0AccessesActiveCheckScopes(t *testing.T) {
+	_ = t
+	_ = len(activeCheckScopes.active)
+}
+`)
+	})
+	mustReject("level0_uncalled_helper_accesses_active_check_scopes_rejected", "accesses activeCheckScopes outside TestCheckTestingTScopeIsolationAndGuardRaces", func(c *moduleCorpusSnapshot) {
+		orig := c.pkgs[assayModulePath].testFiles["assay_harness_test.go"]
+		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = appendDeclsToFile(orig, "assay", `
+func deadL0ScopeHelper() int { return len(activeCheckScopes.active) }
+`)
+	})
+	mustReject("level2_claim_testing_t_scope_outside_isolation_test_rejected", "passes or widens *testing.T", func(c *moduleCorpusSnapshot) {
+		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
+		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
+func TestModelsCallsClaimTestingTScope(t *testing.T) { claimTestingTScope(t) }
+`)
+	})
+	mustReject("level2_spy_claim_testing_t_scope_outside_isolation_test_rejected", "invokes claimTestingTScope outside TestCheckTestingTScopeIsolationAndGuardRaces", func(c *moduleCorpusSnapshot) {
+		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
+		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
+func TestModelsSpyClaimTestingTScope(t *testing.T) { claimTestingTScope(newSpyTB(t, "x")) }
+`)
+	})
+	mustReject("level2_accesses_active_check_scopes_outside_isolation_test_rejected", "accesses activeCheckScopes outside TestCheckTestingTScopeIsolationAndGuardRaces", func(c *moduleCorpusSnapshot) {
+		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
+		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
+func TestModelsAccessesActiveCheckScopes(t *testing.T) {
+	_ = t
+	_ = len(activeCheckScopes.active)
+}
 `)
 	})
 	mustReject("level2_test_passes_testing_tb_interface", "passes or widens testing.TB", func(c *moduleCorpusSnapshot) {
