@@ -13,9 +13,9 @@ Derived from [docs/specs/README.md](../specs/README.md) and the tracked issue qu
 
 ## Chunk 2: `internal/ir` and `internal/choicetree` (`FlushRepro` Driver Summary, Segmented `IntervalSet`, and Parameterized Recursion Depth)
 
-- [ ] Extend `FormatTapeSummary` in `internal/ir/wire.go` (and `internal/ir/ir_harness_test.go`) to render depth-0 `SpanCollection` -> `SpanAction` step summaries alongside depth-0 `SpanDraw` frames and retire [docs/issues/flush-repro-driver-summary.md](../issues/flush-repro-driver-summary.md)
-- [ ] Replace flat `IntervalSet` shifting in `internal/choicetree/interval.go` with a segmented sorted-block structure ($O(\log m)$ operations without $O(N^2)$ 50k-soak `memmove`), export `DefaultMaxRecDepth = 16`, and parameterize `maxRecDepth` + proportional `biasStart` boundary gating in `WalkCursor.ChooseChoice` and `SampleWeightedChoice` (passing `DefaultMaxRecDepth` in `choice_modes.go`), retiring [docs/issues/choicetree-soak-intervalset-and-max-depth.md](../issues/choicetree-soak-intervalset-and-max-depth.md)
-- [ ] Verify `internal/ir` and `internal/choicetree` (plus `go test ./...` green) with Four-Pillar tests, 50k-insertion `bench_test.go` + `pprof`/escape check, `-race`, `100.0%` `-coverprofile`, `GOARCH=386`, mutation probes, `.stipulator/bindings/{eng,run,harn}.textproto` pins, independent review, and commit
+- [x] Extend `FormatTapeSummary` in `internal/ir/wire.go` (and `internal/ir/ir_harness_test.go`) to render depth-0 `SpanCollection` -> `SpanAction` step summaries alongside depth-0 `SpanDraw` frames and retire `docs/issues/flush-repro-driver-summary.md`
+- [x] Replace flat `IntervalSet` shifting in `internal/choicetree/interval.go` with a segmented sorted-block structure ($O(\log m)$ operations without $O(N^2)$ 50k-soak `memmove`), export `DefaultMaxRecDepth = 16`, and parameterize `maxRecDepth` + proportional `biasStart` boundary gating in `WalkCursor.ChooseChoice` and `SampleWeightedChoice` (passing `DefaultMaxRecDepth` in `choice_modes.go`), retiring `docs/issues/choicetree-soak-intervalset-and-max-depth.md`
+- [x] Verify `internal/ir` and `internal/choicetree` (plus `go test ./...` green) with Four-Pillar tests, 50k-insertion `bench_test.go` + `pprof`/escape check, `-race`, `100.0%` `-coverprofile`, `GOARCH=386`, mutation probes, `.stipulator/bindings/{eng,run,harn}.textproto` pins, independent review, and commit
 
 ## Chunk 3: `internal/shrink` (Two-Tier Coarse-First Fixpoint, Realized-Tape Memoization, Full-Sort Probes, and Metadata Guards)
 

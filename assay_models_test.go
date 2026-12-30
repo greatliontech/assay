@@ -3696,11 +3696,67 @@ func TestDriverEarlyStopMultiPhaseSwarmAndTelemetryModels(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing FlushRepro token: %s", earlyFlushBuf.String())
 	}
+	if !strings.Contains(earlyFlushBuf.String(), "\nstep #0 (op 0)\n") {
+		t.Fatalf("single-op Driver FlushRepro missing step #0 (op 0) summary:\n%s", earlyFlushBuf.String())
+	}
 	spyFlushCont := newSpyTB(t, "TestDriverFlushReproPrefixEarlyStop")
 	stFlushCont := runEarlyFlush(spyFlushCont, false, WithSeed(12), mapEnv(map[string]string{"ASSAY_REPLAY": preEarlyTok}))
 	spyFlushCont.requirePass(t)
 	if stFlushCont.Checks != 1 || stFlushCont.Driver.Executed["StepOnce"] != 1 {
 		t.Fatalf("prefix continuation Stats = %+v", stFlushCont)
+	}
+
+	// End-to-end FlushRepro inside multi-op Driver.Run (depth-0 SpanDraw + UnitOp + InputOp + mid-draw
+	// Custom input FlushRepro + multi-phase reopen resetting step #0).
+	var driverSummaryBuf bytes.Buffer
+	spyDrvFlush := newSpyTB(t, "TestDriverFlushReproStepSummary")
+	Check(spyDrvFlush, func(at *T) {
+		_ = Just(7).Draw(at, "seedCfg")
+		phase := 0
+		model, sut := 0, 0
+		unitReset := Op("Reset",
+			func(m *int) { *m = 1 },
+			func(_ *T, s *int) { *s = 1 },
+		).Pre(func(m *int) bool { return *m == 0 })
+		addWithFlush := OpIn("Add",
+			func(*int) *Gen[int] {
+				return Custom(func(gt *T) int {
+					if phase == 1 {
+						gt.FlushRepro()
+					}
+					return Range(5, 6).draw(gt)
+				})
+			},
+			func(m *int, v int) { *m += v },
+			func(et *T, s *int, v int) {
+				*s += v
+				if phase == 0 {
+					et.FlushRepro()
+				}
+			},
+		).Pre(func(m *int) bool { return *m >= 1 })
+		drv := NewDriver([]Operation[int, *int]{unitReset, addWithFlush}, WithSteps(2, 2))
+		drv.Run(at, &model, &sut)
+
+		// Phase 2 reopen with both ops eligible so op selection emits EvChoice before mid-input FlushRepro!
+		phase = 1
+		bothModel, bothSUT := 1, 1
+		noopEligible := Op("Ping",
+			func(*int) {},
+			func(*T, *int) {},
+		)
+		drv2 := NewDriver([]Operation[int, *int]{noopEligible, addWithFlush}, WithSteps(1, 1))
+		drv2.Run(at, &bothModel, &bothSUT)
+	}, WithChecks(8), WithSeed(31), WithEagerOutput(&driverSummaryBuf), WithEnv(nil))
+	spyDrvFlush.requirePass(t)
+	drvFlushOut := driverSummaryBuf.String()
+	for _, wantFrag := range []string{
+		"draw seedCfg = <singleton>\nstep #0 (op 0)\nstep #1 (op 1) = 5\n",
+		"step #0 (op 1) = <in-progress>\n",
+	} {
+		if !strings.Contains(drvFlushOut, wantFrag) {
+			t.Fatalf("Driver.Run FlushRepro output missing %q:\n%s", wantFrag, drvFlushOut)
+		}
 	}
 
 	// 2. Joint initial config + multi-phase reopen shrinking (Phase 1 -> crash/reopen -> Phase 2).

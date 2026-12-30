@@ -180,7 +180,7 @@ type choiceTreeHooks struct {
 	commit       func(w *WalkCursor)
 
 	chooseBool      func(w *WalkCursor, p float64) (bool, error)
-	chooseChoice    func(w *WalkCursor, baseWeights []uint32, swarmEnabled []bool, recDepth int) (uint64, error)
+	chooseChoice    func(w *WalkCursor, baseWeights []uint32, swarmEnabled []bool, recDepth, maxRecDepth int) (uint64, error)
 	chooseU64       func(w *WalkCursor, domLo, domHi uint64, sampleFn func(*rand.Rand) uint64, boundaries []uint64) (uint64, error)
 	chooseInt       func(w *WalkCursor, minV, maxV, target int64, dist NumDist) (int64, error)
 	chooseUint      func(w *WalkCursor, minV, maxV, target uint64, dist NumDist) (uint64, error)
@@ -205,7 +205,9 @@ func prodChoiceTreeHooks(raw *Tree) choiceTreeHooks {
 		abort:         func(w *WalkCursor) { w.Abort() },
 		commit:        func(w *WalkCursor) { w.Commit() },
 		chooseBool:    func(w *WalkCursor, p float64) (bool, error) { return w.ChooseBool(p) },
-		chooseChoice:  func(w *WalkCursor, bw []uint32, sw []bool, rd int) (uint64, error) { return w.ChooseChoice(bw, sw, rd) },
+		chooseChoice: func(w *WalkCursor, bw []uint32, sw []bool, rd, md int) (uint64, error) {
+			return w.ChooseChoice(bw, sw, rd, md)
+		},
 		chooseU64: func(w *WalkCursor, lo, hi uint64, sf func(*rand.Rand) uint64, b []uint64) (uint64, error) {
 			return w.ChooseU64(lo, hi, sf, b)
 		},
@@ -547,9 +549,11 @@ func rawTrieDigest(t *Tree) uint64 {
 		}
 		h = mixTrieU64(h, uint64(len(nd.bigEdges)))
 		h = mixTrieU64(h, bigMix)
-		for _, iv := range nd.exhaustedInts.spans {
-			h = mixTrieU64(h, iv.Lo)
-			h = mixTrieU64(h, iv.Hi)
+		for _, blk := range nd.exhaustedInts.blocks {
+			for _, iv := range blk.spans {
+				h = mixTrieU64(h, iv.Lo)
+				h = mixTrieU64(h, iv.Hi)
+			}
 		}
 	}
 	return h
@@ -658,9 +662,13 @@ func (w *checkedCursor) ChooseBool(p float64) (bool, error) {
 	return v, nil
 }
 
-func (w *checkedCursor) ChooseChoice(baseWeights []uint32, swarmEnabled []bool, recDepth int) (uint64, error) {
+func (w *checkedCursor) ChooseChoice(baseWeights []uint32, swarmEnabled []bool, recDepth, maxRecDepth int) (uint64, error) {
 	w.ct.r.Helper()
 	w.assertActiveCursor("ChooseChoice")
+	effMax := DefaultMaxRecDepth
+	if maxRecDepth > 0 {
+		effMax = min(maxRecDepth, MaxRecDepth)
+	}
 	var posArms []uint64
 	for i, wt := range baseWeights {
 		if wt > 0 {
@@ -669,18 +677,18 @@ func (w *checkedCursor) ChooseChoice(baseWeights []uint32, swarmEnabled []bool, 
 	}
 	depthBefore := len(w.steps)
 	prefBefore := strings.Join(w.steps, "|")
-	arm, err := w.ct.hooks.chooseChoice(w.raw, baseWeights, swarmEnabled, recDepth)
+	arm, err := w.ct.hooks.chooseChoice(w.raw, baseWeights, swarmEnabled, recDepth, maxRecDepth)
 	w.ct.auditTreeState("ChooseChoice")
 	if err != nil {
 		w.assertStepAlignment("ChooseChoice(err)")
 		if err != ErrDomainExhausted {
 			w.ct.r.Fatalf("ChooseChoice(%v) returned unexpected error %v", baseWeights, err)
 		}
-		if len(posArms) == 1 || (len(posArms) >= 1 && recDepth >= 16) {
-			w.ct.r.Fatalf("ChooseChoice(%v, recDepth=%d) returned ErrDomainExhausted on deterministic 0-choice draw",
-				baseWeights, recDepth)
+		if len(posArms) == 1 || (len(posArms) >= 1 && recDepth >= effMax) {
+			w.ct.r.Fatalf("ChooseChoice(%v, recDepth=%d, maxRecDepth=%d) returned ErrDomainExhausted on deterministic 0-choice draw",
+				baseWeights, recDepth, maxRecDepth)
 		}
-		if len(posArms) >= 2 && recDepth < 16 {
+		if len(posArms) >= 2 && recDepth < effMax {
 			obs, ok := w.ct.choiceNodes[prefBefore]
 			if !ok {
 				w.ct.r.Fatalf("ChooseChoice at unvisited prefix %q returned ErrDomainExhausted with positive-weight arms %v",
@@ -706,10 +714,10 @@ func (w *checkedCursor) ChooseChoice(baseWeights []uint32, swarmEnabled []bool, 
 	if baseWeights[arm] == 0 {
 		w.ct.r.Fatalf("ChooseChoice(%v) selected zero-weight arm %d", baseWeights, arm)
 	}
-	if len(posArms) == 1 || recDepth >= 16 {
+	if len(posArms) == 1 || recDepth >= effMax {
 		if arm != posArms[0] {
-			w.ct.r.Fatalf("ChooseChoice(%v, recDepth=%d) selected arm %d, want deterministic firstPos=%d",
-				baseWeights, recDepth, arm, posArms[0])
+			w.ct.r.Fatalf("ChooseChoice(%v, recDepth=%d, maxRecDepth=%d) selected arm %d, want deterministic firstPos=%d",
+				baseWeights, recDepth, maxRecDepth, arm, posArms[0])
 		}
 	} else {
 		var masked []uint64
@@ -968,9 +976,10 @@ type genGrammarNode struct {
 	numDist             NumDist
 	lenDist             LenDist
 
-	weights  []uint32
-	recDepth int
-	arms     []*genGrammarNode
+	weights     []uint32
+	recDepth    int
+	maxRecDepth int
+	arms        []*genGrammarNode
 
 	child      *genGrammarNode
 	rejectMod  int
@@ -1083,14 +1092,22 @@ func synthDependentGrammar(rng *rand.Rand, depth int, maxBudget int) (*genGramma
 			weights[nArms-1] = 2
 			posCount = 1
 		}
+		maxPool := [...]int{0, 1, 2, 3, 4, 8, 16, 32}
+		maxD := maxPool[rng.IntN(len(maxPool))]
+		effMax := normalizeMaxRecDepth(maxD)
+		biasStart := RecursionBiasStart(effMax)
 		recD := 0
 		switch rng.IntN(8) {
 		case 0:
-			recD = 1 + rng.IntN(3) // 1..3
+			if biasStart > 1 {
+				recD = 1 + rng.IntN(biasStart-1)
+			}
 		case 1, 2:
-			recD = 4 + rng.IntN(12) // 4..15 linear termination bias
+			if effMax > biasStart {
+				recD = biasStart + rng.IntN(effMax-biasStart)
+			}
 		case 3:
-			recD = 16 + rng.IntN(3) // >= 16 deterministic firstPos forcing
+			recD = effMax + rng.IntN(3)
 		}
 		firstPos := -1
 		for i, w := range weights {
@@ -1100,7 +1117,7 @@ func synthDependentGrammar(rng *rand.Rand, depth int, maxBudget int) (*genGramma
 			}
 		}
 		perArm := max(2, maxBudget/posCount)
-		if recD >= 16 {
+		if recD >= effMax {
 			perArm = max(2, maxBudget)
 		}
 		totalCard := 0
@@ -1111,11 +1128,11 @@ func synthDependentGrammar(rng *rand.Rand, depth int, maxBudget int) (*genGramma
 			}
 			var c int
 			arms[i], c = synthDependentGrammar(rng, depth-1, perArm)
-			if recD < 16 || i == firstPos {
+			if recD < effMax || i == firstPos {
 				totalCard += c
 			}
 		}
-		return &genGrammarNode{kind: ggChoice, weights: weights, recDepth: recD, arms: arms}, max(1, totalCard)
+		return &genGrammarNode{kind: ggChoice, weights: weights, recDepth: recD, maxRecDepth: maxD, arms: arms}, max(1, totalCard)
 
 	case 1:
 		ch, c := synthDependentGrammar(rng, depth-1, min(maxBudget, 12))
@@ -1229,11 +1246,12 @@ func enumFiniteGrammar(g *genGrammarNode) []BruteForceLeaf {
 				break
 			}
 		}
+		effMax := normalizeMaxRecDepth(g.maxRecDepth)
 		for i, wt := range g.weights {
 			if wt == 0 {
 				continue
 			}
-			if g.recDepth >= 16 && i != firstPos {
+			if g.recDepth >= effMax && i != firstPos {
 				continue
 			}
 			for _, cl := range enumFiniteGrammar(g.arms[i]) {
@@ -1459,7 +1477,7 @@ func evalGrammarOnCheckedCursor(
 				mask[pos[swarmRNG.IntN(len(pos))]] = true
 			}
 		}
-		arm, err := w.ChooseChoice(g.weights, mask, g.recDepth)
+		arm, err := w.ChooseChoice(g.weights, mask, g.recDepth, g.maxRecDepth)
 		if err != nil {
 			r.Fatalf("ChooseChoice(%v): %v", g.weights, err)
 		}
@@ -1563,7 +1581,7 @@ func TestChoiceTreeHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 		}
 		_, _ = w0.ChooseBool(0.5)
 		_ = w0.RewindReject(m)
-		_, _ = w0.ChooseChoice([]uint32{0, 1, 1}, []bool{false, true, false}, 0)
+		_, _ = w0.ChooseChoice([]uint32{0, 1, 1}, []bool{false, true, false}, 0, DefaultMaxRecDepth)
 		_, _ = w0.ChooseBytes(260, 260, LenSmall, ir.FullByteAlphabet())
 		w0.Commit()
 
@@ -1680,12 +1698,12 @@ func TestChoiceTreeHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 		raw := NewTree()
 		hooks := prodChoiceTreeHooks(raw)
 		hooks.checkRawPathLen = false
-		hooks.chooseChoice = func(_ *WalkCursor, _ []uint32, _ []bool, _ int) (uint64, error) {
+		hooks.chooseChoice = func(_ *WalkCursor, _ []uint32, _ []bool, _, _ int) (uint64, error) {
 			return 0, nil // weight[0] == 0
 		}
 		ct := newCheckedTreeWithHooks(r, raw, hooks)
 		w := ct.StartTrial(rng, 0, 0, false)
-		_, _ = w.ChooseChoice([]uint32{0, 2, 3}, nil, 0)
+		_, _ = w.ChooseChoice([]uint32{0, 2, 3}, nil, 0, DefaultMaxRecDepth)
 	})
 
 	// 4. Patricia internal-node bound violation (> max(0, N - 1) for N distinct recorded paths).
@@ -1745,7 +1763,7 @@ func TestChoiceTreeHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 		ct := newCheckedTreeWithHooks(r, raw, hooks)
 		w := ct.StartTrial(rng, 0, 0, false)
 		// Arm 2 has positive weight 1 but is Swarm-masked, so exhausting after only arm 1 must fail!
-		_, _ = w.ChooseChoice([]uint32{0, 1, 1}, []bool{false, true, false}, 0)
+		_, _ = w.ChooseChoice([]uint32{0, 1, 1}, []bool{false, true, false}, 0, DefaultMaxRecDepth)
 		w.Commit()
 	})
 
@@ -1762,7 +1780,7 @@ func TestChoiceTreeHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 		_, _ = w.ChooseUint(0, 3, 0, DistBiased) // U(0), keeping sibling root values 1..3 unexhausted
 		m := w.Mark()
 		_, _ = w.ChooseBool(0.5) // B(false) on boundary trial 0
-		_, _ = w.ChooseChoice([]uint32{0, 1, 1}, []bool{false, true, false}, 0)
+		_, _ = w.ChooseChoice([]uint32{0, 1, 1}, []bool{false, true, false}, 0, DefaultMaxRecDepth)
 		_ = w.RewindReject(m)
 	})
 
@@ -1770,12 +1788,12 @@ func TestChoiceTreeHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 	mustDetect("first_visit_swarm_err_domain_exhausted", "ChooseChoice at unvisited prefix", func(r ctFailReporter) {
 		raw := NewTree()
 		hooks := prodChoiceTreeHooks(raw)
-		hooks.chooseChoice = func(_ *WalkCursor, _ []uint32, _ []bool, _ int) (uint64, error) {
+		hooks.chooseChoice = func(_ *WalkCursor, _ []uint32, _ []bool, _, _ int) (uint64, error) {
 			return 0, ErrDomainExhausted
 		}
 		ct := newCheckedTreeWithHooks(r, raw, hooks)
 		w := ct.StartTrial(rng, 0, 0, false)
-		_, _ = w.ChooseChoice([]uint32{0, 1, 1}, []bool{true, false, false}, 0)
+		_, _ = w.ChooseChoice([]uint32{0, 1, 1}, []bool{true, false, false}, 0, DefaultMaxRecDepth)
 	})
 
 	// 6d. Partial WalkCursor.path mutation prior to error return (e.g., length sampled before MustExhaust Card() refusal).
@@ -1809,7 +1827,7 @@ func TestChoiceTreeHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 	mustDetect("invalid_rewind_mark_choice_bounds", "Rewind mark (0,2) exceeds current cursor lengths (1,1)", func(r ctFailReporter) {
 		ct := newCheckedTreeWithReporter(r)
 		w := ct.StartTrial(rng, 0, 0, false)
-		_, _ = w.ChooseChoice([]uint32{1, 1}, nil, 0)
+		_, _ = w.ChooseChoice([]uint32{1, 1}, nil, 0, DefaultMaxRecDepth)
 		_ = w.Rewind(checkedMark{choicesLen: 2})
 	})
 
@@ -1863,12 +1881,12 @@ func TestChoiceTreeHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 		ct := newCheckedTreeWithHooks(r, raw, hooks)
 		for i := range 2 {
 			wi := ct.StartTrial(rng, i, 10, false)
-			_, _ = wi.ChooseChoice([]uint32{1, 1, 1, 1}, nil, 0)
+			_, _ = wi.ChooseChoice([]uint32{1, 1, 1, 1}, nil, 0, DefaultMaxRecDepth)
 			wi.Commit()
 		}
 		w2 := ct.StartTrial(rng, 2, 10, false)
 		m := w2.Mark()
-		_, _ = w2.ChooseChoice([]uint32{1, 1, 1, 1}, nil, 0)
+		_, _ = w2.ChooseChoice([]uint32{1, 1, 1, 1}, nil, 0, DefaultMaxRecDepth)
 		_ = w2.Rewind(m)
 	})
 	mustDetect("rewind_illegal_inplace_branchExh_flip", "Rewind mutated trie state", func(r ctFailReporter) {
@@ -1977,7 +1995,7 @@ func TestChoiceTreeHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 		mOuter := w.Mark()
 		_, _ = w.ChooseBool(0.5) // B(false)
 		mInner := w.Mark()
-		_, _ = w.ChooseChoice([]uint32{0, 1, 1}, []bool{false, true, false}, 0)
+		_, _ = w.ChooseChoice([]uint32{0, 1, 1}, []bool{false, true, false}, 0, DefaultMaxRecDepth)
 		_ = w.RewindReject(mInner) // commits U(0)|B(false)|C(1), leaving arm 2 unvisited!
 		_ = w.Rewind(mOuter)
 	})
@@ -2031,10 +2049,10 @@ func TestChoiceTreeHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 		w := ct.StartTrial(rng, 0, 0, false)
 		w.SetHint(&stubHintSource{choices: []uint64{1}})
 		m := w.Mark()
-		_, _ = w.ChooseChoice([]uint32{1, 1}, nil, 0) // tentatively draws arm 1
-		_ = w.Rewind(m)                               // rolls back uncommitted arm 1 from pendingChoices!
+		_, _ = w.ChooseChoice([]uint32{1, 1}, nil, 0, DefaultMaxRecDepth) // tentatively draws arm 1
+		_ = w.Rewind(m)                                                   // rolls back uncommitted arm 1 from pendingChoices!
 		w.SetHint(nil)
-		_, _ = w.ChooseChoice([]uint32{1, 1}, []bool{true, false}, 0) // commits only arm 0
+		_, _ = w.ChooseChoice([]uint32{1, 1}, []bool{true, false}, 0, DefaultMaxRecDepth) // commits only arm 0
 		w.Commit()                                                    // premature Exhausted()==true MUST detect unvisited arm 1!
 	})
 

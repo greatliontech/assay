@@ -160,15 +160,15 @@ func TestMustExhaustRefusalFaultMatrix(t *testing.T) {
 		cTree := newCheckedTree(t)
 		for i := range 2 {
 			w := cTree.StartTrial(rng, i, 0, true)
-			if _, err := w.ChooseChoice([]uint32{1, 1}, nil, 0); err != nil {
+			if _, err := w.ChooseChoice([]uint32{1, 1}, nil, 0, DefaultMaxRecDepth); err != nil {
 				t.Fatalf("choice %d: %v", i, err)
 			}
 			w.Commit()
 		}
 		wc := cTree.StartTrial(rng, 2, 0, true)
-		_, err = wc.ChooseChoice([]uint32{1, 1}, nil, 0)
+		_, err = wc.ChooseChoice([]uint32{1, 1}, nil, 0, DefaultMaxRecDepth)
 		assertRefusal(t, err, ErrDomainExhausted)
-		_, err = wc.ChooseChoice([]uint32{0, 0}, nil, 0)
+		_, err = wc.ChooseChoice([]uint32{0, 0}, nil, 0, DefaultMaxRecDepth)
 		assertRefusal(t, err, ErrDomainExhausted)
 
 		// Exhaust a 2-value small U64 domain & biased U64 domain & large (>256) domain.

@@ -672,7 +672,7 @@ func (t *T) chooseFloat64(flags ir.FloatFlags, minRank, maxRank uint64, dist cho
 
 func (t *T) walkChooseChoice(weights []uint32, mask []bool, recDepth int) (uint64, error) {
 	t.choiceScratch = append(t.choiceScratch[:0], weights...)
-	return t.walk.ChooseChoice(t.choiceScratch, mask, recDepth)
+	return t.walk.ChooseChoice(t.choiceScratch, mask, recDepth, choicetree.DefaultMaxRecDepth)
 }
 
 func (t *T) chooseChoice(weights []uint32, swarmInstID *byte, isRecursiveBranch bool) uint64 {
@@ -691,7 +691,7 @@ func (t *T) chooseChoiceWithSwarm(weights, swarmWeights []uint32, swarmInstID *b
 	recDepth := 0
 	if isRecursiveBranch {
 		recDepth = t.recSpanDepth
-		if recDepth >= 16 {
+		if recDepth >= choicetree.DefaultMaxRecDepth {
 			return uint64(firstPos)
 		}
 	}
@@ -711,7 +711,7 @@ func (t *T) chooseChoiceWithSwarm(weights, swarmWeights []uint32, swarmInstID *b
 		chosen, _ = t.adaptive.Choice(weights)
 	case modeStrictReplay:
 		if t.strict.inContinuation() {
-			chosen, _ = choicetree.SampleWeightedChoice(t.rng, weights, firstPos, recDepth, nil)
+			chosen, _ = choicetree.SampleWeightedChoice(t.rng, weights, firstPos, recDepth, choicetree.DefaultMaxRecDepth, nil)
 		} else {
 			ev := t.consumeStrictEvent(ir.EvChoice)
 			if ev.UintVal >= uint64(len(weights)) || weights[ev.UintVal] == 0 {

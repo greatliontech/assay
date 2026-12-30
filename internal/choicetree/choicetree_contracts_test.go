@@ -156,14 +156,14 @@ func TestPrefixExtensionShortToLongAndLongToShort(t *testing.T) {
 	for trial := range 8 {
 		wz := treeZero.StartTrial(rng, trial, 0, true)
 		_, _ = wz.ChooseUint(0, 15, 0, DistUniform)
-		_, _ = wz.ChooseChoice([]uint32{0, 0, 1, 1}, nil, 0) // appends 2 zeros per trial to t.zeroSlab
+		_, _ = wz.ChooseChoice([]uint32{0, 0, 1, 1}, nil, 0, DefaultMaxRecDepth) // appends 2 zeros per trial to t.zeroSlab
 		wz.Commit()
 	}
 	// Trial 8 draws an unexhausted first key and commits one leaf whose
 	// branchStep.zeroOff == len(t.zeroSlab) >= 16 > cap(zeroScratch) == 2.
 	wzLeaf := treeZero.StartTrial(rng, 8, 0, true)
 	uLeaf, _ := wzLeaf.ChooseUint(0, 15, 0, DistUniform)
-	cLeaf, _ := wzLeaf.ChooseChoice([]uint32{0, 0, 1, 1}, nil, 0)
+	cLeaf, _ := wzLeaf.ChooseChoice([]uint32{0, 0, 1, 1}, nil, 0, DefaultMaxRecDepth)
 	wzLeaf.Commit()
 	otherC := uint64(3)
 	if cLeaf == 3 {
@@ -316,7 +316,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 	if _, err := wNeg.ChooseU64(0, 100, nil, []uint64{0, 100}); err != nil {
 		t.Fatalf("negative trialIdx ChooseU64 failed: %v", err)
 	}
-	if _, err := wNeg.ChooseChoice([]uint32{1, 1}, nil, 0); err != nil {
+	if _, err := wNeg.ChooseChoice([]uint32{1, 1}, nil, 0, DefaultMaxRecDepth); err != nil {
 		t.Fatalf("negative trialIdx ChooseChoice failed: %v", err)
 	}
 	// Extreme trialIdx near math.MaxInt across multiple multi-boundary draws must not overflow
@@ -325,7 +325,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 	wMaxIdx := negTree.StartTrial(rng, math.MaxInt-1, math.MaxInt, false)
 	sevenOnes := []uint32{1, 1, 1, 1, 1, 1, 1}
 	for draw := range 4 {
-		arm, err := wMaxIdx.ChooseChoice(sevenOnes, nil, 0)
+		arm, err := wMaxIdx.ChooseChoice(sevenOnes, nil, 0, DefaultMaxRecDepth)
 		wantArm := (uint64(math.MaxInt-1) + uint64(draw+1)) % 7
 		if err != nil || arm != wantArm {
 			t.Fatalf("MaxInt-1 boundary draw %d = (%d,%v), want %d", draw, arm, err, wantArm)
@@ -857,27 +857,27 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 			t.Fatalf("SampleU64 biased = %d", b)
 		}
 	}
-	if arm, ok := SampleWeightedChoice(rng, []uint32{0, 0}, 0, 0, nil); ok || arm != 0 {
+	if arm, ok := SampleWeightedChoice(rng, []uint32{0, 0}, 0, 0, DefaultMaxRecDepth, nil); ok || arm != 0 {
 		t.Fatalf("SampleWeightedChoice all-zero = (%d,%v), want (0,false)", arm, ok)
 	}
 	for _, d := range []int{16, 17, 30} {
 		for range 10 {
-			if arm, ok := SampleWeightedChoice(rng, []uint32{0, 2, 50000}, 1, d, nil); !ok || arm != 1 {
+			if arm, ok := SampleWeightedChoice(rng, []uint32{0, 2, 50000}, 1, d, DefaultMaxRecDepth, nil); !ok || arm != 1 {
 				t.Fatalf("SampleWeightedChoice recDepth=%d = (%d,%v), want forced firstPos=1", d, arm, ok)
 			}
 		}
 	}
 	for range 20 {
-		if arm, ok := SampleWeightedChoice(rng, []uint32{0, 5, 5}, 0, 15, nil); !ok || arm == 0 {
+		if arm, ok := SampleWeightedChoice(rng, []uint32{0, 5, 5}, 0, 15, DefaultMaxRecDepth, nil); !ok || arm == 0 {
 			t.Fatalf("SampleWeightedChoice zero-weight firstPos=0 picked arm (%d,%v)", arm, ok)
 		}
 	}
-	if arm, ok := SampleWeightedChoice(rng, []uint32{0, 2, 500}, 1, 20, func(i int) bool { return i != 1 }); !ok || arm != 2 {
+	if arm, ok := SampleWeightedChoice(rng, []uint32{0, 2, 500}, 1, 20, DefaultMaxRecDepth, func(i int) bool { return i != 1 }); !ok || arm != 2 {
 		t.Fatalf("SampleWeightedChoice recDepth=20 with disallowed firstPos = (%d,%v), want (2,true)", arm, ok)
 	}
 	sparseW := []uint32{0, 2, 0, 5, 0}
 	for range 20 {
-		arm, ok := SampleWeightedChoice(rng, sparseW, 1, 0, func(i int) bool {
+		arm, ok := SampleWeightedChoice(rng, sparseW, 1, 0, DefaultMaxRecDepth, func(i int) bool {
 			if sparseW[i] == 0 {
 				t.Fatalf("SampleWeightedChoice invoked allow on zero-weight arm %d", i)
 			}
@@ -889,7 +889,7 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 	}
 	arm1AtD5 := 0
 	for range 400 {
-		if arm, ok := SampleWeightedChoice(rng, []uint32{100, 100}, 0, 5, nil); !ok {
+		if arm, ok := SampleWeightedChoice(rng, []uint32{100, 100}, 0, 5, DefaultMaxRecDepth, nil); !ok {
 			t.Fatalf("SampleWeightedChoice d=5 failed")
 		} else if arm == 1 {
 			arm1AtD5++
@@ -901,12 +901,12 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 	}
 	hitsD3, hitsD4 := 0, 0
 	for range 200 {
-		if arm, ok := SampleWeightedChoice(rng, []uint32{0, 1, 10000}, 1, 3, nil); !ok || (arm != 1 && arm != 2) {
+		if arm, ok := SampleWeightedChoice(rng, []uint32{0, 1, 10000}, 1, 3, DefaultMaxRecDepth, nil); !ok || (arm != 1 && arm != 2) {
 			t.Fatalf("SampleWeightedChoice d=3 = (%d,%v)", arm, ok)
 		} else if arm == 1 {
 			hitsD3++
 		}
-		if arm, ok := SampleWeightedChoice(rng, []uint32{0, 1, 10000}, 1, 4, nil); !ok || (arm != 1 && arm != 2) {
+		if arm, ok := SampleWeightedChoice(rng, []uint32{0, 1, 10000}, 1, 4, DefaultMaxRecDepth, nil); !ok || (arm != 1 && arm != 2) {
 			t.Fatalf("SampleWeightedChoice d=4 = (%d,%v)", arm, ok)
 		} else if arm == 1 {
 			hitsD4++
@@ -1424,5 +1424,79 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 	}
 	if seenUTF8Count != ir.AdversarialRuneCount {
 		t.Fatalf("SampleRune(UTF8) reached %d/%d adversarial runes", seenUTF8Count, ir.AdversarialRuneCount)
+	}
+}
+
+func TestIntervalSetSoak50kLinearScaling(t *testing.T) {
+	// Insert 50,000 pseudo-random non-adjacent even uint64 singletons across [0, math.MaxUint64)
+	// so intervals never trivially collapse into one span, verifying O(log m) segmented block
+	// scaling, structural invariants, zero-alloc lookups, and defensive multi-block Spans cloning.
+	const n = 50_000
+	rng := rand.New(rand.NewPCG(0x50a4c0de, 0x99887766))
+	var is IntervalSet
+	if sp := is.Spans(); sp != nil {
+		t.Fatalf("empty IntervalSet.Spans() = %v, want nil", sp)
+	}
+	inserted := make([]uint64, 0, n)
+	seen := make(map[uint64]struct{}, n)
+	for len(inserted) < n {
+		v := rng.Uint64() &^ 1
+		if _, dup := seen[v]; dup {
+			continue
+		}
+		seen[v] = struct{}{}
+		inserted = append(inserted, v)
+		is.Add(v)
+	}
+	assertIntervalInvariants(t, &is)
+	if len(is.blocks) < n/maxBlockSpans {
+		t.Fatalf("expected >= %d segmented blocks for %d disjoint spans, got %d",
+			n/maxBlockSpans, n, len(is.blocks))
+	}
+	spans := is.Spans()
+	if len(spans) != n {
+		t.Fatalf("50k non-adjacent IntervalSet produced %d spans, want %d", len(spans), n)
+	}
+
+	// Verify zero-allocation read queries across 50,000 segmented spans.
+	var querySink uint64
+	if allocs := testing.AllocsPerRun(100, func() {
+		for i := range 32 {
+			v := inserted[(i*1543)%n]
+			if is.Contains(v) {
+				querySink ^= 1
+			}
+			if is.Full(v, v) {
+				querySink ^= 2
+			}
+			step, ok := is.NearestUnexhausted(v, 0, math.MaxUint64)
+			if ok {
+				querySink ^= step
+			}
+		}
+	}); allocs != 0 {
+		t.Fatalf("segmented IntervalSet queries allocated %.2f objects/run (sink=%d), want 0", allocs, querySink)
+	}
+
+	for i := 0; i < n; i += 97 {
+		v := inserted[i]
+		if !is.Contains(v) || is.Contains(v+1) {
+			t.Fatalf("Contains mismatch at inserted[%d]=%d", i, v)
+		}
+		step, ok := is.NearestUnexhausted(v, 0, math.MaxUint64)
+		if !ok || step != v+1 {
+			t.Fatalf("NearestUnexhausted(%d) = (%d, %v), want (%d, true)", v, step, ok, v+1)
+		}
+	}
+
+	// Mutating both head and tail of returned Spans slice must never alias internal blocks.
+	origHead := spans[0]
+	origTail := spans[len(spans)-1]
+	spans[0] = Interval{Lo: 1, Hi: 999}
+	spans[len(spans)-1] = Interval{Lo: 1, Hi: 999}
+	fresh := is.Spans()
+	if fresh[0] != origHead || fresh[len(fresh)-1] != origTail {
+		t.Fatalf("multi-block Spans() aliased internal block storage: head=%+v tail=%+v",
+			fresh[0], fresh[len(fresh)-1])
 	}
 }

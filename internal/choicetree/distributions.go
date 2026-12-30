@@ -400,12 +400,78 @@ func SampleByte(rng *rand.Rand, alpha ir.ByteAlphabet) byte {
 	return alpha.At(rng.Uint64N(alpha.Len()))
 }
 
+// DefaultMaxRecDepth is the default maximum SpanRecursive depth at which
+// multi-arm OneOf and Weighted draws deterministically force their lowest-index
+// declared positive-weight arm.
+const DefaultMaxRecDepth = 16
+
+// MaxRecDepth is the upper bound on SpanRecursive maximum recursion depth,
+// clamping caller-supplied maxRecDepth values above MaxRecDepth.
+const MaxRecDepth = 64
+
+func normalizeMaxRecDepth(maxRecDepth int) int {
+	if maxRecDepth <= 0 {
+		return DefaultMaxRecDepth
+	}
+	if maxRecDepth > MaxRecDepth {
+		return MaxRecDepth
+	}
+	return maxRecDepth
+}
+
+// RecursionBiasStart returns the 1-based effective recursion depth at which
+// linear termination bias begins (and synchronized boundary probing yields to
+// biased sampling) for maxRecDepth, normalizing maxRecDepth <= 0 to
+// DefaultMaxRecDepth and clamping maxRecDepth > MaxRecDepth to MaxRecDepth.
+func RecursionBiasStart(maxRecDepth int) int {
+	maxRecDepth = normalizeMaxRecDepth(maxRecDepth)
+	return max(1, maxRecDepth/4)
+}
+
+// RecursionEffectiveWeights returns the effective weight effFirst for the
+// lowest-index declared positive-weight arm and the integer multiplier
+// otherScale for all other allowed positive-weight arms at recDepth under
+// maxRecDepth (normalizing maxRecDepth <= 0 to DefaultMaxRecDepth and clamping
+// maxRecDepth > MaxRecDepth to MaxRecDepth).
+func RecursionEffectiveWeights(firstWt, otherTotal uint64, recDepth, maxRecDepth int) (effFirst, otherScale uint64) {
+	maxRecDepth = normalizeMaxRecDepth(maxRecDepth)
+	biasStart := max(1, maxRecDepth/4)
+	if firstWt == 0 || recDepth < biasStart || recDepth >= maxRecDepth {
+		return firstWt, 1
+	}
+	span := uint64(maxRecDepth - biasStart + 1)
+	k := uint64(recDepth - biasStart + 1)
+	rem := uint64(maxRecDepth - recDepth)
+	sum, sumCarry := bits.Add64(firstWt, otherTotal, 0)
+	if sumCarry != 0 {
+		return firstWt, 1
+	}
+	hi, _ := bits.Mul64(span, sum)
+	if hi == 0 {
+		return span*firstWt + k*otherTotal, rem
+	}
+	hiA, loA := bits.Mul64(span, firstWt)
+	hiB, loB := bits.Mul64(k, otherTotal)
+	loN, cN := bits.Add64(loA, loB, 0)
+	hiN := hiA + hiB + cN
+	maxFirst := math.MaxUint64 - otherTotal
+	if hiN >= rem {
+		return maxFirst, 1
+	}
+	q, _ := bits.Div64(hiN, loN, rem)
+	return min(q, maxFirst), 1
+}
+
 // SampleWeightedChoice draws a positive-weight arm index from baseWeights
-// filtered by allow (nil permits all positive-weight arms), applying linear
-// termination bias toward firstPos at recursion depths 4 <= recDepth <= 15
-// (and forcing firstPos at recDepth >= 16) whenever firstPos itself is allowed
-// and positive-weight. Returns (0, false) if zero positive-weight arms satisfy allow.
-func SampleWeightedChoice(rng *rand.Rand, baseWeights []uint32, firstPos, recDepth int, allow func(int) bool) (uint64, bool) {
+// filtered by allow (nil permits all positive-weight arms), applying
+// proportional integer linear termination bias toward firstPos for
+// RecursionBiasStart(maxRecDepth) <= recDepth < maxRecDepth (and forcing
+// firstPos at recDepth >= maxRecDepth, normalizing maxRecDepth <= 0 to
+// DefaultMaxRecDepth and clamping maxRecDepth > MaxRecDepth to MaxRecDepth)
+// whenever firstPos itself is allowed and positive-weight.
+// Returns (0, false) if zero positive-weight arms satisfy allow.
+func SampleWeightedChoice(rng *rand.Rand, baseWeights []uint32, firstPos, recDepth, maxRecDepth int, allow func(int) bool) (uint64, bool) {
+	maxRecDepth = normalizeMaxRecDepth(maxRecDepth)
 	var firstWt, otherTotal uint64
 	for i, wt := range baseWeights {
 		if wt == 0 || (allow != nil && !allow(i)) {
@@ -417,16 +483,10 @@ func SampleWeightedChoice(rng *rand.Rand, baseWeights []uint32, firstPos, recDep
 			otherTotal += uint64(wt)
 		}
 	}
-	if firstWt > 0 && recDepth >= 16 {
+	if firstWt > 0 && recDepth >= maxRecDepth {
 		return uint64(firstPos), true
 	}
-	effFirst := firstWt
-	otherScale := uint64(1)
-	if recDepth >= 4 && firstWt > 0 {
-		d := uint64(recDepth)
-		effFirst = 13*firstWt + (d-3)*otherTotal
-		otherScale = 16 - d
-	}
+	effFirst, otherScale := RecursionEffectiveWeights(firstWt, otherTotal, recDepth, maxRecDepth)
 	total := effFirst + otherScale*otherTotal
 	if total == 0 {
 		return 0, false

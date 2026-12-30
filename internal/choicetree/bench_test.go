@@ -23,6 +23,46 @@ func BenchmarkIntervalSetStep(b *testing.B) {
 	runtime.KeepAlive(sink)
 }
 
+func BenchmarkIntervalSetInsert50kNonAdjacent(b *testing.B) {
+	const n = 50_000
+	vals := make([]uint64, n)
+	rng := rand.New(rand.NewPCG(0x50a4, 0x1234))
+	for i := range vals {
+		vals[i] = rng.Uint64() &^ 1
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	var sink int
+	for b.Loop() {
+		var is IntervalSet
+		for _, v := range vals {
+			is.Add(v)
+		}
+		sink ^= len(is.blocks)
+	}
+	runtime.KeepAlive(sink)
+}
+
+func BenchmarkIntervalSetStep50k(b *testing.B) {
+	const n = 50_000
+	var is IntervalSet
+	vals := make([]uint64, n)
+	rng := rand.New(rand.NewPCG(0x50a4, 0x5678))
+	for i := range vals {
+		v := rng.Uint64() &^ 1
+		vals[i] = v
+		is.Add(v)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	var sink uint64
+	for i := 0; b.Loop(); i++ {
+		v, _ := is.NearestUnexhausted(vals[i%n], 0, math.MaxUint64)
+		sink ^= v
+	}
+	runtime.KeepAlive(sink)
+}
+
 func BenchmarkChoiceTreeWalkSmall(b *testing.B) {
 	benchmarkWalk(b, 8)
 }

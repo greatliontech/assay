@@ -458,13 +458,42 @@ func DecodeToken(s string) (Token, error) {
 	return tok, nil
 }
 
-// FormatTapeSummary renders depth-0 SpanDraw scopes directly from the Choice-IR
-// stream for crash-surviving FlushRepro output without requiring Go value capture.
+func scanActionOp(events []Event, actionPushIdx int) (string, int) {
+	relDepth := 2
+	for j := actionPushIdx + 1; j < len(events); j++ {
+		ev := events[j]
+		switch ev.Kind {
+		case EvPushSpan:
+			if relDepth == 2 && ev.SpanKind == SpanBranch {
+				return ev.Tag, -1
+			}
+			relDepth++
+		case EvPopSpan:
+			relDepth--
+			if relDepth < 2 {
+				return "", -1
+			}
+		case EvChoice:
+			if relDepth == 2 {
+				return strconv.FormatUint(ev.UintVal, 10), j
+			}
+		}
+	}
+	return "", -1
+}
+
+// FormatTapeSummary renders depth-0 SpanDraw frames and depth-0 SpanCollection
+// Driver SpanAction step frames directly from the Choice-IR stream for
+// crash-surviving FlushRepro output without requiring Go value capture.
 func FormatTapeSummary(events []Event) string {
 	var b strings.Builder
 	depth := 0
 	drawDepth := -1
+	inRootCol := false
+	actionDepth := -1
+	opChoiceIdx := -1
 	drawIdx := 0
+	stepIdx := 0
 	valCount := 0
 	wroteLine := false
 
@@ -485,11 +514,36 @@ func FormatTapeSummary(events []Event) string {
 		valCount = 0
 	}
 
-	writePrimitive := func(ev Event) {
-		if drawDepth < 0 {
+	startAction := func(opStr string) {
+		if wroteLine {
+			b.WriteByte('\n')
+		}
+		wroteLine = true
+		b.WriteString("step #")
+		b.WriteString(strconv.Itoa(stepIdx))
+		if opStr != "" {
+			b.WriteString(" (op ")
+			b.WriteString(opStr)
+			b.WriteByte(')')
+		}
+		stepIdx++
+		valCount = 0
+	}
+
+	writePrimitive := func(idx int, ev Event) {
+		if (drawDepth < 0 && actionDepth < 0) || ev.Kind < EvBool || ev.Kind > EvRunes {
 			return
 		}
-		if valCount > 0 {
+		if actionDepth > 0 {
+			if idx == opChoiceIdx {
+				return
+			}
+			if valCount == 0 {
+				b.WriteString(" = ")
+			} else {
+				b.WriteString(", ")
+			}
+		} else if valCount > 0 {
 			b.WriteString(", ")
 		}
 		valCount++
@@ -517,30 +571,48 @@ func FormatTapeSummary(events []Event) string {
 		}
 	}
 
-	for _, ev := range events {
+	for i, ev := range events {
 		switch ev.Kind {
 		case EvPushSpan:
-			if depth == 0 && ev.SpanKind == SpanDraw {
-				drawDepth = 1
-				startDraw(ev.Tag)
+			if depth == 0 {
+				switch ev.SpanKind {
+				case SpanDraw:
+					drawDepth = 1
+					startDraw(ev.Tag)
+				case SpanCollection:
+					inRootCol = true
+					stepIdx = 0
+				}
+			} else if depth == 1 && inRootCol && ev.SpanKind == SpanAction {
+				var opStr string
+				opStr, opChoiceIdx = scanActionOp(events, i)
+				actionDepth = 2
+				startAction(opStr)
 			}
 			depth++
 		case EvPopSpan:
 			if depth > 0 {
-				if depth == drawDepth {
+				switch {
+				case depth == drawDepth:
 					if valCount == 0 {
 						b.WriteString("<singleton>")
 					}
 					drawDepth = -1
+				case depth == actionDepth:
+					actionDepth = -1
+				case depth == 1 && inRootCol:
+					inRootCol = false
 				}
 				depth--
 			}
 		default:
-			writePrimitive(ev)
+			writePrimitive(i, ev)
 		}
 	}
 	if drawDepth > 0 && valCount == 0 {
 		b.WriteString("<in-progress>")
+	} else if actionDepth > 0 && valCount == 0 {
+		b.WriteString(" = <in-progress>")
 	}
 	return b.String()
 }

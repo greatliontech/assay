@@ -90,21 +90,59 @@ func TestIntervalSetAlgebraicLaws(t *testing.T) {
 	if _, ok := ext.NearestUnexhausted(math.MaxUint64, math.MaxUint64, math.MaxUint64); ok {
 		t.Fatalf("NearestUnexhausted succeeded on full [MaxUint64, MaxUint64]")
 	}
+
+	// Law 3: Multi-block splitting and cross-block bridge coalescing preserve all segmented block invariants.
+	var multi IntervalSet
+	const count = maxBlockSpans*4 + 17
+	for i := range count {
+		multi.Add(uint64(i * 2))
+	}
+	assertIntervalInvariants(t, &multi)
+	if len(multi.blocks) < 4 {
+		t.Fatalf("expected >= 4 blocks after %d non-adjacent inserts, got %d", count, len(multi.blocks))
+	}
+	for i := range count - 1 {
+		multi.Add(uint64(i*2 + 1))
+		if i%37 == 0 {
+			assertIntervalInvariants(t, &multi)
+		}
+	}
+	assertIntervalInvariants(t, &multi)
+	if len(multi.blocks) != 1 || len(multi.Spans()) != 1 || !multi.Full(0, uint64((count-1)*2)) {
+		t.Fatalf("full cross-block coalesce left blocks=%d spans=%+v", len(multi.blocks), multi.Spans())
+	}
 }
 
 func assertIntervalInvariants(t *testing.T, is *IntervalSet) {
 	t.Helper()
-	spans := is.Spans()
-	for i, iv := range spans {
-		if iv.Hi < iv.Lo {
-			t.Fatalf("inverted interval %+v", iv)
+	var prev Interval
+	hasPrev := false
+	total := 0
+	for bi, blk := range is.blocks {
+		if len(blk.spans) == 0 || len(blk.spans) > maxBlockSpans {
+			t.Fatalf("block %d span count %d outside [1, %d]", bi, len(blk.spans), maxBlockSpans)
 		}
-		if i > 0 {
-			prev := spans[i-1]
-			if prev.Hi == math.MaxUint64 || prev.Hi+1 >= iv.Lo {
-				t.Fatalf("intervals not strictly non-adjacent/sorted: %+v then %+v", prev, iv)
+		if blk.maxHi != blk.spans[len(blk.spans)-1].Hi {
+			t.Fatalf("block %d maxHi = %d, want %d", bi, blk.maxHi, blk.spans[len(blk.spans)-1].Hi)
+		}
+		for si, iv := range blk.spans {
+			if iv.Hi < iv.Lo {
+				t.Fatalf("block %d span %d inverted interval %+v", bi, si, iv)
 			}
+			if hasPrev && (prev.Hi == math.MaxUint64 || prev.Hi+1 >= iv.Lo) {
+				t.Fatalf("intervals not strictly non-adjacent/sorted at (%d,%d): %+v then %+v", bi, si, prev, iv)
+			}
+			prev = iv
+			hasPrev = true
+			total++
 		}
+	}
+	spans := is.Spans()
+	if total == 0 && spans != nil {
+		t.Fatalf("empty IntervalSet.Spans() = %v, want nil", spans)
+	}
+	if len(spans) != total {
+		t.Fatalf("len(Spans()) = %d, want %d", len(spans), total)
 	}
 }
 

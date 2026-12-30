@@ -4,8 +4,6 @@ Tracked defects, vacuity hazards, scaling bottlenecks, and ergonomic consolidati
 
 | Issue | Summary | Lands |
 | :--- | :--- | :--- |
-| [flush-repro-driver-summary.md](flush-repro-driver-summary.md) | `FormatTapeSummary` omits `Driver` `SpanAction` traces on `t.FlushRepro()` | Chunk 2 |
-| [choicetree-soak-intervalset-and-max-depth.md](choicetree-soak-intervalset-and-max-depth.md) | Flat `IntervalSet` $O(N^2)$ soak-run `memmove` and hardcoded recursion depth `16` in `choicetree` | Chunk 2 |
 | [shrinker-pass-order-and-dedup.md](shrinker-pass-order-and-dedup.md) | Two-tier coarse-first shrinker schedule, rejected realized-tape memoization, full-sort probes, and metadata guards | Chunk 3 |
 | [runner-check-bounds-assertshrinks-hasreached.md](runner-check-bounds-assertshrinks-hasreached.md) | `WithMaxChecks`, `WithMinChecks` floor, `MustExhaust`+`WithChecks` refusal, `AssertShrinks` hardening, `(*T).HasReached`, and `(*T).WithoutDraws` | Chunk 4 |
 | [deferred-panic-poisoning-recursive-depth-runerange.md](deferred-panic-poisoning-recursive-depth-runerange.md) | `Deferred` `sync.Once` panic poisoning, `WithMaxDepth` / `Recursive`, and `RuneRange` | Chunk 4 |

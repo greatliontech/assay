@@ -1509,3 +1509,14 @@ bindings {
   shape_hash: "abb695a4bce0b20fdb75a05eb68e7d6dd7b547f9a96a07b98bd432bc9e70b82e"
   clause_label: "check"
 }
+
+bindings {
+  requirement_id: "REQ-run-eager-and-rendering"
+  content_hash: "bf13238136d2693aee7610763fa36515ad4f99444e198362692074cb9b168c2d"
+  source_hash: "51966932135726b93ab126b75938e831aaef60279eccd2d7968457c64e5fc4c8"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestDriverEarlyStopMultiPhaseSwarmAndTelemetryModels"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "16eb98f8622c2d28bf0edb4da419c4ef6dc520fd0421726f5a23e619ea74d069"
+  clause_label: "eager-output"
+}

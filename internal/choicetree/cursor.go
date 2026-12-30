@@ -249,26 +249,30 @@ func (w *WalkCursor) ChooseBool(p float64) (bool, error) {
 
 // ChooseChoice selects a categorical arm index in [0, len(baseWeights)) using
 // baseWeights for legal domain & exhaustion accounting, optional swarmEnabled
-// (nil when inactive) strictly as a per-trial AUTO-mode sampling bias, and
-// recDepth (the 1-based SpanRecursive depth for OneOf/Weighted, or 0 for leaf
-// Sample and Driver draws).
+// (nil when inactive) strictly as a per-trial AUTO-mode sampling bias,
+// recDepth (the 1-based effective SpanRecursive depth for OneOf/Weighted, or 0
+// for leaf Sample and Driver draws), and maxRecDepth (normalizing
+// maxRecDepth <= 0 to DefaultMaxRecDepth and clamping maxRecDepth > MaxRecDepth
+// to MaxRecDepth).
 //
 // Inside SpanRecursive (recDepth >= 1), the lowest-index declared positive-weight
-// arm is always kept Swarm-enabled, starting at recDepth >= 4 AUTO-mode sampling
-// linearly increases bias toward that arm using exact integer weights while
-// keeping every positive-weight arm strictly positive (>= 1), and at maximum
-// recursion depth recDepth >= 16 that arm is forced deterministically (lifting
-// any Swarm mask, consuming zero hints, and emitting zero ChoiceTree steps).
-// Statically zero-weight arms (baseWeights[i] == 0) are pre-accounted so they
-// never block exhaustion. Swarm-disabled arms are never marked exhausted and
-// automatically serve as fallback if all Swarm-enabled arms at this node are
-// already exhausted. Single positive-weight domains emit zero ChoiceTree steps.
-func (w *WalkCursor) ChooseChoice(baseWeights []uint32, swarmEnabled []bool, recDepth int) (uint64, error) {
+// arm is always kept Swarm-enabled, starting at recDepth >= RecursionBiasStart(maxRecDepth)
+// AUTO-mode sampling linearly increases bias toward that arm using exact integer
+// weights while keeping every positive-weight arm strictly positive (>= 1), and
+// at maximum recursion depth recDepth >= maxRecDepth that arm is forced
+// deterministically (lifting any Swarm mask, consuming zero hints, and emitting
+// zero ChoiceTree steps). Statically zero-weight arms (baseWeights[i] == 0) are
+// pre-accounted so they never block exhaustion. Swarm-disabled arms are never
+// marked exhausted and automatically serve as fallback if all Swarm-enabled
+// arms at this node are already exhausted. Single positive-weight domains emit
+// zero ChoiceTree steps.
+func (w *WalkCursor) ChooseChoice(baseWeights []uint32, swarmEnabled []bool, recDepth, maxRecDepth int) (uint64, error) {
+	maxRecDepth = normalizeMaxRecDepth(maxRecDepth)
 	firstPos, posArms := ir.PositiveArms(baseWeights)
 	if posArms == 0 {
 		return 0, ErrDomainExhausted
 	}
-	if posArms == 1 || recDepth >= 16 {
+	if posArms == 1 || recDepth >= maxRecDepth {
 		return uint64(firstPos), nil
 	}
 	w.nodeDepth++
@@ -295,14 +299,14 @@ func (w *WalkCursor) ChooseChoice(baseWeights []uint32, swarmEnabled []bool, rec
 	}
 
 	pickWeighted := func(applySwarm bool) (uint64, bool) {
-		return SampleWeightedChoice(w.rng, baseWeights, firstPos, biasDepth, func(i int) bool {
+		return SampleWeightedChoice(w.rng, baseWeights, firstPos, biasDepth, maxRecDepth, func(i int) bool {
 			return (!applySwarm || swarmAllows(i)) && !w.isKeyExhausted(ChoiceKey(i), false)
 		})
 	}
 
 	// Synchronized diagonal boundary phase across positive-weight (and Swarm-allowed) arms
-	// below depth 4 (at recDepth >= 4, linear termination bias takes precedence).
-	if !picked && w.inBoundaryPhase() && recDepth < 4 {
+	// below RecursionBiasStart(maxRecDepth) (above which linear termination bias takes precedence).
+	if !picked && w.inBoundaryPhase() && recDepth < RecursionBiasStart(maxRecDepth) {
 		tryBounds := func(applySwarm bool) (uint64, bool) {
 			arms := w.boundBuf[:0]
 			for i, wt := range baseWeights {

@@ -723,7 +723,7 @@ func lexUint64Less(a, b []uint64) bool {
 	return false
 }
 
-// --- Wire Codec & Depth-0 SpanDraw Summary Self-Auditing Wrapper ---
+// --- Wire Codec & Depth-0 SpanDraw / Driver SpanAction Summary Self-Auditing Wrapper ---
 
 type wireCodecHooks struct {
 	encodeToken   func(Token) string
@@ -1024,6 +1024,31 @@ func assertSpanTreeMatchesOracle(r irFailReporter, events []Event, nodes []SpanN
 	}
 }
 
+func refFormatPrimitive(ev Event) (string, bool) {
+	switch ev.Kind {
+	case EvPushSpan, EvPopSpan:
+		return "", false
+	case EvBool:
+		return strconv.FormatBool(ev.BoolVal), true
+	case EvInt:
+		return strconv.FormatInt(ev.IntVal, 10), true
+	case EvUint:
+		return strconv.FormatUint(ev.UintVal, 10), true
+	case EvFloat32:
+		return strconv.FormatFloat(float64(math.Float32frombits(uint32(ev.UintVal))), 'g', -1, 32), true
+	case EvFloat64:
+		return strconv.FormatFloat(math.Float64frombits(ev.UintVal), 'g', -1, 64), true
+	case EvChoice:
+		return "arm#" + strconv.FormatUint(ev.UintVal, 10), true
+	case EvBytes:
+		return "0x" + hex.EncodeToString(ev.BytesVal), true
+	case EvRunes:
+		return strconv.Quote(ev.StrVal), true
+	default:
+		return "", false
+	}
+}
+
 func refFormatSummaryFromSpanTree(nodes []SpanNode, events []Event) string {
 	if len(nodes) == 0 {
 		return ""
@@ -1032,48 +1057,103 @@ func refFormatSummaryFromSpanTree(nodes []SpanNode, events []Event) string {
 	drawIdx := 0
 	for _, childIdx := range nodes[0].Children {
 		n := nodes[childIdx]
-		if n.Kind != SpanDraw {
-			continue
-		}
-		label := n.Tag
-		if label == "" {
-			label = "#" + strconv.Itoa(drawIdx)
-		}
-		drawIdx++
+		switch n.Kind {
+		case SpanDraw:
+			label := n.Tag
+			if label == "" {
+				label = "#" + strconv.Itoa(drawIdx)
+			}
+			drawIdx++
 
-		var vals []string
-		for i := n.Start + 1; i < n.End; i++ {
-			ev := events[i]
-			switch ev.Kind {
-			case EvPushSpan, EvPopSpan:
-				continue
-			case EvBool:
-				vals = append(vals, strconv.FormatBool(ev.BoolVal))
-			case EvInt:
-				vals = append(vals, strconv.FormatInt(ev.IntVal, 10))
-			case EvUint:
-				vals = append(vals, strconv.FormatUint(ev.UintVal, 10))
-			case EvFloat32:
-				vals = append(vals, strconv.FormatFloat(float64(math.Float32frombits(uint32(ev.UintVal))), 'g', -1, 32))
-			case EvFloat64:
-				vals = append(vals, strconv.FormatFloat(math.Float64frombits(ev.UintVal), 'g', -1, 64))
-			case EvChoice:
-				vals = append(vals, "arm#"+strconv.FormatUint(ev.UintVal, 10))
-			case EvBytes:
-				vals = append(vals, "0x"+hex.EncodeToString(ev.BytesVal))
-			case EvRunes:
-				vals = append(vals, strconv.Quote(ev.StrVal))
+			var vals []string
+			for i := n.Start + 1; i < n.End; i++ {
+				if s, ok := refFormatPrimitive(events[i]); ok {
+					vals = append(vals, s)
+				}
+			}
+			rhs := strings.Join(vals, ", ")
+			if len(vals) == 0 {
+				if n.Open {
+					rhs = "<in-progress>"
+				} else {
+					rhs = "<singleton>"
+				}
+			}
+			lines = append(lines, "draw "+label+" = "+rhs)
+
+		case SpanCollection:
+			stepIdx := 0
+			for _, colChildIdx := range n.Children {
+				act := nodes[colChildIdx]
+				if act.Kind != SpanAction {
+					continue
+				}
+				contentEnd := act.End
+				if !act.Open && contentEnd > act.Start {
+					contentEnd--
+				}
+				branchStart := contentEnd
+				branchTag := ""
+				hasBranch := false
+				for _, actChildIdx := range act.Children {
+					ch := nodes[actChildIdx]
+					if ch.Kind == SpanBranch {
+						branchStart = ch.Start
+						branchTag = ch.Tag
+						hasBranch = true
+						break
+					}
+				}
+				opChoiceIdx := -1
+				opStr := ""
+				nextChildCursor := 0
+				for i := act.Start + 1; i < branchStart; i++ {
+					for nextChildCursor < len(act.Children) && nodes[act.Children[nextChildCursor]].End <= i {
+						nextChildCursor++
+					}
+					if nextChildCursor < len(act.Children) {
+						ch := nodes[act.Children[nextChildCursor]]
+						if i >= ch.Start && i < ch.End {
+							i = ch.End - 1
+							continue
+						}
+					}
+					if events[i].Kind == EvChoice {
+						opChoiceIdx = i
+						opStr = strconv.FormatUint(events[i].UintVal, 10)
+						break
+					}
+				}
+				if opStr == "" && hasBranch && branchTag != "" {
+					opStr = branchTag
+				}
+
+				var vals []string
+				for i := act.Start + 1; i < contentEnd; i++ {
+					if i == opChoiceIdx {
+						continue
+					}
+					if s, ok := refFormatPrimitive(events[i]); ok {
+						vals = append(vals, s)
+					}
+				}
+
+				prefix := "step #" + strconv.Itoa(stepIdx)
+				if opStr != "" {
+					prefix += " (op " + opStr + ")"
+				}
+				stepIdx++
+
+				switch {
+				case len(vals) > 0:
+					lines = append(lines, prefix+" = "+strings.Join(vals, ", "))
+				case act.Open:
+					lines = append(lines, prefix+" = <in-progress>")
+				default:
+					lines = append(lines, prefix)
+				}
 			}
 		}
-		rhs := strings.Join(vals, ", ")
-		if len(vals) == 0 {
-			if n.Open {
-				rhs = "<in-progress>"
-			} else {
-				rhs = "<singleton>"
-			}
-		}
-		lines = append(lines, "draw "+label+" = "+rhs)
 	}
 	return strings.Join(lines, "\n")
 }
@@ -1193,6 +1273,23 @@ func TestIRHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 			PopSpanEvent(),
 		},
 	}
+	driverTok := Token{
+		Target: sampleTok.Target,
+		Events: []Event{
+			PushSpanEvent(SpanDraw, "x"),
+			UintEvent(7),
+			PopSpanEvent(),
+			PushSpanEvent(SpanCollection, ""),
+			IntEvent(1),
+			PushSpanEvent(SpanAction, ""),
+			ChoiceEvent(2),
+			PushSpanEvent(SpanBranch, "2"),
+			IntEvent(42),
+			PopSpanEvent(),
+			PopSpanEvent(),
+			PopSpanEvent(),
+		},
+	}
 	malformedTok := "assay2:bad"
 
 	// Positive baseline controls: unmodified production hooks MUST pass every auditor cleanly.
@@ -1202,6 +1299,7 @@ func TestIRHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 		auditAlphabetRank(r, prodByteAlphabetHooks(ByteRangeAlphabet('a', 'd')), 3, rng)
 		auditAlphabetRank(r, prodRuneAlphabetHooks(CustomRuneAlphabet("αβγ")), 3, rng)
 		_ = auditTokenCodec(r, prodWireCodecHooks(), sampleTok)
+		_ = auditTokenCodec(r, prodWireCodecHooks(), driverTok)
 		auditMalformedTokenRejected(r, prodWireCodecHooks(), malformedTok, ErrBadPrefix, -1, 0, 0, 0)
 	}); failed {
 		t.Fatalf("positive baseline control unexpectedly failed IR harness auditor: %s", msg)
@@ -1402,13 +1500,20 @@ func TestIRHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 		})
 	})
 
-	// 11. Wire codec: depth-0 SpanDraw text-rendering fidelity mismatch.
+	// 11. Wire codec: depth-0 SpanDraw and Driver SpanAction text-rendering fidelity mismatch.
 	mustDetect("wire_depth0_spandraw_summary_mismatch", func(r irFailReporter) {
 		hooks := prodWireCodecHooks()
 		hooks.formatSummary = func([]Event) string {
 			return "draw wrong = 0"
 		}
 		_ = auditTokenCodec(r, hooks, sampleTok)
+	})
+	mustDetect("wire_depth0_driver_spanaction_summary_dropped", func(r irFailReporter) {
+		hooks := prodWireCodecHooks()
+		hooks.formatSummary = func([]Event) string {
+			return "draw x = 7"
+		}
+		_ = auditTokenCodec(r, hooks, driverTok)
 	})
 
 	// 12. Wire codec: malformed token silently accepted instead of rejected with structured DecodeError.

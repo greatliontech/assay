@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"math"
+	"math/bits"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -45,7 +46,7 @@ func TestBruteForceExhaustionOracleDependentTree(t *testing.T) {
 					t.Fatalf("failed to exhaust 8-leaf tree in 32 trials")
 				}
 				w := tree.StartTrial(rng, trials, 2, mustExh)
-				arm, err := w.ChooseChoice([]uint32{0, 2, 0, 3, 1}, nil, 0)
+				arm, err := w.ChooseChoice([]uint32{0, 2, 0, 3, 1}, nil, 0, DefaultMaxRecDepth)
 				if err != nil {
 					t.Fatalf("trial %d ChooseChoice: %v", trials, err)
 				}
@@ -269,7 +270,7 @@ func TestBruteForceExhaustionBytesRunesPermSubslice(t *testing.T) {
 		if err != nil || !b1 {
 			t.Fatalf("Bool(1) = (%v,%v)", b1, err)
 		}
-		arm, err := w.ChooseChoice([]uint32{0, 5, 0}, nil, 0)
+		arm, err := w.ChooseChoice([]uint32{0, 5, 0}, nil, 0, DefaultMaxRecDepth)
 		if err != nil || arm != 1 {
 			t.Fatalf("Choice([0,5,0]) = (%d,%v)", arm, err)
 		}
@@ -385,11 +386,11 @@ func TestSynchronizedDiagonalAndOffDiagonalBoundaryPhase(t *testing.T) {
 	}
 	for trial, want := range wantCPairs {
 		w := cBoundsTree.StartTrial(rng, trial, 10, false)
-		a, err := w.ChooseChoice(cWeights, nil, 0)
+		a, err := w.ChooseChoice(cWeights, nil, 0, DefaultMaxRecDepth)
 		if err != nil {
 			t.Fatalf("choice bounds trial %d a: %v", trial, err)
 		}
-		b, err := w.ChooseChoice(cWeights, nil, 0)
+		b, err := w.ChooseChoice(cWeights, nil, 0, DefaultMaxRecDepth)
 		if err != nil {
 			t.Fatalf("choice bounds trial %d b: %v", trial, err)
 		}
@@ -400,12 +401,12 @@ func TestSynchronizedDiagonalAndOffDiagonalBoundaryPhase(t *testing.T) {
 	}
 	cCollTree := newCheckedTree(t)
 	wcc0 := cCollTree.StartTrial(rng, 0, 10, false)
-	if a, err := wcc0.ChooseChoice(cWeights, nil, 0); err != nil || a != 0 {
+	if a, err := wcc0.ChooseChoice(cWeights, nil, 0, DefaultMaxRecDepth); err != nil || a != 0 {
 		t.Fatalf("cColl trial 0 = (%d,%v), want (0,nil)", a, err)
 	}
 	wcc0.Commit()
 	wcc1 := cCollTree.StartTrial(rng, 0, 10, false) // same trialIdx=0 collides on arm 0 -> steps to arm 1!
-	if a, err := wcc1.ChooseChoice(cWeights, nil, 0); err != nil || a != 1 {
+	if a, err := wcc1.ChooseChoice(cWeights, nil, 0, DefaultMaxRecDepth); err != nil || a != 1 {
 		t.Fatalf("cColl collision step = (%d,%v), want (1,nil)", a, err)
 	}
 	wcc1.Commit()
@@ -742,7 +743,7 @@ func TestSwarmMaskingAndExhaustionFallback(t *testing.T) {
 		var order []uint64
 		for trial := range 3 {
 			w := tree.StartTrial(rng, trial, boundCap, false)
-			arm, err := w.ChooseChoice(baseWeights, swarmOnlyArm2, 0)
+			arm, err := w.ChooseChoice(baseWeights, swarmOnlyArm2, 0, DefaultMaxRecDepth)
 			if err != nil {
 				t.Fatalf("boundCap=%d trial %d: ChooseChoice failed: %v", boundCap, trial, err)
 			}
@@ -769,12 +770,12 @@ func TestSwarmMaskingAndExhaustionFallback(t *testing.T) {
 	wRng := rand.New(rand.NewPCG(79, 89))
 	var arm0Wins, arm2Wins int
 	for range 100 {
-		if a, err := newCheckedTree(t).StartTrial(wRng, 0, 0, false).ChooseChoice([]uint32{100, 1}, nil, 0); err != nil {
+		if a, err := newCheckedTree(t).StartTrial(wRng, 0, 0, false).ChooseChoice([]uint32{100, 1}, nil, 0, DefaultMaxRecDepth); err != nil {
 			t.Fatalf("ChooseChoice([100,1]): %v", err)
 		} else if a == 0 {
 			arm0Wins++
 		}
-		if a, err := newCheckedTree(t).StartTrial(wRng, 0, 0, false).ChooseChoice([]uint32{0, 1, 100}, []bool{false, true, true}, 0); err != nil {
+		if a, err := newCheckedTree(t).StartTrial(wRng, 0, 0, false).ChooseChoice([]uint32{0, 1, 100}, []bool{false, true, true}, 0, DefaultMaxRecDepth); err != nil {
 			t.Fatalf("ChooseChoice([0,1,100]): %v", err)
 		} else if a == 2 {
 			arm2Wins++
@@ -791,12 +792,12 @@ func TestSwarmMaskingAndExhaustionFallback(t *testing.T) {
 	tDet := newCheckedTree(t)
 	rngDet := rand.New(rand.NewPCG(93, 94))
 	wd0 := tDet.StartTrial(rngDet, 0, 10, false)
-	if arm, err := wd0.ChooseChoice(heavyWeights, swarmOnlyArm1, 0); err != nil || arm != 1 {
+	if arm, err := wd0.ChooseChoice(heavyWeights, swarmOnlyArm1, 0, DefaultMaxRecDepth); err != nil || arm != 1 {
 		t.Fatalf("det swarm trial 0 = (%d,%v), want 1", arm, err)
 	}
 	wd0.Commit()
 	wd1 := tDet.StartTrial(rngDet, 1, 10, false)
-	if arm, err := wd1.ChooseChoice(heavyWeights, swarmOnlyArm1, 0); err != nil || arm != 2 {
+	if arm, err := wd1.ChooseChoice(heavyWeights, swarmOnlyArm1, 0, DefaultMaxRecDepth); err != nil || arm != 2 {
 		t.Fatalf("det swarm boundary fallback trial 1 = (%d,%v), want exact boundary arm 2", arm, err)
 	}
 	wd1.Commit()
@@ -807,7 +808,7 @@ func TestSwarmMaskingAndExhaustionFallback(t *testing.T) {
 	// Give arm 3 overwhelming weight (1_000_000 vs 1) while Swarm enables ONLY arm 1.
 	// Under MustExhaust, Swarm is inactive so weighted sampling picks arm 3 with ~99.9999% probability.
 	wm := tMust.StartTrial(rngMust, 0, 0, true)
-	if arm, err := wm.ChooseChoice(heavyWeights, swarmOnlyArm1, 0); err != nil || arm != 3 {
+	if arm, err := wm.ChooseChoice(heavyWeights, swarmOnlyArm1, 0, DefaultMaxRecDepth); err != nil || arm != 3 {
 		t.Fatalf("MustExhaust honored Swarm mask: got (%d,%v), want arm 3", arm, err)
 	}
 
@@ -816,7 +817,7 @@ func TestSwarmMaskingAndExhaustionFallback(t *testing.T) {
 	tFallback := newCheckedTree(t)
 	rng := rand.New(rand.NewPCG(91, 92))
 	wEmpty := tFallback.StartTrial(rng, 0, 5, false)
-	if arm, err := wEmpty.ChooseChoice(baseWeights, []bool{true, false, false, false}, 0); err != nil || arm == 0 {
+	if arm, err := wEmpty.ChooseChoice(baseWeights, []bool{true, false, false, false}, 0, DefaultMaxRecDepth); err != nil || arm == 0 {
 		t.Fatalf("all-disabled-positive-arms Swarm fallback failed: (%d,%v)", arm, err)
 	}
 	wEmpty.Commit()
@@ -825,7 +826,7 @@ func TestSwarmMaskingAndExhaustionFallback(t *testing.T) {
 	swarmTwo := []bool{false, true, true, false}
 	for trial := range 3 {
 		w := tTwo.StartTrial(rng, trial, 0, false)
-		arm, err := w.ChooseChoice(baseWeights, swarmTwo, 0)
+		arm, err := w.ChooseChoice(baseWeights, swarmTwo, 0, DefaultMaxRecDepth)
 		if err != nil {
 			t.Fatalf("two-arm swarm trial %d: %v", trial, err)
 		}
@@ -847,7 +848,7 @@ func TestSwarmMaskingAndExhaustionFallback(t *testing.T) {
 	tMulti := newCheckedTree(t)
 	swarmArm0 := []bool{true, false}
 	wm0 := tMulti.StartTrial(rng, 0, 0, false)
-	a0, err := wm0.ChooseChoice([]uint32{1, 1}, swarmArm0, 0)
+	a0, err := wm0.ChooseChoice([]uint32{1, 1}, swarmArm0, 0, DefaultMaxRecDepth)
 	if err != nil || a0 != 0 {
 		t.Fatalf("multi-step Swarm trial 0 arm = (%d,%v), want 0", a0, err)
 	}
@@ -858,7 +859,7 @@ func TestSwarmMaskingAndExhaustionFallback(t *testing.T) {
 	wm0.Commit()
 
 	wm1 := tMulti.StartTrial(rng, 1, 0, false)
-	a1, err := wm1.ChooseChoice([]uint32{1, 1}, swarmArm0, 0)
+	a1, err := wm1.ChooseChoice([]uint32{1, 1}, swarmArm0, 0, DefaultMaxRecDepth)
 	if err != nil || a1 != 0 {
 		t.Fatalf("multi-step Swarm trial 1 prematurely abandoned unexhausted arm 0 for arm %d", a1)
 	}
@@ -878,7 +879,7 @@ func TestSwarmMaskingAndExhaustionFallback(t *testing.T) {
 	var seenB [3]bool
 	for trial := range 3 {
 		wi := tInt.StartTrial(rng, trial, 0, false)
-		arm, err := wi.ChooseChoice([]uint32{1, 1}, swarmArm0, 0)
+		arm, err := wi.ChooseChoice([]uint32{1, 1}, swarmArm0, 0, DefaultMaxRecDepth)
 		if err != nil || arm != 0 {
 			t.Fatalf("internal-prefix Swarm trial %d arm = (%d,%v), want 0", trial, arm, err)
 		}
@@ -898,7 +899,7 @@ func TestSwarmMaskingAndExhaustionFallback(t *testing.T) {
 	}
 	// Now all 3 children under arm 0 are exhausted -> trial 3 falls back to arm 1.
 	wi3 := tInt.StartTrial(rng, 3, 0, false)
-	if arm, err := wi3.ChooseChoice([]uint32{1, 1}, swarmArm0, 0); err != nil || arm != 1 {
+	if arm, err := wi3.ChooseChoice([]uint32{1, 1}, swarmArm0, 0, DefaultMaxRecDepth); err != nil || arm != 1 {
 		t.Fatalf("internal-prefix Swarm trial 3 after exhausting arm 0 = (%d,%v), want 1", arm, err)
 	}
 	wi3.Abort()
@@ -1045,7 +1046,7 @@ func TestFilterMarkRewindRejectAndAbortSoundness(t *testing.T) {
 	w5 := tree5.StartTrial(rng2, 3, 10, false) // trialIdx=3 >= nb=3 -> off-diagonal uses nodeDepth!
 	mOuter := w5.Mark()
 	// Draw a zero-weight Choice inside Filter and reject -> zeroScratch and nodeDepth must rewind!
-	if _, err := w5.ChooseChoice([]uint32{0, 1, 1}, nil, 0); err != nil {
+	if _, err := w5.ChooseChoice([]uint32{0, 1, 1}, nil, 0, DefaultMaxRecDepth); err != nil {
 		t.Fatalf("tree5 ChooseChoice: %v", err)
 	}
 	if len(w5.raw.zeroScratch) != 1 || w5.raw.nodeDepth != 1 {
@@ -1058,11 +1059,11 @@ func TestFilterMarkRewindRejectAndAbortSoundness(t *testing.T) {
 		t.Fatalf("RewindReject failed to restore zeroScratch=%d nodeDepth=%d", len(w5.raw.zeroScratch), w5.raw.nodeDepth)
 	}
 	// Nested Mark: second arm succeeds outer filter, inner Mark rejects and rewinds inner only.
-	if _, err := w5.ChooseChoice([]uint32{0, 1, 1}, nil, 0); err != nil {
+	if _, err := w5.ChooseChoice([]uint32{0, 1, 1}, nil, 0, DefaultMaxRecDepth); err != nil {
 		t.Fatalf("tree5 outer retry: %v", err)
 	}
 	mInner := w5.Mark()
-	if _, err := w5.ChooseChoice([]uint32{0, 0, 1, 1}, nil, 0); err != nil {
+	if _, err := w5.ChooseChoice([]uint32{0, 0, 1, 1}, nil, 0, DefaultMaxRecDepth); err != nil {
 		t.Fatalf("tree5 inner draw: %v", err)
 	}
 	if len(w5.raw.zeroScratch) != 3 || w5.raw.nodeDepth != 2 {
@@ -1157,7 +1158,7 @@ func TestFilterMarkRewindRejectAndAbortSoundness(t *testing.T) {
 		acceptedTrial := false
 		for outerTry := range 4 {
 			mOuter8 := w8.Mark()
-			arm, err := w8.ChooseChoice([]uint32{1, 1}, nil, 0)
+			arm, err := w8.ChooseChoice([]uint32{1, 1}, nil, 0, DefaultMaxRecDepth)
 			if err != nil {
 				t.Fatalf("tree8 trial %d outerTry %d ChooseChoice: %v", trial, outerTry, err)
 			}
@@ -1227,12 +1228,12 @@ func TestFilterMarkRewindRejectAndAbortSoundness(t *testing.T) {
 	//     localExhausted == true when inner RewindRejects already exhausted the marked subtree.
 	tree8b := newCheckedTree(t)
 	w8b := tree8b.StartTrial(rng8, 3, 10, false) // trialIdx=3 >= nb=3 -> off-diagonal boundaryStartIdx(3, nodeDepth, 3)!
-	outerArm, err := w8b.ChooseChoice([]uint32{0, 1, 1}, nil, 0)
+	outerArm, err := w8b.ChooseChoice([]uint32{0, 1, 1}, nil, 0, DefaultMaxRecDepth)
 	if err != nil || outerArm != 1 {
 		t.Fatalf("tree8b outer ChooseChoice = (%d,%v), want 1", outerArm, err)
 	}
 	mMid := w8b.Mark() // pathLen=1, zeroLen=1 ([0]), nodeDepth=1
-	if _, err := w8b.ChooseChoice([]uint32{1, 0, 1}, nil, 0); err != nil {
+	if _, err := w8b.ChooseChoice([]uint32{1, 0, 1}, nil, 0, DefaultMaxRecDepth); err != nil {
 		t.Fatalf("tree8b inner discarded ChooseChoice: %v", err)
 	}
 	if w8b.Rewind(mMid) {
@@ -1241,10 +1242,10 @@ func TestFilterMarkRewindRejectAndAbortSoundness(t *testing.T) {
 	// Post-rewind ChooseChoice runs at restored nodeDepth=2 ((3+2)%2 == 1 -> arms[1] == 1),
 	// and off-diagonal 3-arm ChooseChoice([1,1,1]) runs at nodeDepth=3 ((3+3)%3 == 0 -> arm 0,
 	// whereas stale nodeDepth=4 gives arm 1 and zeroed nodeDepth=2 gives arm 2).
-	if postArm, err := w8b.ChooseChoice([]uint32{1, 1, 0}, nil, 0); err != nil || postArm != 1 {
+	if postArm, err := w8b.ChooseChoice([]uint32{1, 1, 0}, nil, 0, DefaultMaxRecDepth); err != nil || postArm != 1 {
 		t.Fatalf("tree8b post-rewind ChooseChoice = (%d,%v), want 1", postArm, err)
 	}
-	if bArm, err := w8b.ChooseChoice([]uint32{1, 1, 1}, nil, 0); err != nil || bArm != 0 {
+	if bArm, err := w8b.ChooseChoice([]uint32{1, 1, 1}, nil, 0, DefaultMaxRecDepth); err != nil || bArm != 0 {
 		t.Fatalf("tree8b post-rewind 3-arm boundary ChooseChoice = (%d,%v), want 0 (restored nodeDepth)", bArm, err)
 	}
 	w8b.Commit()
@@ -1254,24 +1255,24 @@ func TestFilterMarkRewindRejectAndAbortSoundness(t *testing.T) {
 	// outer zeroScratch[0] from 0 to 2, leaving outer arm 0 unexhausted!
 	tree8z := newCheckedTree(t)
 	wz0 := tree8z.StartTrial(rng8, 0, 0, false)
-	_, _ = wz0.ChooseChoice([]uint32{0, 1, 1}, nil, 0) // outer zeroScratch=[0], boundary off -> picks 1 or 2
+	_, _ = wz0.ChooseChoice([]uint32{0, 1, 1}, nil, 0, DefaultMaxRecDepth) // outer zeroScratch=[0], boundary off -> picks 1 or 2
 	mZ := wz0.Mark()
-	_, _ = wz0.ChooseChoice([]uint32{1, 0, 1}, nil, 0) // appends 1 at zeroScratch[1]
+	_, _ = wz0.ChooseChoice([]uint32{1, 0, 1}, nil, 0, DefaultMaxRecDepth) // appends 1 at zeroScratch[1]
 	if wz0.Rewind(mZ) {
 		t.Fatalf("tree8z Rewind(mZ) = true, want false")
 	}
-	_, _ = wz0.ChooseChoice([]uint32{1, 1, 0}, nil, 0) // appends 2 at zeroScratch[1] (would overwrite [0] if zeroLen zeroed!)
+	_, _ = wz0.ChooseChoice([]uint32{1, 1, 0}, nil, 0, DefaultMaxRecDepth) // appends 2 at zeroScratch[1] (would overwrite [0] if zeroLen zeroed!)
 	wz0.Commit()
 	for step := range 3 {
 		if tree8z.Exhausted() {
 			t.Fatalf("tree8z exhausted too early at step %d", step)
 		}
 		wz := tree8z.StartTrial(rng8, step+1, 0, true)
-		armZ, err := wz.ChooseChoice([]uint32{0, 1, 1}, nil, 0)
+		armZ, err := wz.ChooseChoice([]uint32{0, 1, 1}, nil, 0, DefaultMaxRecDepth)
 		if err != nil {
 			t.Fatalf("tree8z step %d outer ChooseChoice: %v", step, err)
 		}
-		if _, err := wz.ChooseChoice([]uint32{1, 1, 0}, nil, 0); err != nil {
+		if _, err := wz.ChooseChoice([]uint32{1, 1, 0}, nil, 0, DefaultMaxRecDepth); err != nil {
 			t.Fatalf("tree8z step %d inner ChooseChoice (arm=%d): %v", step, armZ, err)
 		}
 		wz.Commit()
@@ -2002,20 +2003,20 @@ func TestRecursiveDepthLinearBiasAndSwarmFirstPos(t *testing.T) {
 
 	for trial := range 20 {
 		w := newCheckedTree(t).StartTrial(rng, trial, 5, false)
-		arm, err := w.ChooseChoice(weightsWithLeadingZeros, swarmOnlyArm3, 0)
+		arm, err := w.ChooseChoice(weightsWithLeadingZeros, swarmOnlyArm3, 0, DefaultMaxRecDepth)
 		if err != nil || arm != 3 {
 			t.Fatalf("recDepth=0 Swarm trial %d picked (%d,%v), want arm 3", trial, arm, err)
 		}
 	}
 
 	wb1 := newCheckedTree(t).StartTrial(rng, 0, 10, false)
-	if arm, err := wb1.ChooseChoice(weightsWithLeadingZeros, swarmOnlyArm3, 1); err != nil || arm != 2 {
+	if arm, err := wb1.ChooseChoice(weightsWithLeadingZeros, swarmOnlyArm3, 1, DefaultMaxRecDepth); err != nil || arm != 2 {
 		t.Fatalf("recDepth=1 boundary trial 0 with Swarm [F,F,F,T] picked (%d,%v), want firstPos=2", arm, err)
 	}
 	var saw2, saw3 bool
 	for range 64 {
 		w := newCheckedTree(t).StartTrial(rng, 0, 0, false)
-		arm, err := w.ChooseChoice(weightsWithLeadingZeros, swarmOnlyArm3, 1)
+		arm, err := w.ChooseChoice(weightsWithLeadingZeros, swarmOnlyArm3, 1, DefaultMaxRecDepth)
 		if err != nil || (arm != 2 && arm != 3) {
 			t.Fatalf("recDepth=1 weighted Swarm picked (%d,%v)", arm, err)
 		}
@@ -2037,7 +2038,7 @@ func TestRecursiveDepthLinearBiasAndSwarmFirstPos(t *testing.T) {
 	jointSwarm := []bool{false, false, false, true}
 	for trial := range 40 {
 		w := newCheckedTree(t).StartTrial(rng, trial, 5, false)
-		arm, err := w.ChooseChoice(jointWts, jointSwarm, 1)
+		arm, err := w.ChooseChoice(jointWts, jointSwarm, 1, DefaultMaxRecDepth)
 		if err != nil || (arm != 1 && arm != 3) {
 			t.Fatalf("recDepth=1 joint Swarm leaked masked arm 2: got (%d,%v)", arm, err)
 		}
@@ -2046,14 +2047,14 @@ func TestRecursiveDepthLinearBiasAndSwarmFirstPos(t *testing.T) {
 	jointTree := newCheckedTree(t)
 	for trial := range 2 {
 		wj := jointTree.StartTrial(rng, trial, 10, false)
-		arm, err := wj.ChooseChoice(jointWts, jointSwarm, 1)
+		arm, err := wj.ChooseChoice(jointWts, jointSwarm, 1, DefaultMaxRecDepth)
 		if err != nil || (arm != 1 && arm != 3) {
 			t.Fatalf("jointTree trial %d = (%d,%v)", trial, arm, err)
 		}
 		wj.Commit()
 	}
 	wjFallback := jointTree.StartTrial(rng, 2, 10, false)
-	if arm, err := wjFallback.ChooseChoice(jointWts, jointSwarm, 1); err != nil || arm != 2 {
+	if arm, err := wjFallback.ChooseChoice(jointWts, jointSwarm, 1, DefaultMaxRecDepth); err != nil || arm != 2 {
 		t.Fatalf("jointTree fallback after exhausting {1,3} = (%d,%v), want 2", arm, err)
 	}
 	wjFallback.Commit()
@@ -2062,7 +2063,7 @@ func TestRecursiveDepthLinearBiasAndSwarmFirstPos(t *testing.T) {
 	// favors firstPos = 1 (effFirst = 13*1 + 12*12 = 157) over arm 3 (eff3 = 1*12 = 12 -> ~92.9% arm 1!).
 	var joint15Hits1, joint15Hits3 int
 	for range 200 {
-		arm, err := newCheckedTree(t).StartTrial(rng, 0, 0, false).ChooseChoice(jointWts, jointSwarm, 15)
+		arm, err := newCheckedTree(t).StartTrial(rng, 0, 0, false).ChooseChoice(jointWts, jointSwarm, 15, DefaultMaxRecDepth)
 		if err != nil || (arm != 1 && arm != 3) {
 			t.Fatalf("recDepth=15 joint Swarm picked (%d,%v), expected only {1,3}", arm, err)
 		}
@@ -2077,26 +2078,26 @@ func TestRecursiveDepthLinearBiasAndSwarmFirstPos(t *testing.T) {
 	}
 
 	// Mismatched-length swarmEnabled slices (shorter or longer than baseWeights) MUST be ignored cleanly without panic.
-	if arm, err := newCheckedTree(t).StartTrial(rng, 1, 10, false).ChooseChoice([]uint32{1, 1}, []bool{false}, 0); err != nil || arm != 1 {
+	if arm, err := newCheckedTree(t).StartTrial(rng, 1, 10, false).ChooseChoice([]uint32{1, 1}, []bool{false}, 0, DefaultMaxRecDepth); err != nil || arm != 1 {
 		t.Fatalf("short swarmEnabled ChooseChoice = (%d,%v), want boundary arm 1", arm, err)
 	}
 	// Over-long []bool{false, true, false} on trialIdx=0, boundCap=10: if honored via >=, picks arm 1,
 	// ignoring mismatched-length Swarm picks boundary arm 0!
-	if arm, err := newCheckedTree(t).StartTrial(rng, 0, 10, false).ChooseChoice([]uint32{1, 1}, []bool{false, true, false}, 0); err != nil || arm != 0 {
+	if arm, err := newCheckedTree(t).StartTrial(rng, 0, 10, false).ChooseChoice([]uint32{1, 1}, []bool{false, true, false}, 0, DefaultMaxRecDepth); err != nil || arm != 0 {
 		t.Fatalf("long swarmEnabled ChooseChoice = (%d,%v), want boundary arm 0", arm, err)
 	}
 
 	// 2. Boundary phase cutoff at recDepth == 4:
 	for range 20 {
 		w3 := newCheckedTree(t).StartTrial(rng, 1, 10, false)
-		if arm, err := w3.ChooseChoice([]uint32{1, 1}, nil, 3); err != nil || arm != 1 {
+		if arm, err := w3.ChooseChoice([]uint32{1, 1}, nil, 3, DefaultMaxRecDepth); err != nil || arm != 1 {
 			t.Fatalf("recDepth=3 boundary trial 1 picked (%d,%v), want deterministic arm 1", arm, err)
 		}
 	}
 	arm0AtDepth4BoundaryTrial := 0
 	for range 100 {
 		w4 := newCheckedTree(t).StartTrial(rng, 1, 10, false)
-		arm, err := w4.ChooseChoice([]uint32{1, 1}, nil, 4)
+		arm, err := w4.ChooseChoice([]uint32{1, 1}, nil, 4, DefaultMaxRecDepth)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2117,7 +2118,7 @@ func TestRecursiveDepthLinearBiasAndSwarmFirstPos(t *testing.T) {
 			h := &stubHintSource{choices: []uint64{3}}
 			wd := tr.StartTrial(rng, 1, 10, mustExh)
 			wd.SetHint(h)
-			arm, err := wd.ChooseChoice([]uint32{0, 0, 1, 1_000_000}, swarmOnlyArm3, depth)
+			arm, err := wd.ChooseChoice([]uint32{0, 0, 1, 1_000_000}, swarmOnlyArm3, depth, DefaultMaxRecDepth)
 			if err != nil || arm != 2 {
 				t.Fatalf("depth=%d mustExh=%v ChooseChoice = (%d,%v), want forced firstPos=2", depth, mustExh, arm, err)
 			}
@@ -2147,7 +2148,7 @@ func TestRecursiveDepthLinearBiasAndSwarmFirstPos(t *testing.T) {
 		var counts [4]int
 		localRng := rand.New(rand.NewPCG(0x4321, uint64(200+depth)))
 		for range skewSamples {
-			arm, err := newCheckedTree(t).StartTrial(localRng, 0, 0, false).ChooseChoice(skewWeights, nil, depth)
+			arm, err := newCheckedTree(t).StartTrial(localRng, 0, 0, false).ChooseChoice(skewWeights, nil, depth, DefaultMaxRecDepth)
 			if err != nil {
 				t.Fatalf("skew depth %d: %v", depth, err)
 			}
@@ -2194,7 +2195,7 @@ func TestRecursiveDepthLinearBiasAndSwarmFirstPos(t *testing.T) {
 	eq0Hits := 0
 	const eqSamples = 26000
 	for range eqSamples {
-		arm, err := newCheckedTree(t).StartTrial(eqRng, 0, 0, false).ChooseChoice([]uint32{1, 1}, nil, 4)
+		arm, err := newCheckedTree(t).StartTrial(eqRng, 0, 0, false).ChooseChoice([]uint32{1, 1}, nil, 4, DefaultMaxRecDepth)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2210,7 +2211,7 @@ func TestRecursiveDepthLinearBiasAndSwarmFirstPos(t *testing.T) {
 	maxWts := []uint32{0, math.MaxUint32, math.MaxUint32, math.MaxUint32}
 	var maxHits1 int
 	for range 200 {
-		arm, err := newCheckedTree(t).StartTrial(rng, 0, 0, false).ChooseChoice(maxWts, nil, 15)
+		arm, err := newCheckedTree(t).StartTrial(rng, 0, 0, false).ChooseChoice(maxWts, nil, 15, DefaultMaxRecDepth)
 		if err != nil || arm == 0 {
 			t.Fatalf("MaxUint32 depth 15 = (%d,%v)", arm, err)
 		}
@@ -2227,7 +2228,7 @@ func TestRecursiveDepthLinearBiasAndSwarmFirstPos(t *testing.T) {
 	exhFirstTree := newCheckedTree(t)
 	wf0 := exhFirstTree.StartTrial(rng, 0, 0, false)
 	wf0.SetHint(&stubHintSource{choices: []uint64{0}})
-	if a, err := wf0.ChooseChoice([]uint32{1, 1, 100}, nil, 15); err != nil || a != 0 {
+	if a, err := wf0.ChooseChoice([]uint32{1, 1, 100}, nil, 15, DefaultMaxRecDepth); err != nil || a != 0 {
 		t.Fatalf("exhaust firstPos setup = (%d,%v)", a, err)
 	}
 	wf0.Commit()
@@ -2235,7 +2236,7 @@ func TestRecursiveDepthLinearBiasAndSwarmFirstPos(t *testing.T) {
 	arm2Hits := 0
 	for range 100 {
 		wf := exhFirstTree.StartTrial(rng, 1, 0, false)
-		a, err := wf.ChooseChoice([]uint32{1, 1, 100}, nil, 15)
+		a, err := wf.ChooseChoice([]uint32{1, 1, 100}, nil, 15, DefaultMaxRecDepth)
 		if err != nil || a == 0 {
 			t.Fatalf("exhausted firstPos draw = (%d,%v)", a, err)
 		}
@@ -2250,7 +2251,7 @@ func TestRecursiveDepthLinearBiasAndSwarmFirstPos(t *testing.T) {
 
 	// 6. MustExhaust MUST NOT apply recDepth = 15 linear bias (arm 1 with weight 1,000,000 wins on trial 0).
 	wm := newCheckedTree(t).StartTrial(rng, 0, 0, true)
-	if arm, err := wm.ChooseChoice([]uint32{1, 1_000_000}, nil, 15); err != nil || arm != 1 {
+	if arm, err := wm.ChooseChoice([]uint32{1, 1_000_000}, nil, 15, DefaultMaxRecDepth); err != nil || arm != 1 {
 		t.Fatalf("MustExhaust applied recDepth=15 bias: got (%d,%v), want arm 1", arm, err)
 	}
 }
@@ -2290,10 +2291,10 @@ func TestHintSourceSteeringAndDeduplication(t *testing.T) {
 		if b, err := w.ChooseBool(1); err != nil || !b {
 			t.Fatalf("Bool(1) = (%v,%v)", b, err)
 		}
-		if c, err := w.ChooseChoice([]uint32{0, 5, 0}, nil, 0); err != nil || c != 1 {
+		if c, err := w.ChooseChoice([]uint32{0, 5, 0}, nil, 0, DefaultMaxRecDepth); err != nil || c != 1 {
 			t.Fatalf("singleton Choice = (%d,%v)", c, err)
 		}
-		if c, err := w.ChooseChoice([]uint32{0, 2, 7}, []bool{false, false, true}, 16); err != nil || c != 1 {
+		if c, err := w.ChooseChoice([]uint32{0, 2, 7}, []bool{false, false, true}, 16, DefaultMaxRecDepth); err != nil || c != 1 {
 			t.Fatalf("depth-16 forced Choice = (%d,%v), want firstPos=1", c, err)
 		}
 		if iv, err := w.ChooseInt(9, 9, 9, DistBiased); err != nil || iv != 9 {
@@ -2340,7 +2341,7 @@ func TestHintSourceSteeringAndDeduplication(t *testing.T) {
 		if b, err := w.ChooseBool(0.5); err != nil || !b {
 			t.Fatalf("hinted ChooseBool = (%v,%v), want true", b, err)
 		}
-		if c, err := w.ChooseChoice(choiceWts, []bool{true, false, false}, 0); err != nil || c != 2 {
+		if c, err := w.ChooseChoice(choiceWts, []bool{true, false, false}, 0, DefaultMaxRecDepth); err != nil || c != 2 {
 			t.Fatalf("hinted ChooseChoice = (%d,%v), want 2", c, err)
 		}
 		if bs, err := w.ChooseBytes(1, 6, LenSmall, bAlpha); err != nil || string(bs) != "cafe" {
@@ -2427,7 +2428,7 @@ func TestHintSourceSteeringAndDeduplication(t *testing.T) {
 		if b, err := we.ChooseBool(0.01); err != nil || !b {
 			t.Fatalf("empty-hint ChooseBool fell back to (%v,%v), want boundary true", b, err)
 		}
-		if c, err := we.ChooseChoice([]uint32{1, 1, 1}, nil, 0); err != nil || c != 1 {
+		if c, err := we.ChooseChoice([]uint32{1, 1, 1}, nil, 0, DefaultMaxRecDepth); err != nil || c != 1 {
 			t.Fatalf("empty-hint ChooseChoice fell back to (%d,%v), want boundary arm 1", c, err)
 		}
 		if iv, err := we.ChooseInt(10, 50, 10, DistBiased); err != nil || iv != 50 {
@@ -2460,7 +2461,7 @@ func TestHintSourceSteeringAndDeduplication(t *testing.T) {
 			if _, err := w.ChooseBool(0.5); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := w.ChooseChoice([]uint32{1, 1}, nil, 0); err != nil {
+			if _, err := w.ChooseChoice([]uint32{1, 1}, nil, 0, DefaultMaxRecDepth); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := w.ChooseInt(0, 10, 0, DistBiased); err != nil {
@@ -2654,7 +2655,7 @@ func TestHintSourceSteeringAndDeduplication(t *testing.T) {
 		for _, cc := range clampCases {
 			wcl := newCheckedTree(t).StartTrial(rng, 0, 10, false)
 			wcl.SetHint(&stubHintSource{choices: []uint64{cc.hint}})
-			got, err := wcl.ChooseChoice(sparseWts, cc.swarm, 0)
+			got, err := wcl.ChooseChoice(sparseWts, cc.swarm, 0, DefaultMaxRecDepth)
 			if err != nil || got != cc.want {
 				t.Fatalf("Choice clamp(hint=%d) = (%d,%v), want %d", cc.hint, got, err, cc.want)
 			}
@@ -2663,18 +2664,18 @@ func TestHintSourceSteeringAndDeduplication(t *testing.T) {
 		// across BOTH zeros to arm 1 (not fall back to firstPos=0!).
 		wMultiZero := newCheckedTree(t).StartTrial(rng, 0, 10, false)
 		wMultiZero.SetHint(&stubHintSource{choices: []uint64{3}})
-		if got, err := wMultiZero.ChooseChoice([]uint32{1, 1, 0, 0, 1}, []bool{true, false, false, false, false}, 0); err != nil || got != 1 {
+		if got, err := wMultiZero.ChooseChoice([]uint32{1, 1, 0, 0, 1}, []bool{true, false, false, false, false}, 0, DefaultMaxRecDepth); err != nil || got != 1 {
 			t.Fatalf("multi-zero gap Choice clamp(hint=3) = (%d,%v), want 1", got, err)
 		}
 		// When the clamped arm (1) is already exhausted in ChoiceTree, ChooseChoice falls back to arm 3.
 		exhClampTree := newCheckedTree(t)
 		wec0 := exhClampTree.StartTrial(rng, 0, 0, false)
 		wec0.SetHint(&stubHintSource{choices: []uint64{1}})
-		_, _ = wec0.ChooseChoice(sparseWts, nil, 0)
+		_, _ = wec0.ChooseChoice(sparseWts, nil, 0, DefaultMaxRecDepth)
 		wec0.Commit() // arm 1 exhausted!
 		wec1 := exhClampTree.StartTrial(rng, 1, 0, false)
 		wec1.SetHint(&stubHintSource{choices: []uint64{0}}) // clamps to 1 (exhausted) -> falls back to 3!
-		if got, err := wec1.ChooseChoice(sparseWts, nil, 0); err != nil || got != 3 {
+		if got, err := wec1.ChooseChoice(sparseWts, nil, 0, DefaultMaxRecDepth); err != nil || got != 3 {
 			t.Fatalf("exhausted clamped Choice fallback = (%d,%v), want 3", got, err)
 		}
 	})
@@ -2915,7 +2916,7 @@ func TestGenerativeDependentGrammarExhaustionOracle(t *testing.T) {
 			w.SetHint(&stubHintSource{choices: []uint64{2}, runesV: []string{seenBigRunes[0]}})
 			runesSplitCount++
 		}
-		arm, err := w.ChooseChoice([]uint32{0, 2, 2}, nil, 0)
+		arm, err := w.ChooseChoice([]uint32{0, 2, 2}, nil, 0, DefaultMaxRecDepth)
 		if err != nil {
 			t.Fatalf("digest grammar trial %d ChooseChoice: %v", trial, err)
 		}
@@ -2964,5 +2965,614 @@ func TestGenerativeDependentGrammarExhaustionOracle(t *testing.T) {
 	}
 	if digestTree.InternalNodes() > 23 {
 		t.Fatalf("digest grammar InternalNodes()=%d > 23", digestTree.InternalNodes())
+	}
+}
+
+type flatIntervalOracle struct {
+	spans []Interval
+}
+
+func (f *flatIntervalOracle) search(x uint64) (int, bool) {
+	return slices.BinarySearchFunc(f.spans, x, func(iv Interval, target uint64) int {
+		if target < iv.Lo {
+			return 1
+		}
+		if target > iv.Hi {
+			return -1
+		}
+		return 0
+	})
+}
+
+func (f *flatIntervalOracle) Contains(x uint64) bool {
+	_, found := f.search(x)
+	return found
+}
+
+func (f *flatIntervalOracle) Add(x uint64) {
+	i, found := f.search(x)
+	if found {
+		return
+	}
+	n := len(f.spans)
+	mergePrev := i > 0 && f.spans[i-1].Hi < math.MaxUint64 && f.spans[i-1].Hi+1 == x
+	mergeNext := i < n && f.spans[i].Lo > 0 && x+1 == f.spans[i].Lo
+	switch {
+	case mergePrev && mergeNext:
+		f.spans[i-1].Hi = f.spans[i].Hi
+		f.spans = slices.Delete(f.spans, i, i+1)
+	case mergePrev:
+		f.spans[i-1].Hi = x
+	case mergeNext:
+		f.spans[i].Lo = x
+	default:
+		f.spans = slices.Insert(f.spans, i, Interval{Lo: x, Hi: x})
+	}
+}
+
+func (f *flatIntervalOracle) Full(domLo, domHi uint64) bool {
+	if domHi < domLo {
+		return false
+	}
+	i, found := f.search(domLo)
+	return found && f.spans[i].Lo <= domLo && f.spans[i].Hi >= domHi
+}
+
+func (f *flatIntervalOracle) NearestUnexhausted(x, domLo, domHi uint64) (uint64, bool) {
+	if domHi < domLo || x < domLo || x > domHi {
+		return 0, false
+	}
+	i, found := f.search(x)
+	if !found {
+		return x, true
+	}
+	iv := f.spans[i]
+	if iv.Hi < domHi {
+		return iv.Hi + 1, true
+	}
+	if iv.Lo > domLo {
+		return iv.Lo - 1, true
+	}
+	return 0, false
+}
+
+func TestSegmentedIntervalSetDifferentialOracle(t *testing.T) {
+	assertMatchesOracle := func(t *testing.T, label string, seg *IntervalSet, ref *flatIntervalOracle, probes []uint64) {
+		t.Helper()
+		assertIntervalInvariants(t, seg)
+		if gotSpans := seg.Spans(); !slices.Equal(gotSpans, ref.spans) {
+			t.Fatalf("%s: Spans mismatch:\ngot(len=%d)\nwant(len=%d)", label, len(gotSpans), len(ref.spans))
+		}
+		for _, p := range probes {
+			if seg.Contains(p) != ref.Contains(p) {
+				t.Fatalf("%s: Contains(%d) = %v, want %v", label, p, seg.Contains(p), ref.Contains(p))
+			}
+			gotV, gotOK := seg.NearestUnexhausted(p, 0, math.MaxUint64)
+			wantV, wantOK := ref.NearestUnexhausted(p, 0, math.MaxUint64)
+			if gotV != wantV || gotOK != wantOK {
+				t.Fatalf("%s: NearestUnexhausted(%d, full) = (%d,%v), want (%d,%v)",
+					label, p, gotV, gotOK, wantV, wantOK)
+			}
+			lo := p
+			if lo > 4 {
+				lo -= 4
+			}
+			hi := p
+			if hi < math.MaxUint64-4 {
+				hi += 4
+			} else {
+				hi = math.MaxUint64
+			}
+			if seg.Full(lo, hi) != ref.Full(lo, hi) {
+				t.Fatalf("%s: Full(%d,%d) = %v, want %v", label, lo, hi, seg.Full(lo, hi), ref.Full(lo, hi))
+			}
+			gv2, gok2 := seg.NearestUnexhausted(p, lo, hi)
+			wv2, wok2 := ref.NearestUnexhausted(p, lo, hi)
+			if gv2 != wv2 || gok2 != wok2 {
+				t.Fatalf("%s: NearestUnexhausted(%d, [%d,%d]) = (%d,%v), want (%d,%v)",
+					label, p, lo, hi, gv2, gok2, wv2, wok2)
+			}
+		}
+	}
+
+	// 1. Cross-block split, boundary extension (mergePrev at block tail, mergeNext at block head),
+	//    and cross-block bridge coalescing collapsing both 1-element middle and 1-element tail blocks.
+	var seg IntervalSet
+	var ref flatIntervalOracle
+	const strideCount = maxBlockSpans*3 + 10 // produces >= 3 blocks of non-adjacent evens
+	for i := range strideCount {
+		x := uint64(10 + i*4)
+		seg.Add(x)
+		ref.Add(x)
+	}
+	if len(seg.blocks) < 3 {
+		t.Fatalf("expected >= 3 blocks before cross-block coalescing, got %d", len(seg.blocks))
+	}
+
+	// Coalesce all intervals inside middle block 1 into a SINGLE 1-element span [b1Lo, b1Hi].
+	b1First := seg.blocks[1].spans[0].Lo
+	b1Last := seg.blocks[1].spans[len(seg.blocks[1].spans)-1].Hi
+	for v := b1First; v <= b1Last; v++ {
+		seg.Add(v)
+		ref.Add(v)
+	}
+	if len(seg.blocks[1].spans) != 1 {
+		t.Fatalf("expected middle block 1 to coalesce down to 1 span, got %d", len(seg.blocks[1].spans))
+	}
+
+	// Extend block 0's tail span rightward via mergePrev (b1First - 3, b1First - 2) without bridging yet,
+	// verifying block 0's maxHi updates on interior-block tail mergePrev, then bridge (b1First - 1) to
+	// absorb and delete the 1-element middle block 1!
+	for _, x := range []uint64{b1First - 3, b1First - 2, b1First - 1} {
+		seg.Add(x)
+		ref.Add(x)
+		assertMatchesOracle(t, "collapse_middle_1elem_block", &seg, &ref,
+			[]uint64{0, 10, b1First - 4, b1First - 2, b1First, b1Last, b1Last + 1, math.MaxUint64})
+	}
+
+	// Now coalesce the tail block down to 1 span, extend its head leftward via mergeNext,
+	// and bridge across the previous block's tail to delete the 1-element tail block!
+	lastBi := len(seg.blocks) - 1
+	tailFirst := seg.blocks[lastBi].spans[0].Lo
+	tailLast := seg.blocks[lastBi].spans[len(seg.blocks[lastBi].spans)-1].Hi
+	for v := tailFirst; v <= tailLast; v++ {
+		seg.Add(v)
+		ref.Add(v)
+	}
+	if len(seg.blocks[len(seg.blocks)-1].spans) != 1 {
+		t.Fatalf("expected tail block to coalesce down to 1 span, got %d", len(seg.blocks[len(seg.blocks)-1].spans))
+	}
+	for _, x := range []uint64{tailFirst - 1, tailFirst - 2, tailFirst - 3} {
+		seg.Add(x)
+		ref.Add(x)
+		assertMatchesOracle(t, "collapse_tail_1elem_block", &seg, &ref,
+			[]uint64{0, tailFirst - 4, tailFirst - 2, tailFirst, tailLast, tailLast + 1, math.MaxUint64})
+	}
+
+	// Also exercise cross-block bridge coalescing where successor block has > 1 spans (deletes spans[0] without deleting block).
+	if len(seg.blocks) >= 2 && len(seg.blocks[1].spans) > 1 {
+		prevHi := seg.blocks[0].maxHi
+		nextLo := seg.blocks[1].spans[0].Lo
+		for v := prevHi + 1; v < nextLo; v++ {
+			seg.Add(v)
+			ref.Add(v)
+		}
+		assertMatchesOracle(t, "cross_block_bridge_multi_span_successor", &seg, &ref,
+			[]uint64{prevHi, nextLo, nextLo + 1})
+	}
+
+	// 2. Random multi-regime differential sequence across [0, math.MaxUint64] including 0 and MaxUint64 endpoints.
+	rng := rand.New(rand.NewPCG(0x13572468, 0xfdb97531))
+	var rSeg IntervalSet
+	var rRef flatIntervalOracle
+	edgePool := []uint64{
+		0, 1, 2, 3,
+		math.MaxUint64 - 3, math.MaxUint64 - 2, math.MaxUint64 - 1, math.MaxUint64,
+	}
+	var probes []uint64
+	probes = append(probes, edgePool...)
+	for step := range 900 {
+		var x uint64
+		switch step % 5 {
+		case 0:
+			x = uint64(rng.IntN(1600)) // dense multi-block coalescing cluster
+		case 1:
+			x = uint64(rng.IntN(700)) * 2 // non-adjacent multi-block splits
+		case 2:
+			x = edgePool[rng.IntN(len(edgePool))]
+		default:
+			x = rng.Uint64()
+		}
+		rSeg.Add(x)
+		rRef.Add(x)
+		if step%30 == 0 {
+			probes = append(probes[:len(edgePool)], x)
+			for range 12 {
+				probes = append(probes, uint64(rng.IntN(1605)), rng.Uint64())
+			}
+			assertMatchesOracle(t, "random_differential", &rSeg, &rRef, probes)
+		}
+	}
+	assertMatchesOracle(t, "random_differential_final", &rSeg, &rRef, probes)
+}
+
+// refRecursionEffectiveWeightsLimb16 computes exact 96-bit reference weights
+// using base-65536 schoolbook limbs independent of math/bits Mul64 and Div64.
+func refRecursionEffectiveWeightsLimb16(firstWt, otherTotal uint64, recDepth, maxRecDepth int) (uint64, uint64) {
+	effMax := 16
+	if maxRecDepth > 0 {
+		effMax = min(maxRecDepth, 64)
+	}
+	biasStart := max(1, effMax/4)
+	if firstWt == 0 || recDepth < biasStart || recDepth >= effMax {
+		return firstWt, 1
+	}
+	linearComb := func(m1, x, m2, y uint64) [6]uint64 {
+		var out [6]uint64
+		var carry uint64
+		for i := range 6 {
+			var xi, yi uint64
+			if i < 4 {
+				xi = (x >> (16 * i)) & 0xFFFF
+				yi = (y >> (16 * i)) & 0xFFFF
+			}
+			v := m1*xi + m2*yi + carry
+			out[i] = v & 0xFFFF
+			carry = v >> 16
+		}
+		return out
+	}
+	packU64 := func(limbs [6]uint64) (uint64, bool) {
+		if limbs[4] != 0 || limbs[5] != 0 {
+			return 0, false
+		}
+		return limbs[0] | (limbs[1] << 16) | (limbs[2] << 32) | (limbs[3] << 48), true
+	}
+
+	if _, ok := packU64(linearComb(1, firstWt, 1, otherTotal)); !ok {
+		return firstWt, 1
+	}
+	span := uint64(effMax - biasStart + 1)
+	k := uint64(recDepth - biasStart + 1)
+	rem := uint64(effMax - recDepth)
+	numLimbs := linearComb(span, firstWt, k, otherTotal)
+	if _, fits := packU64(linearComb(span, firstWt, span, otherTotal)); fits {
+		num, _ := packU64(numLimbs)
+		return num, rem
+	}
+	var qLimbs [6]uint64
+	var remAcc uint64
+	for i := 5; i >= 0; i-- {
+		cur := (remAcc << 16) | numLimbs[i]
+		qLimbs[i] = cur / rem
+		remAcc = cur % rem
+	}
+	maxFirst := math.MaxUint64 - otherTotal
+	q, fits := packU64(qLimbs)
+	if !fits || q > maxFirst {
+		return maxFirst, 1
+	}
+	if q < firstWt {
+		return firstWt, 1
+	}
+	return q, 1
+}
+
+func TestParameterizedMaxRecDepthModels(t *testing.T) {
+	rng := rand.New(rand.NewPCG(0x2468, 0xace0))
+
+	if DefaultMaxRecDepth != 16 || MaxRecDepth != 64 {
+		t.Fatalf("DefaultMaxRecDepth=%d MaxRecDepth=%d, want 16 and 64", DefaultMaxRecDepth, MaxRecDepth)
+	}
+
+	overMaxDepths := []int{65, 1_431_655_764, math.MaxInt}
+	if bits.UintSize == 64 {
+		v64 := int64(5_726_623_060)
+		overMaxDepths = append(overMaxDepths, int(v64))
+	}
+
+	// 1. Exact closed-form table for RecursionBiasStart and RecursionEffectiveWeights.
+	biasTable := []struct {
+		maxDepth int
+		want     int
+	}{
+		{-5, 4},
+		{0, 4},
+		{1, 1},
+		{2, 1},
+		{3, 1},
+		{4, 1},
+		{7, 1},
+		{8, 2},
+		{11, 2},
+		{12, 3},
+		{16, 4},
+		{32, 8},
+		{64, 16},
+		{65, 16},
+		{1_431_655_764, 16},
+		{math.MaxInt, 16},
+	}
+	for _, tc := range biasTable {
+		if got := RecursionBiasStart(tc.maxDepth); got != tc.want {
+			t.Fatalf("RecursionBiasStart(%d) = %d, want %d", tc.maxDepth, got, tc.want)
+		}
+	}
+	for _, overD := range overMaxDepths {
+		if got := RecursionBiasStart(overD); got != RecursionBiasStart(MaxRecDepth) {
+			t.Fatalf("RecursionBiasStart(%d) = %d, want %d", overD, got, RecursionBiasStart(MaxRecDepth))
+		}
+	}
+
+	assertEffWeights := func(firstWt, otherTotal uint64, recD, maxD int, wantFirst, wantScale uint64) {
+		t.Helper()
+		gotFirst, gotScale := RecursionEffectiveWeights(firstWt, otherTotal, recD, maxD)
+		if gotFirst != wantFirst || gotScale != wantScale {
+			t.Fatalf("RecursionEffectiveWeights(%d, %d, rec=%d, max=%d) = (%d, %d), want (%d, %d)",
+				firstWt, otherTotal, recD, maxD, gotFirst, gotScale, wantFirst, wantScale)
+		}
+		refFirst, refScale := refRecursionEffectiveWeightsLimb16(firstWt, otherTotal, recD, maxD)
+		if gotFirst != refFirst || gotScale != refScale {
+			t.Fatalf("RecursionEffectiveWeights(%d, %d, rec=%d, max=%d) = (%d, %d), limb oracle (%d, %d)",
+				firstWt, otherTotal, recD, maxD, gotFirst, gotScale, refFirst, refScale)
+		}
+		if _, sumCarry := bits.Add64(firstWt, otherTotal, 0); sumCarry == 0 {
+			hiProd, loProd := bits.Mul64(gotScale, otherTotal)
+			if hiProd != 0 {
+				t.Fatalf("otherScale*otherTotal overflowed uint64: scale=%d other=%d", gotScale, otherTotal)
+			}
+			if _, totCarry := bits.Add64(gotFirst, loProd, 0); totCarry != 0 {
+				t.Fatalf("effFirst + otherScale*otherTotal overflowed uint64: effFirst=%d prod=%d", gotFirst, loProd)
+			}
+		}
+	}
+
+	// Verify exact effective weights across maxRecDepth regimes, firstWt == 0, recDepth <= 0,
+	// recDepth >= maxRecDepth, and all 128-bit large-uint64 branches.
+	weightCases := []struct {
+		firstWt, otherTotal uint64
+		recD, maxD          int
+		wantFirst           uint64
+		wantScale           uint64
+	}{
+		{2, 10, 0, 1, 2, 1},
+		{2, 10, 1, 1, 2, 1},
+		{2, 10, 0, 2, 2, 1},
+		{2, 10, 1, 2, 2*2 + 1*10, 1},
+		{2, 10, 2, 2, 2, 1},
+		{2, 10, 1, 3, 3*2 + 1*10, 2},
+		{2, 10, 2, 3, 3*2 + 2*10, 1},
+		{2, 10, 1, 4, 4*2 + 1*10, 3},
+		{2, 10, 3, 4, 4*2 + 3*10, 1},
+		{2, 10, 1, 8, 2, 1},
+		{2, 10, 2, 8, 7*2 + 1*10, 6},
+		{2, 10, 7, 8, 7*2 + 6*10, 1},
+		{1, 12, 4, 0, 13*1 + 1*12, 12},  // maxD == 0 normalizes to 16
+		{1, 12, 15, -3, 13*1 + 12*12, 1}, // maxD < 0 normalizes to 16
+		{1, 12, 15, 64, 1, 1},            // below biasStart == 16 at maxD == 64
+		{1, 12, 16, 64, 49*1 + 1*12, 48},
+		{1, 12, 63, 64, 49*1 + 48*12, 1},
+		{1, 12, 64, 65, 1, 1},            // maxD > 64 clamps to 64 and forces at recD == 64
+		{1, 12, 63, 65, 49*1 + 48*12, 1}, // maxD > 64 matches maxD == 64 at recD == 63
+		{0, 12, 5, 16, 0, 1},             // disallowed/exhausted firstPos preserves relative weights of other arms
+		// Fast path exact MaxUint64 ceiling (span == 3, sum == 0x5555555555555555 -> span*sum == MaxUint64, hi == 0)
+		{0x5555555555555550, 5, 1, 3, math.MaxUint64 - 10, 2},
+		// Minimal +1 overflow into 128-bit Div64 exact-ratio path (span*sum == 2^64 + 2, hi == 1, hiN == 0 < rem == 2)
+		{0x5555555555555550, 6, 1, 3, 0x7ffffffffffffffb, 1},
+		// 128-bit Div64 exact-ratio path with hiA == 0, hiB == 0, hi == 1, hiN == 0 < rem == 12
+		{1, 1 << 61, 4, 16, ((1 << 61) + 13) / 12, 1},
+		// 128-bit Div64 exact-ratio path with hiA == 1, hiB == 0, cN == 0, hiN == 1 < rem == 12
+		{1 << 61, 1 << 61, 4, 16, (14 * (uint64(1) << 60)) / 6, 1},
+		// 128-bit Div64 exact-ratio path with hiA == 1, hiB == 1, cN == 1, hiN == 3 < rem == 9 and firstWt < q < maxFirst
+		{(1 << 61) - 1, (1 << 62) + (1 << 61) - 1, 7, 16, 0x58e38e38e38e38e1, 1},
+		// 128-bit Div64 quotient saturation path with hiN == 2 < rem == 3 and q > maxFirst
+		{1, 1 << 62, 13, 16, math.MaxUint64 - (1 << 62), 1},
+		// 128-bit hiN == rem exact boundary (rem == 2, hiN == 2) preventing bits.Div64 overflow panic
+		{1, 1 << 62, 14, 16, math.MaxUint64 - (1 << 62), 1},
+		{math.MaxUint64, 0, 4, 16, math.MaxUint64, 1},
+		// 128-bit hiN > rem saturation path (rem == 2, hiN == 4 and rem == 1, hiN == 12)
+		{1, (1 << 62) + (1 << 61), 14, 16, math.MaxUint64 - ((1 << 62) + (1 << 61)), 1},
+		{math.MaxUint64, 0, 15, 16, math.MaxUint64, 1},
+		// sumCarry != 0 guard (both when wrapped span*sum would fit uint64 and when wrapped span*sum would overflow)
+		{math.MaxUint64 - 5, 100, 8, 16, math.MaxUint64 - 5, 1},
+		{(1 << 63) + (1 << 62), 1 << 63, 8, 16, (1 << 63) + (1 << 62), 1},
+		{math.MaxUint64, math.MaxUint64, 63, 64, math.MaxUint64, 1},
+	}
+	for _, wc := range weightCases {
+		assertEffWeights(wc.firstWt, wc.otherTotal, wc.recD, wc.maxD, wc.wantFirst, wc.wantScale)
+	}
+
+	// Exhaustive boundary grid over large uint64 weights against the independent base-65536 limb oracle.
+	u64BoundaryPool := []uint64{
+		0, 1, 2, 12,
+		1 << 31, (1 << 31) * 7,
+		0x5555555555555550, 0x5555555555555555,
+		(1 << 61) - 1, 1 << 61, (1 << 62) - 1, 1 << 62, (1 << 62) + (1 << 61),
+		1 << 63, math.MaxUint64 - 5, math.MaxUint64,
+	}
+	for _, fw := range u64BoundaryPool {
+		for _, ot := range u64BoundaryPool {
+			for _, maxD := range []int{0, 2, 3, 16, 64, 65, math.MaxInt} {
+				for _, recD := range []int{0, 1, 2, 4, 7, 13, 14, 15, 16, 63, 64, 65} {
+					wantF, wantS := refRecursionEffectiveWeightsLimb16(fw, ot, recD, maxD)
+					assertEffWeights(fw, ot, recD, maxD, wantF, wantS)
+				}
+			}
+		}
+	}
+
+	// Verify maxRecDepth > MaxRecDepth clamps identically to MaxRecDepth across RecursionEffectiveWeights,
+	// SampleWeightedChoice, and WalkCursor.ChooseChoice (including 2x 1<<31, 8x 1<<31, and [0, 1, 2, 2]).
+	twoHalfMax := []uint32{1 << 31, 1 << 31}
+	eightHalfMax := []uint32{1 << 31, 1 << 31, 1 << 31, 1 << 31, 1 << 31, 1 << 31, 1 << 31, 1 << 31}
+	leadingZeroWts := []uint32{0, 1, 2, 2}
+	swarmMaskFirst := []bool{false, false, true, true}
+
+	for _, overD := range overMaxDepths {
+		for _, recD := range []int{0, 1, 15, 16, 32, 63, 64, 65, 1000, overD} {
+			for _, pair := range [][2]uint64{
+				{1, 12},
+				{1 << 31, 1 << 31},
+				{1 << 31, 7 * (1 << 31)},
+				{1 << 61, 1 << 62},
+			} {
+				wantF, wantS := RecursionEffectiveWeights(pair[0], pair[1], recD, MaxRecDepth)
+				assertEffWeights(pair[0], pair[1], recD, overD, wantF, wantS)
+			}
+		}
+
+		// For recDepth < MaxRecDepth, SampleWeightedChoice and WalkCursor.ChooseChoice match MaxRecDepth identically.
+		for _, wts := range [][]uint32{twoHalfMax, eightHalfMax, leadingZeroWts} {
+			firstPos, posCount := ir.PositiveArms(wts)
+			for _, recD := range []int{0, 1, 15, 16, 32, 63} {
+				rClamp := rand.New(rand.NewPCG(0x5150, uint64(recD)+1))
+				rRef := rand.New(rand.NewPCG(0x5150, uint64(recD)+1))
+				for range 16 {
+					gotArm, gotOK := SampleWeightedChoice(rClamp, wts, firstPos, recD, overD, nil)
+					wantArm, wantOK := SampleWeightedChoice(rRef, wts, firstPos, recD, MaxRecDepth, nil)
+					if !gotOK || gotOK != wantOK || gotArm != wantArm {
+						t.Fatalf("overD=%d recD=%d SampleWeightedChoice(%v) = (%d,%v), want (%d,%v)",
+							overD, recD, wts, gotArm, gotOK, wantArm, wantOK)
+					}
+				}
+
+				for _, boundCap := range []int{0, 10} {
+					tClamp := newCheckedTree(t)
+					tRef := newCheckedTree(t)
+					rcTree := rand.New(rand.NewPCG(0x7788, uint64(recD*17+boundCap)))
+					rrTree := rand.New(rand.NewPCG(0x7788, uint64(recD*17+boundCap)))
+					for trial := range posCount {
+						wc := tClamp.StartTrial(rcTree, trial, boundCap, false)
+						wr := tRef.StartTrial(rrTree, trial, boundCap, false)
+						ac, errC := wc.ChooseChoice(wts, nil, recD, overD)
+						ar, errR := wr.ChooseChoice(wts, nil, recD, MaxRecDepth)
+						if errC != nil || errR != nil || ac != ar {
+							t.Fatalf("overD=%d recD=%d boundCap=%d trial=%d ChooseChoice = (%d,%v) vs ref (%d,%v)",
+								overD, recD, boundCap, trial, ac, errC, ar, errR)
+						}
+						wc.Commit()
+						wr.Commit()
+					}
+					if !tClamp.Exhausted() || !tRef.Exhausted() {
+						t.Fatalf("overD=%d recD=%d boundCap=%d failed to exhaust %d positive arms",
+							overD, recD, boundCap, posCount)
+					}
+				}
+			}
+
+			// For recDepth >= MaxRecDepth, both ChooseChoice and SampleWeightedChoice force firstPos deterministically.
+			for _, forceD := range []int{MaxRecDepth, MaxRecDepth + 1, 10_000, overD} {
+				var mask []bool
+				if len(wts) == len(swarmMaskFirst) {
+					mask = swarmMaskFirst
+				}
+				tr := newCheckedTree(t)
+				h := &stubHintSource{choices: []uint64{uint64(len(wts) - 1)}}
+				wf := tr.StartTrial(rng, 1, 10, false)
+				wf.SetHint(h)
+				arm, err := wf.ChooseChoice(wts, mask, forceD, overD)
+				if err != nil || arm != uint64(firstPos) || h.calls != 0 || len(wf.raw.path) != 0 {
+					t.Fatalf("overD=%d forceD=%d ChooseChoice(%v) = (%d,%v) hints=%d path=%d, want forced %d",
+						overD, forceD, wts, arm, err, h.calls, len(wf.raw.path), firstPos)
+				}
+				wf.Commit()
+				if !tr.Exhausted() {
+					t.Fatalf("overD=%d forceD=%d forced ChooseChoice did not exhaust in 1 trial", overD, forceD)
+				}
+				if swArm, ok := SampleWeightedChoice(rng, wts, firstPos, forceD, overD, nil); !ok || swArm != uint64(firstPos) {
+					t.Fatalf("overD=%d forceD=%d SampleWeightedChoice(%v) = (%d,%v), want forced %d",
+						overD, forceD, wts, swArm, ok, firstPos)
+				}
+				if fbArm, ok := SampleWeightedChoice(rng, wts, firstPos, forceD, overD, func(i int) bool { return i != firstPos }); !ok || fbArm == uint64(firstPos) {
+					t.Fatalf("overD=%d forceD=%d disallowed-firstPos fallback = (%d,%v)", overD, forceD, fbArm, ok)
+				}
+			}
+		}
+	}
+
+	// 2. Non-forcing when recDepth == 0 even at maxRecDepth == 1:
+	//    Boundary trial 1 picks arm 1, weighted draws sample both arms, and MustExhaust exhausts all 3 positive arms!
+	wZeroAtMax1 := newCheckedTree(t).StartTrial(rng, 1, 10, false)
+	if arm, err := wZeroAtMax1.ChooseChoice([]uint32{0, 1, 1}, nil, 0, 1); err != nil || arm != 2 {
+		t.Fatalf("recDepth=0 maxRecDepth=1 boundary trial 1 = (%d,%v), want arm 2", arm, err)
+	}
+	exhMax1 := newCheckedTree(t)
+	var seenMax1 [4]bool
+	for trial := range 3 {
+		w := exhMax1.StartTrial(rng, trial, 0, true)
+		arm, err := w.ChooseChoice([]uint32{0, 1, 2, 3}, nil, 0, 1)
+		if err != nil {
+			t.Fatalf("recDepth=0 maxRecDepth=1 MustExhaust trial %d: %v", trial, err)
+		}
+		seenMax1[arm] = true
+		w.Commit()
+	}
+	if !exhMax1.Exhausted() || !seenMax1[1] || !seenMax1[2] || !seenMax1[3] {
+		t.Fatalf("recDepth=0 maxRecDepth=1 failed to exhaust all 3 positive arms: exh=%v seen=%v",
+			exhMax1.Exhausted(), seenMax1)
+	}
+	var swSaw1, swSaw2 bool
+	for range 40 {
+		arm, ok := SampleWeightedChoice(rng, []uint32{0, 1, 1}, 1, 0, 1, nil)
+		if !ok || (arm != 1 && arm != 2) {
+			t.Fatalf("SampleWeightedChoice(rec=0, max=1) = (%d,%v)", arm, ok)
+		}
+		if arm == 1 {
+			swSaw1 = true
+		} else {
+			swSaw2 = true
+		}
+	}
+	if !swSaw1 || !swSaw2 {
+		t.Fatalf("SampleWeightedChoice(rec=0, max=1) failed to sample both arms")
+	}
+
+	// 3. Full maxRecDepth matrix (including values > MaxRecDepth):
+	//    - deterministic forcing (0 ChoiceTree steps, 0 hints, Swarm lifted) at recDepth >= effMax,
+	//    - boundary phase active at recDepth == biasStart - 1 and disabled (linear bias active) at recDepth == biasStart
+	//      whenever biasStart < effMax,
+	//    - MustExhaust suppresses linear bias at recDepth == effMax - 1 when effMax >= 2,
+	//    - SampleWeightedChoice disallowed-firstPos fallback at recDepth >= effMax.
+	swarmOnlyLast := []bool{false, false, true}
+	for _, maxD := range append([]int{0, 1, 2, 3, 4, 8, 16, 32, 64}, overMaxDepths...) {
+		effMax := DefaultMaxRecDepth
+		if maxD > 0 {
+			effMax = min(maxD, MaxRecDepth)
+		}
+		biasStart := RecursionBiasStart(maxD)
+
+		for _, forceD := range []int{effMax, effMax + 1} {
+			tr := newCheckedTree(t)
+			h := &stubHintSource{choices: []uint64{2}}
+			wf := tr.StartTrial(rng, 1, 10, false)
+			wf.SetHint(h)
+			arm, err := wf.ChooseChoice([]uint32{0, 1, 1_000_000}, swarmOnlyLast, forceD, maxD)
+			if err != nil || arm != 1 || h.calls != 0 || len(wf.raw.path) != 0 {
+				t.Fatalf("maxD=%d forceD=%d ChooseChoice = (%d,%v) hints=%d path=%d, want forced arm 1 with 0 steps",
+					maxD, forceD, arm, err, h.calls, len(wf.raw.path))
+			}
+			wf.Commit()
+			if !tr.Exhausted() {
+				t.Fatalf("maxD=%d forceD=%d forced ChooseChoice did not exhaust as 0-step singleton", maxD, forceD)
+			}
+
+			if swArm, ok := SampleWeightedChoice(rng, []uint32{0, 1, 1_000_000}, 1, forceD, maxD, nil); !ok || swArm != 1 {
+				t.Fatalf("maxD=%d forceD=%d SampleWeightedChoice = (%d,%v), want forced 1", maxD, forceD, swArm, ok)
+			}
+			if fbArm, ok := SampleWeightedChoice(rng, []uint32{0, 1, 500}, 1, forceD, maxD, func(i int) bool { return i != 1 }); !ok || fbArm != 2 {
+				t.Fatalf("maxD=%d forceD=%d disallowed-firstPos fallback = (%d,%v), want (2,true)", maxD, forceD, fbArm, ok)
+			}
+		}
+
+		// Boundary-phase gate: at recDepth = biasStart - 1 (>= 0), trialIdx=1 deterministically picks arm 1
+		// on [1, 1], whereas at recDepth = biasStart (< effMax when effMax >= 2), linear bias samples arm 0 > 50%!
+		wbBelow := newCheckedTree(t).StartTrial(rng, 1, 10, false)
+		if arm, err := wbBelow.ChooseChoice([]uint32{1, 1}, nil, biasStart-1, maxD); err != nil || arm != 1 {
+			t.Fatalf("maxD=%d below biasStart (rec=%d) boundary trial 1 = (%d,%v), want deterministic arm 1",
+				maxD, biasStart-1, arm, err)
+		}
+		if effMax >= 2 {
+			arm0Hits := 0
+			for range 120 {
+				wbAt := newCheckedTree(t).StartTrial(rng, 1, 10, false)
+				arm, err := wbAt.ChooseChoice([]uint32{1, 1}, nil, biasStart, maxD)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if arm == 0 {
+					arm0Hits++
+				}
+			}
+			if arm0Hits < 45 {
+				t.Fatalf("maxD=%d at biasStart=%d stayed stuck in boundary trial 1 (arm0=%d/120)", maxD, biasStart, arm0Hits)
+			}
+
+			// MustExhaust at recDepth = effMax - 1 suppresses linear bias so arm 1 (weight 1,000,000) wins trial 0.
+			wm := newCheckedTree(t).StartTrial(rng, 0, 0, true)
+			if arm, err := wm.ChooseChoice([]uint32{1, 1_000_000}, nil, effMax-1, maxD); err != nil || arm != 1 {
+				t.Fatalf("maxD=%d MustExhaust at rec=%d applied linear bias: got (%d,%v), want arm 1",
+					maxD, effMax-1, arm, err)
+			}
+		}
 	}
 }

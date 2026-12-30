@@ -668,12 +668,35 @@ func TestFormatTapeSummaryDepthZeroOnly(t *testing.T) {
 		PopSpanEvent(),
 		// Primitive outside any SpanDraw is ignored by summary.
 		BoolEvent(false),
-		// Depth-0 non-SpanDraw span (e.g., Driver SpanCollection) must NOT render a draw line.
-		PushSpanEvent(SpanCollection, "steps"),
+		// Depth-0 non-SpanDraw, non-SpanCollection span must NOT render a summary line,
+		// and depth-0 SpanCollection with SpanElement children (no SpanAction) emits nothing.
+		PushSpanEvent(SpanRecursive, "tree"),
+		IntEvent(123),
+		PopSpanEvent(),
+		PushSpanEvent(SpanCollection, "slice"),
 		IntEvent(1),
+		PushSpanEvent(SpanElement, ""),
+		IntEvent(456),
+		PopSpanEvent(),
+		PopSpanEvent(),
+		// Depth-0 Driver SpanCollection renders SpanAction step lines without advancing drawIdx.
+		PushSpanEvent(SpanCollection, "steps"),
+		IntEvent(2),
 		PushSpanEvent(SpanAction, ""),
 		ChoiceEvent(0),
+		PushSpanEvent(SpanBranch, "0"),
 		PopSpanEvent(),
+		PopSpanEvent(),
+		PushSpanEvent(SpanAction, ""),
+		PushSpanEvent(SpanBranch, "2"),
+		RunesEvent("alpha"),
+		IntEvent(42),
+		PopSpanEvent(),
+		PopSpanEvent(),
+		PopSpanEvent(),
+		// Unlabeled depth-0 SpanDraw after SpanCollection keeps drawIdx == 2.
+		PushSpanEvent(SpanDraw, ""),
+		IntEvent(5),
 		PopSpanEvent(),
 		// Unclosed in-progress depth-0 draw (FlushRepro mid-draw).
 		PushSpanEvent(SpanDraw, "pending"),
@@ -681,9 +704,299 @@ func TestFormatTapeSummaryDepthZeroOnly(t *testing.T) {
 	got := FormatTapeSummary(events)
 	want := "draw outer = true, -7, 42, -0, -1.5, 1.5, -Inf, NaN, -0, -2.25, 2.25, +Inf, NaN, arm#3, 0xdead, \"hi\"\n" +
 		"draw #1 = <singleton>\n" +
+		"step #0 (op 0)\n" +
+		"step #1 (op 2) = \"alpha\", 42\n" +
+		"draw #2 = 5\n" +
 		"draw pending = <in-progress>"
 	if got != want {
 		t.Fatalf("FormatTapeSummary:\ngot:\n%s\nwant:\n%s", got, want)
+	}
+
+	// Driver SpanCollection + SpanAction matrix:
+	// - leading SpanCollection (first line in summary, wroteLine == false),
+	// - multi-phase reopen SpanCollection resetting stepIdx back to #0,
+	// - EvChoice-present vs single-eligible omitted-EvChoice SpanBranch tag,
+	// - UnitOp closed (no " = ...") vs open "<in-progress>",
+	// - InputOp closed vs open mid-draw (already has values -> no "<in-progress>"),
+	// - open SpanAction before EvChoice/SpanBranch ("step #k = <in-progress>"),
+	// - closed SpanAction with neither EvChoice nor tagged SpanBranch ("step #k"),
+	// - non-SpanBranch child inside SpanAction before SpanBranch (inner EvChoice ignored for opStr),
+	// - nested SpanCollection+SpanAction inside depth-0 SpanDraw remaining a single draw line.
+	driverMatrix := []struct {
+		name   string
+		events []Event
+		want   string
+	}{
+		{
+			name: "multi_phase_driver_reopen_and_open_choice_in_progress",
+			events: []Event{
+				PushSpanEvent(SpanCollection, ""),
+				IntEvent(2),
+				PushSpanEvent(SpanAction, ""),
+				ChoiceEvent(1),
+				PushSpanEvent(SpanBranch, "1"),
+				PopSpanEvent(),
+				PopSpanEvent(),
+				PushSpanEvent(SpanAction, ""),
+				PushSpanEvent(SpanBranch, "3"),
+				UintEvent(99),
+				BoolEvent(true),
+				PopSpanEvent(),
+				PopSpanEvent(),
+				PopSpanEvent(),
+				// Phase 2 reopen resets step #0
+				PushSpanEvent(SpanCollection, ""),
+				IntEvent(2),
+				PushSpanEvent(SpanAction, ""),
+				ChoiceEvent(4),
+			},
+			want: "step #0 (op 1)\n" +
+				"step #1 (op 3) = 99, true\n" +
+				"step #0 (op 4) = <in-progress>",
+		},
+		{
+			name: "open_action_before_branch_without_choice",
+			events: []Event{
+				PushSpanEvent(SpanCollection, ""),
+				IntEvent(1),
+				PushSpanEvent(SpanAction, ""),
+			},
+			want: "step #0 = <in-progress>",
+		},
+		{
+			name: "open_action_inside_branch_before_input_draws",
+			events: []Event{
+				PushSpanEvent(SpanCollection, ""),
+				IntEvent(1),
+				PushSpanEvent(SpanAction, ""),
+				PushSpanEvent(SpanBranch, "2"),
+			},
+			want: "step #0 (op 2) = <in-progress>",
+		},
+		{
+			name: "open_action_mid_input_draw_with_partial_values",
+			events: []Event{
+				PushSpanEvent(SpanCollection, ""),
+				IntEvent(1),
+				PushSpanEvent(SpanAction, ""),
+				ChoiceEvent(2),
+				PushSpanEvent(SpanBranch, "2"),
+				RunesEvent("part"),
+				IntEvent(8),
+			},
+			want: "step #0 (op 2) = \"part\", 8",
+		},
+		{
+			name: "synthetic_action_variants_and_nested_plan_inside_spandraw",
+			events: []Event{
+				PushSpanEvent(SpanCollection, ""),
+				// Closed action with no EvChoice and no SpanBranch
+				PushSpanEvent(SpanAction, ""),
+				PopSpanEvent(),
+				// Action with non-SpanBranch child containing EvChoice before tagged SpanBranch
+				PushSpanEvent(SpanAction, ""),
+				PushSpanEvent(SpanElement, ""),
+				ChoiceEvent(9),
+				PopSpanEvent(),
+				PushSpanEvent(SpanBranch, "5"),
+				PopSpanEvent(),
+				PopSpanEvent(),
+				// Action with untagged SpanBranch and direct primitive
+				PushSpanEvent(SpanAction, ""),
+				PushSpanEvent(SpanBranch, ""),
+				IntEvent(11),
+				PopSpanEvent(),
+				PopSpanEvent(),
+				PopSpanEvent(),
+				// Nested SpanCollection + SpanAction inside depth-0 SpanDraw stays one draw line
+				PushSpanEvent(SpanDraw, "plan"),
+				PushSpanEvent(SpanCollection, ""),
+				IntEvent(1),
+				PushSpanEvent(SpanAction, ""),
+				ChoiceEvent(2),
+				PushSpanEvent(SpanBranch, "2"),
+				IntEvent(77),
+				PopSpanEvent(),
+				PopSpanEvent(),
+				PopSpanEvent(),
+				PopSpanEvent(),
+			},
+			want: "step #0\n" +
+				"step #1 (op 5) = arm#9\n" +
+				"step #2 = 11\n" +
+				"draw plan = 1, arm#2, 77",
+		},
+		{
+			name: "closed_root_collection_then_non_collection_with_action_and_nested_element_action",
+			events: []Event{
+				PushSpanEvent(SpanCollection, ""),
+				// Nested SpanAction inside SpanElement at depth 2 is not a direct root-collection step
+				PushSpanEvent(SpanElement, ""),
+				PushSpanEvent(SpanAction, ""),
+				ChoiceEvent(8),
+				PushSpanEvent(SpanBranch, "8"),
+				PopSpanEvent(),
+				PopSpanEvent(),
+				PopSpanEvent(),
+				// Sibling direct SpanAction at depth 1 still renders after SpanElement pop
+				PushSpanEvent(SpanAction, ""),
+				ChoiceEvent(0),
+				PushSpanEvent(SpanBranch, "0"),
+				PopSpanEvent(),
+				PopSpanEvent(),
+				PopSpanEvent(),
+				// Closed root SpanCollection resets inRootCol so SpanAction under depth-0 SpanRecursive is ignored
+				PushSpanEvent(SpanRecursive, "rec"),
+				PushSpanEvent(SpanAction, ""),
+				ChoiceEvent(1),
+				PushSpanEvent(SpanBranch, "1"),
+				IntEvent(42),
+				PopSpanEvent(),
+				PopSpanEvent(),
+				PopSpanEvent(),
+			},
+			want: "step #0 (op 0)",
+		},
+		{
+			name: "nested_span_branch_at_reldepth_3_inside_span_action",
+			events: []Event{
+				PushSpanEvent(SpanCollection, ""),
+				// Nested SpanBranch("99") at relDepth 3 without any direct SpanBranch at relDepth 2
+				PushSpanEvent(SpanAction, ""),
+				PushSpanEvent(SpanElement, ""),
+				PushSpanEvent(SpanBranch, "99"),
+				PopSpanEvent(),
+				PopSpanEvent(),
+				PopSpanEvent(),
+				// Nested SpanBranch("99") at relDepth 3 before direct SpanBranch("5") at relDepth 2
+				PushSpanEvent(SpanAction, ""),
+				PushSpanEvent(SpanElement, ""),
+				PushSpanEvent(SpanBranch, "99"),
+				PopSpanEvent(),
+				PopSpanEvent(),
+				PushSpanEvent(SpanBranch, "5"),
+				ChoiceEvent(3),
+				PopSpanEvent(),
+				PopSpanEvent(),
+				// Nested SpanBranch("99") at relDepth 3 before direct ChoiceEvent(7) + SpanBranch("7") at relDepth 2
+				PushSpanEvent(SpanAction, ""),
+				PushSpanEvent(SpanElement, ""),
+				PushSpanEvent(SpanBranch, "99"),
+				PopSpanEvent(),
+				PopSpanEvent(),
+				ChoiceEvent(7),
+				PushSpanEvent(SpanBranch, "7"),
+				PopSpanEvent(),
+				PopSpanEvent(),
+				PopSpanEvent(),
+			},
+			want: "step #0\n" +
+				"step #1 (op 5) = arm#3\n" +
+				"step #2 (op 7)",
+		},
+	}
+	for _, tc := range driverMatrix {
+		isPrefix := false
+		if _, balanced := BuildSpanTree(tc.events); balanced {
+			nodes, _ := BuildSpanTree(tc.events)
+			for _, nd := range nodes[1:] {
+				if nd.Open {
+					isPrefix = true
+					break
+				}
+			}
+		}
+		_ = checkedTokenCodec(t, Token{
+			IsPrefix: isPrefix,
+			Target:   MakeTargetID("TestFormatSummary/"+tc.name, "pkg.TestFormatSummary"),
+			Events:   tc.events,
+		})
+		if gotSummary := FormatTapeSummary(tc.events); gotSummary != tc.want {
+			t.Fatalf("%s: FormatTapeSummary:\ngot:\n%s\nwant:\n%s", tc.name, gotSummary, tc.want)
+		}
+	}
+
+	// Zero-value Event{} and unknown EventKind values outside EvBool..EvRunes must be ignored
+	// without emitting spurious separators or suppressing <singleton> / <in-progress>, matching
+	// BuildSpanTree + refFormatSummaryFromSpanTree identically.
+	unknownHi := Event{Kind: EvRunes + 1}
+	unknownMax := Event{Kind: 255}
+	unknownCases := []struct {
+		name   string
+		events []Event
+		want   string
+	}{
+		{
+			name: "zero_and_unknown_events_in_singleton_and_value_draws",
+			events: []Event{
+				Event{},
+				unknownHi,
+				PushSpanEvent(SpanDraw, "x"),
+				Event{},
+				unknownHi,
+				unknownMax,
+				PopSpanEvent(),
+				PushSpanEvent(SpanDraw, "vals"),
+				Event{},
+				IntEvent(1),
+				Event{},
+				unknownHi,
+				IntEvent(2),
+				unknownMax,
+				PopSpanEvent(),
+				PushSpanEvent(SpanDraw, "open"),
+				Event{},
+				unknownHi,
+			},
+			want: "draw x = <singleton>\n" +
+				"draw vals = 1, 2\n" +
+				"draw open = <in-progress>",
+		},
+		{
+			name: "zero_and_unknown_events_in_driver_actions",
+			events: []Event{
+				PushSpanEvent(SpanCollection, ""),
+				Event{},
+				PushSpanEvent(SpanAction, ""),
+				Event{},
+				ChoiceEvent(0),
+				unknownHi,
+				PushSpanEvent(SpanBranch, "0"),
+				Event{},
+				unknownMax,
+				PopSpanEvent(),
+				PopSpanEvent(),
+				PushSpanEvent(SpanAction, ""),
+				ChoiceEvent(2),
+				PushSpanEvent(SpanBranch, "2"),
+				Event{},
+				IntEvent(1),
+				Event{},
+				unknownHi,
+				IntEvent(2),
+				unknownMax,
+				PopSpanEvent(),
+				PopSpanEvent(),
+				PushSpanEvent(SpanAction, ""),
+				ChoiceEvent(4),
+				Event{},
+				unknownHi,
+			},
+			want: "step #0 (op 0)\n" +
+				"step #1 (op 2) = 1, 2\n" +
+				"step #2 (op 4) = <in-progress>",
+		},
+	}
+	for _, tc := range unknownCases {
+		nodes, balanced := BuildSpanTree(tc.events)
+		if !balanced {
+			t.Fatalf("%s: BuildSpanTree reported unbalanced", tc.name)
+		}
+		gotSummary := FormatTapeSummary(tc.events)
+		wantOracle := refFormatSummaryFromSpanTree(nodes, tc.events)
+		if gotSummary != tc.want || gotSummary != wantOracle {
+			t.Fatalf("%s: FormatTapeSummary = %q, want %q (oracle %q)", tc.name, gotSummary, tc.want, wantOracle)
+		}
 	}
 
 	// Unclosed depth-0 SpanDraw with primitives already emitted must NOT append "<in-progress>".
