@@ -17,8 +17,8 @@
 
 **REQ-arch-purity** (structural): Every production package MUST maintain strict static and runtime purity across all exported and internal code paths:
 
-- **no-init-or-vars**: Contains zero `init()` functions and zero non-blank (`name != "_"`) package-level `var` declarations, using constants, value-returning helpers, and typed errors instead.
-- **no-ambient-runtime**: Imports neither `flag`, `time`, `CGO`, nor `unsafe`, performs zero wall-clock reads, performs zero `testing.Short()` reads, holds zero mutable process-global state or global `sync.Once` caches, and performs zero unsolicited filesystem reads or writes (never writing or scanning ambient failfiles or cache databases).
+- **no-init-or-vars**: Contains zero `init()` functions and zero non-blank (`name != "_"`) package-level `var` declarations across `assay/law` and all `internal/` packages, and in root `assay` permits solely the unexported `(*testing.T).Cleanup`-evicted active-`*testing.T` scope guard enforcing one `Check` invocation per live `*testing.T` scope, using constants, value-returning helpers, and typed errors everywhere else.
+- **no-ambient-runtime**: Imports neither `flag`, `time`, `CGO`, nor `unsafe`, performs zero wall-clock reads, performs zero `testing.Short()` reads, holds zero cross-test persistent global state or global `sync.Once` caches (tracking only non-teardown live `*testing.T` scopes with `t.Context() != nil && t.Context().Err() == nil` and evicting each tracked scope upon `t.Cleanup` so zero entries outlive active tests and seed derivation, choice generation, shrinking, and `testing/synctest` execution remain stateless), and performs zero unsolicited filesystem reads or writes (never writing or scanning ambient failfiles or cache databases).
 
 ## Concurrency and Bubble Isolation
 
