@@ -67,8 +67,8 @@ func TestCheckAutoMustExhaustSwarmAndTargetModels(t *testing.T) {
 
 	spyMust := newSpyTB(t, "TestMustExhaustDependent")
 	seenMust := make(map[string]int)
-	armGen := testBranchGen([]uint32{1, 1, 1}, []*Gen[string]{
-		Custom(func(at *T) string {
+	armGen := Weighted(
+		Alt(1, Custom(func(at *T) string {
 			// Arm 0: Bytes(1,1,"ab") x Rune("xy") -> 2 x 2 = 4 leaves (+ singletons emitting 0 choices!)
 			_ = testBoolGen(0).draw(at)
 			_ = testBoolGen(1).draw(at)
@@ -81,25 +81,25 @@ func TestCheckAutoMustExhaustSwarmAndTargetModels(t *testing.T) {
 			_ = testRunesGen(0, 0, &xyR).draw(at)
 			_ = testRunesGen(2, 2, &oneR).draw(at)
 			_ = testRuneGen(&oneR).draw(at)
-			_ = testSampleIdxGen(1).draw(at)
+			_ = Sample[uint64](0).draw(at)
 			_ = testPermDigitsGen(1).draw(at)
-			_ = testSliceIntGen(0, 0, testIntGen(0, 5, 0)).draw(at)
+			_ = Slice(testIntGen(0, 5, 0), 0, 0).draw(at)
 			bs := testBytesGen(1, 1, &abB).draw(at)
 			rn := testRuneGen(&xyR).draw(at)
 			return fmt.Sprintf("0:%s:%c", bs, rn)
-		}),
-		Custom(func(at *T) string {
+		})),
+		Alt(1, Custom(func(at *T) string {
 			// Arm 1: Runes(1,1,"xy") x Uint(10,11) -> 2 x 2 = 4 leaves
 			rs := testRunesGen(1, 1, &xyR).draw(at)
 			u := testUintGen(10, 11).draw(at)
 			return fmt.Sprintf("1:%s:%d", rs, u)
-		}),
-		Custom(func(at *T) string {
+		})),
+		Alt(1, Custom(func(at *T) string {
 			// Arm 2: Perm(3) -> 3! = 6 leaves
 			ds := testPermDigitsGen(3).draw(at)
 			return fmt.Sprintf("2:%v", ds)
-		}),
-	})
+		})),
+	)
 	// Total exact leaves = 4 + 4 + 6 = 14! Satisfies exact maxCases == 14 boundary!
 	stMust := Check(spyMust, func(at *T) {
 		key := armGen.Draw(at, "item")
@@ -142,8 +142,8 @@ func TestCheckAutoMustExhaustSwarmAndTargetModels(t *testing.T) {
 		t.Fatalf("MustExhaust(1)+WithMinChecks(1) singleton failed: %+v", stSingMust)
 	}
 
-	// 3. Four-mode Filter soundness and ChoiceTree interaction models (see TestFilterModesAndOutcomeInteractionMatrix
-	//    below for the full {prior-state x filter-outcome x mode} Cartesian matrix):
+	// 3. Four-mode Filter soundness and ChoiceTree interaction models (see
+	//    TestFilterRollbackPreservationDiscardTaintAndDriverSeamModels for the full multi-mode Filter matrix):
 	evenGen := testIntGen(0, 5, 0).Filter(func(v int64) bool { return v%2 == 0 })
 	spyFiltAuto := newSpyTB(t, "TestFilterAuto")
 	stFiltAuto := Check(spyFiltAuto, func(at *T) {
@@ -199,7 +199,7 @@ func TestCheckAutoMustExhaustSwarmAndTargetModels(t *testing.T) {
 	//    (b) Multi-draw per-trial subset masking actively restricts per-trial arm diversity in BOTH Check and AssertShrinks!
 	spySwarm := newSpyTB(t, "TestRunnerSwarm")
 	seenSwarm := make(map[uint64]int)
-	sample6 := testSampleIdxGen(6)
+	sample6 := Sample[uint64](0, 1, 2, 3, 4, 5)
 	stSwarm := Check(spySwarm, func(at *T) {
 		idx := sample6.Draw(at, "idx")
 		seenSwarm[idx]++
@@ -209,7 +209,7 @@ func TestCheckAutoMustExhaustSwarmAndTargetModels(t *testing.T) {
 			stSwarm, seenSwarm, spySwarm.joinedErrors())
 	}
 
-	sample8 := testSampleIdxGen(8)
+	sample8 := Sample[uint64](0, 1, 2, 3, 4, 5, 6, 7)
 	// Boundary trials over Choice([1..1] x 8) only ever draw {0, 7}.
 	// Drawing 24 choices in one trial that hit <= 2 distinct arms AND include at least one interior arm in 1..6
 	// has probability ~1e-13 under uniform non-Swarm sampling, whereas per-trial Swarm subset masking hits 1- or 2-arm
@@ -832,253 +832,6 @@ func nonInlinedTrialHelperError(at *T, msg string) {
 	at.Error(msg)
 }
 
-// TestFilterModesAndOutcomeInteractionMatrix verifies the closed Cartesian product of
-// {prior trial state: clean vs non-fatal Error} x
-// {Filter behavior: retry-then-match, nested-Filter retry/exhaust, recovered mid-span panic on retry,
-//
-//	new Error/Fatal/panic on retry, finite local-subtree exhaustion, maxFilterRetries cap} x
-//
-// {AUTO + Shrink + verifyFlakyReplay, MustExhaust, ASSAY_REPLAY complete & prefix continuation, MakeFuzz},
-// including per-attempt Driver/draw telemetry rewinding on every rejected attempt.
-func TestFilterModesAndOutcomeInteractionMatrix(t *testing.T) {
-	type filterScenario struct {
-		name           string
-		expectComplete bool
-		buildFilterGen func(drvSite string) *Gen[int64]
-	}
-	scenarios := []filterScenario{
-		{
-			name:           "retry_then_match_with_telemetry_and_recovered_span_panic",
-			expectComplete: true,
-			buildFilterGen: func(drvSite string) *Gen[int64] {
-				return Custom(func(at *T) int64 {
-					panickedOnce := false
-					var out int64
-					at.filterRetry(discardOrigin{reason: "matrix-retry-match", taintID: "matrix-retry-match"}, func() bool {
-						p := at.noteDriverPhase(drvSite, nil, 3)
-						at.noteDriverStepExecuted(p, "attempt_op")
-						at.noteDriverOpIneligible("attempt_inelig")
-						at.noteDriverEarlyStop()
-						if !panickedOnce && (at.mode == modeAuto || (at.mode == modeStrictReplay && at.strict.inContinuation())) {
-							panickedOnce = true
-							func() {
-								defer func() { _ = recover() }()
-								at.pushSpan(ir.SpanRecursive, "MatrixRec", shrink.RecursiveMeta(1))
-								_ = at.chooseBool(0.5)
-								panic("recovered-mid-span-retry")
-							}()
-							return false
-						}
-						v := at.chooseInt(0, 9, 0, choicetree.DistBiased)
-						if v%2 == 0 {
-							out = v
-							return true
-						}
-						return false
-					})
-					return out
-				})
-			},
-		},
-		{
-			name:           "finite_local_subtree_exhaustion",
-			expectComplete: false,
-			buildFilterGen: func(drvSite string) *Gen[int64] {
-				return Custom(func(at *T) int64 {
-					p := at.noteDriverPhase(drvSite, nil, 2)
-					at.noteDriverStepExecuted(p, "dead_op")
-					_ = at.chooseBool(0.5)
-					return -1
-				}).Filter(func(int64) bool { return false })
-			},
-		},
-		{
-			name:           "nested_filter_inner_local_exhaustion_after_outer_retry",
-			expectComplete: false,
-			buildFilterGen: func(drvSite string) *Gen[int64] {
-				return Custom(func(at *T) int64 {
-					var out int64
-					at.filterRetry(discardOrigin{reason: "outer-nested", taintID: "outer-nested"}, func() bool {
-						p := at.noteDriverPhase(drvSite, nil, 2)
-						at.noteDriverStepExecuted(p, "outer_op")
-						tag := at.chooseInt(0, 5, 0, choicetree.DistBiased)
-						if tag == 0 {
-							return false
-						}
-						// Inner Filter exhausts its 2-state local subtree!
-						_ = testBoolGen(0.5).Filter(func(bool) bool { return false }).draw(at)
-						out = tag
-						return true
-					})
-					return out
-				})
-			},
-		},
-		{
-			name:           "retry_cap_64_exhaustion",
-			expectComplete: false,
-			buildFilterGen: func(drvSite string) *Gen[int64] {
-				return Custom(func(at *T) int64 {
-					p := at.noteDriverPhase(drvSite, nil, 2)
-					at.noteDriverStepExecuted(p, "cap_op")
-					return at.chooseInt(0, 1_000_000, 0, choicetree.DistBiased)
-				}).Filter(func(int64) bool { return false })
-			},
-		},
-		{
-			name:           "new_error_on_second_retry_attempt",
-			expectComplete: false,
-			buildFilterGen: func(drvSite string) *Gen[int64] {
-				return Custom(func(at *T) int64 {
-					var out int64
-					at.filterRetry(discardOrigin{reason: "err-on-retry", taintID: "err-on-retry"}, func() bool {
-						p := at.noteDriverPhase(drvSite, nil, 2)
-						at.noteDriverStepExecuted(p, "err_retry_op")
-						v := at.chooseInt(0, 20, 0, choicetree.DistBiased)
-						if v == 0 {
-							return false
-						}
-						at.Error("inner-retry-error")
-						out = v
-						return false
-					})
-					return out
-				})
-			},
-		},
-	}
-
-	// Capture a 0-event prefix token reusable across post-EOF continuation cells.
-	var zeroBuf bytes.Buffer
-	var zeroTok string
-	for _, sc := range scenarios {
-		for _, priorError := range []bool{false, true} {
-			cellName := fmt.Sprintf("%s/priorError=%v", sc.name, priorError)
-			t.Run(cellName, func(t *testing.T) {
-				fg := sc.buildFilterGen("matrix_drv:" + sc.name)
-
-				runProp := func(tb TB, opts ...Option) Stats {
-					tb.Helper()
-					return Check(tb, func(at *T) {
-						x := testIntGen(0, 9, 0).Draw(at, "x")
-						if priorError && x >= 6 {
-							at.Errorf("prior-bug-x=%d", x)
-						}
-						if x < 6 {
-							return
-						}
-						v := fg.Draw(at, "f")
-						if at.recSpanDepth != 0 || len(at.spanKindStack) != 0 {
-							at.Fatalf("leaked recSpanDepth=%d or spanKindStack=%v", at.recSpanDepth, at.spanKindStack)
-						}
-						if v%2 != 0 {
-							at.Fatalf("unexpected odd Filter value %d", v)
-						}
-					}, opts...)
-				}
-
-				spyAuto := newSpyTB(t, "MatrixAuto_"+sc.name)
-				stAuto := runProp(spyAuto, WithChecks(6), WithSeed(19), WithEnv(nil))
-				expectFail := priorError || sc.name == "new_error_on_second_retry_attempt"
-				if expectFail {
-					wantSub := "prior-bug-x=6"
-					if !priorError {
-						wantSub = "inner-retry-error"
-					}
-					msg := spyAuto.requireFail(t, spyFailProperty, wantSub, "draw x = 6", "ASSAY_REPLAY=")
-					tokStr, ok := extractReplayToken(msg)
-					if !ok {
-						t.Fatalf("missing replay token: %s", msg)
-					}
-					dec, err := ir.DecodeToken(tokStr)
-					if err != nil || dec.IsPrefix == sc.expectComplete {
-						t.Fatalf("token IsPrefix=%v (expectComplete=%v) err=%v", dec.IsPrefix, sc.expectComplete, err)
-					}
-					// Unaccepted Filter attempts that record no new failure MUST rewind their Driver telemetry,
-					// whereas an attempt that records a new failure inside the attempt preserves its telemetry!
-					if sc.name == "new_error_on_second_retry_attempt" {
-						if stAuto.Driver.Executed["err_retry_op"] != 1 {
-							t.Fatalf("failing Filter attempt #2 did not preserve exact 1 Driver step (rolling back attempt #1): %+v", stAuto.Driver)
-						}
-					} else if !sc.expectComplete && len(stAuto.Driver.Executed) != 0 {
-						t.Fatalf("rejected Filter attempt leaked Driver telemetry into Stats: %+v", stAuto.Driver)
-					}
-					spyRep := newSpyTB(t, "MatrixAuto_"+sc.name)
-					_ = runProp(spyRep, mapEnv(map[string]string{"ASSAY_REPLAY": tokStr}))
-					spyRep.requireFail(t, spyFailProperty, wantSub)
-				} else {
-					spyAuto.requirePass(t)
-					if sc.expectComplete {
-						if stAuto.Driver.Executed["attempt_op"] > stAuto.Checks {
-							t.Fatalf("Filter retries over-counted Driver telemetry: %+v (checks=%d)", stAuto.Driver, stAuto.Checks)
-						}
-					} else if len(stAuto.Driver.Executed) != 0 {
-						t.Fatalf("discarded Filter leaked Driver telemetry into Stats: %+v", stAuto.Driver)
-					}
-				}
-
-				// Post-EOF prefix continuation mode on the exact same cell:
-				zeroBuf.Reset()
-				zeroTok = ""
-				spyFlush := newSpyTB(t, "MatrixCont_"+sc.name)
-				Check(spyFlush, func(at *T) {
-					if zeroTok == "" {
-						at.FlushRepro()
-						zeroTok, _ = extractReplayToken(zeroBuf.String())
-					}
-					_ = testBoolGen(0.5).Draw(at, "b")
-				}, WithChecks(1), WithEagerOutput(&zeroBuf), WithEnv(nil))
-				spyFlush.requirePass(t)
-
-				runCont := func(tb TB, tok string) Stats {
-					tb.Helper()
-					return Check(tb, func(at *T) {
-						if priorError {
-							at.Error("cont-prior-bug")
-						}
-						_ = fg.Draw(at, "f_cont")
-					}, WithSeed(13), mapEnv(map[string]string{"ASSAY_REPLAY": tok}))
-				}
-				spyCont := newSpyTB(t, "MatrixCont_"+sc.name)
-				stCont := runCont(spyCont, zeroTok)
-				if expectFail {
-					msgC := spyCont.requireFail(t, spyFailProperty)
-					reTok, ok := extractReplayToken(msgC)
-					if !ok {
-						t.Fatalf("missing re-encoded token in %s", msgC)
-					}
-					if sc.name == "new_error_on_second_retry_attempt" {
-						if stCont.Driver.Executed["err_retry_op"] != 1 {
-							t.Fatalf("continuation failing Filter attempt did not preserve exact 1 Driver step: %+v", stCont.Driver)
-						}
-					} else if !sc.expectComplete && len(stCont.Driver.Executed) != 0 {
-						t.Fatalf("continuation rejected Filter leaked Driver telemetry: %+v", stCont.Driver)
-					}
-					spyCont2 := newSpyTB(t, "MatrixCont_"+sc.name)
-					_ = runCont(spyCont2, reTok)
-					spyCont2.requireFail(t, spyFailProperty)
-				} else {
-					spyCont.requirePass(t)
-				}
-
-				// MakeFuzz mode on the exact same cell:
-				fuzzSpy := newSpyTB(t, "MatrixFuzz_"+sc.name)
-				runMakeFuzzTarget(fuzzSpy, func(at *T) {
-					if priorError {
-						at.Error("fuzz-prior-bug")
-					}
-					_ = fg.Draw(at, "f_fuzz")
-				}, []byte{0x04, 0x02, 0x01, 0x00})
-				if expectFail {
-					fuzzSpy.requireFail(t, spyFailMakeFuzz)
-				} else {
-					fuzzSpy.requirePass(t)
-				}
-			})
-		}
-	}
-}
-
 type countFormatVal struct {
 	v       int64
 	counter *int
@@ -1350,9 +1103,9 @@ func TestConfigPrecedenceSeedingEagerAndAssertShrinksModels(t *testing.T) {
 		}
 		_ = testBoolGen(0.5).Draw(at, "b")
 		_ = testIntGen(-20, 20, 0).Draw(at, "i")
-		_ = testUniformIntGen(-20, 20).Draw(at, "iu")
+		_ = Range[int64](-20, 20, Uniform()).Draw(at, "iu")
 		_ = testUintGen(0, 20).Draw(at, "u")
-		_ = testUniformUintGen(0, 20).Draw(at, "uu")
+		_ = Range[uint64](0, 20, Uniform()).Draw(at, "uu")
 		_ = testFloat32Gen(0, loF32, hiF32, choicetree.DistBiased).Draw(at, "f32")
 		_ = testFloat32Gen(0, loF32, hiF32, choicetree.DistUniform).Draw(at, "f32u")
 		_ = testFloat64Gen(0, loF64, hiF64, choicetree.DistBiased).Draw(at, "f64")
@@ -1371,9 +1124,11 @@ func TestConfigPrecedenceSeedingEagerAndAssertShrinksModels(t *testing.T) {
 				arm0AtDepth4++
 			}
 		}
-		_ = testBranchGen([]uint32{0, 2, 3}, []*Gen[int64]{
-			testIntGen(0, 0, 0), testIntGen(3, 4, 3), testIntGen(5, 6, 5),
-		}).Draw(at, "br")
+		_ = Weighted(
+			Alt(0, testIntGen(0, 0, 0)),
+			Alt(2, testIntGen(3, 4, 3)),
+			Alt(3, testIntGen(5, 6, 5)),
+		).Draw(at, "br")
 		for range 4 {
 			at.popSpan()
 		}
@@ -1393,7 +1148,7 @@ func TestConfigPrecedenceSeedingEagerAndAssertShrinksModels(t *testing.T) {
 		_ = testBytesGen(1, 3, &abAlpha).Draw(at, "bs")
 		_ = testRunesGen(1, 3, &rnAlpha).Draw(at, "rs")
 		_ = testRuneGen(&rnAlpha).Draw(at, "rn")
-		_ = testSliceIntGen(1, 3, testIntGen(0, 5, 0)).Draw(at, "sl")
+		_ = Slice(testIntGen(0, 5, 0), 1, 3).Draw(at, "sl")
 		contDrvSite := "cont_drv:1"
 		_ = Custom(func(inner *T) int64 {
 			contFilterAttempts++
@@ -3981,11 +3736,237 @@ func TestFilterRollbackPreservationDiscardTaintAndDriverSeamModels(t *testing.T)
 	stepOp := Op("Tick", func(m *int) { *m++ }, func(_ *T, s *int) { *s++ })
 	stepDrv := NewDriver([]Operation[int, *int]{stepOp}, WithSteps(1, 1))
 
-	// 1. Full unaccepted Filter / inner-Discard rollback vs failing-attempt preservation across
-	//    Error, Fatal, Panic, and unexpected runtime.Goexit().
-	// (a) Prior non-fatal error + unaccepted Filter (both predicate rejection AND inner t.Discard unwind):
-	//     MUST roll back speculative Log, Verdict override, Labels, Targets, OnFailure, and Driver telemetry
-	//     while retaining registered Cleanup callbacks and keeping prior Verdict/logs/labels/targets intact!
+	// 0. Closed Cartesian product of {prior trial state: clean vs non-fatal Error} x
+	//    {retry-then-match with recovered mid-span panic, finite local-subtree exhaustion,
+	//    nested-Filter inner exhaustion, 64-retry cap exhaustion, new Error on second retry}
+	//    across {AUTO + Shrink + replay, ASSAY_REPLAY post-EOF prefix continuation, MakeFuzz}.
+	{
+		type filterModeScenario struct {
+			name           string
+			expectComplete bool
+			buildFilterGen func(drvSite string) *Gen[int64]
+		}
+		scenarios := []filterModeScenario{
+			{
+				name:           "retry_then_match_with_telemetry_and_recovered_span_panic",
+				expectComplete: true,
+				buildFilterGen: func(drvSite string) *Gen[int64] {
+					return Custom(func(at *T) int64 {
+						panickedOnce := false
+						var out int64
+						at.filterRetry(discardOrigin{reason: "matrix-retry-match", taintID: "matrix-retry-match"}, func() bool {
+							p := at.noteDriverPhase(drvSite, nil, 3)
+							at.noteDriverStepExecuted(p, "attempt_op")
+							at.noteDriverOpIneligible("attempt_inelig")
+							at.noteDriverEarlyStop()
+							if !panickedOnce && (at.mode == modeAuto || (at.mode == modeStrictReplay && at.strict.inContinuation())) {
+								panickedOnce = true
+								func() {
+									defer func() { _ = recover() }()
+									at.pushSpan(ir.SpanRecursive, "MatrixRec", shrink.RecursiveMeta(1))
+									_ = at.chooseBool(0.5)
+									panic("recovered-mid-span-retry")
+								}()
+								return false
+							}
+							v := at.chooseInt(0, 9, 0, choicetree.DistBiased)
+							if v%2 == 0 {
+								out = v
+								return true
+							}
+							return false
+						})
+						return out
+					})
+				},
+			},
+			{
+				name:           "finite_local_subtree_exhaustion",
+				expectComplete: false,
+				buildFilterGen: func(drvSite string) *Gen[int64] {
+					return Custom(func(at *T) int64 {
+						p := at.noteDriverPhase(drvSite, nil, 2)
+						at.noteDriverStepExecuted(p, "dead_op")
+						_ = at.chooseBool(0.5)
+						return -1
+					}).Filter(func(int64) bool { return false })
+				},
+			},
+			{
+				name:           "nested_filter_inner_local_exhaustion_after_outer_retry",
+				expectComplete: false,
+				buildFilterGen: func(drvSite string) *Gen[int64] {
+					return Custom(func(at *T) int64 {
+						var out int64
+						at.filterRetry(discardOrigin{reason: "outer-nested", taintID: "outer-nested"}, func() bool {
+							p := at.noteDriverPhase(drvSite, nil, 2)
+							at.noteDriverStepExecuted(p, "outer_op")
+							tag := at.chooseInt(0, 5, 0, choicetree.DistBiased)
+							if tag == 0 {
+								return false
+							}
+							_ = testBoolGen(0.5).Filter(func(bool) bool { return false }).draw(at)
+							out = tag
+							return true
+						})
+						return out
+					})
+				},
+			},
+			{
+				name:           "retry_cap_64_exhaustion",
+				expectComplete: false,
+				buildFilterGen: func(drvSite string) *Gen[int64] {
+					return Custom(func(at *T) int64 {
+						p := at.noteDriverPhase(drvSite, nil, 2)
+						at.noteDriverStepExecuted(p, "cap_op")
+						return at.chooseInt(0, 1_000_000, 0, choicetree.DistBiased)
+					}).Filter(func(int64) bool { return false })
+				},
+			},
+			{
+				name:           "new_error_on_second_retry_attempt",
+				expectComplete: false,
+				buildFilterGen: func(drvSite string) *Gen[int64] {
+					return Custom(func(at *T) int64 {
+						var out int64
+						at.filterRetry(discardOrigin{reason: "err-on-retry", taintID: "err-on-retry"}, func() bool {
+							p := at.noteDriverPhase(drvSite, nil, 2)
+							at.noteDriverStepExecuted(p, "err_retry_op")
+							v := at.chooseInt(0, 20, 0, choicetree.DistBiased)
+							if v == 0 {
+								return false
+							}
+							at.Error("inner-retry-error")
+							out = v
+							return false
+						})
+						return out
+					})
+				},
+			},
+		}
+
+		for _, sc := range scenarios {
+			contName := "MatrixCont_" + sc.name
+			var zeroBuf bytes.Buffer
+			spyFlush := newSpyTB(t, contName)
+			Check(spyFlush, func(at *T) {
+				at.FlushRepro()
+				_ = testBoolGen(0.5).Draw(at, "b")
+			}, WithChecks(1), WithEagerOutput(&zeroBuf), WithEnv(nil))
+			spyFlush.requirePass(t)
+			zeroTok, okZero := extractReplayToken(zeroBuf.String())
+			if !okZero {
+				t.Fatalf("missing 0-event prefix token for %s: %q", contName, zeroBuf.String())
+			}
+
+			for _, priorError := range []bool{false, true} {
+				fg := sc.buildFilterGen("matrix_drv:" + sc.name)
+				expectFail := priorError || sc.name == "new_error_on_second_retry_attempt"
+				assertTelemetry := func(label string, st Stats) {
+					t.Helper()
+					if sc.name == "new_error_on_second_retry_attempt" {
+						if st.Driver.Executed["err_retry_op"] != 1 {
+							t.Fatalf("%s: failing Filter attempt #2 did not preserve exact 1 Driver step: %+v", label, st.Driver)
+						}
+					} else if !sc.expectComplete && len(st.Driver.Executed) != 0 {
+						t.Fatalf("%s: rejected Filter attempt leaked Driver telemetry: %+v", label, st.Driver)
+					}
+				}
+
+				runProp := func(tb TB, opts ...Option) Stats {
+					tb.Helper()
+					return Check(tb, func(at *T) {
+						x := testIntGen(0, 9, 0).Draw(at, "x")
+						if priorError && x >= 6 {
+							at.Errorf("prior-bug-x=%d", x)
+						}
+						if x < 6 {
+							return
+						}
+						v := fg.Draw(at, "f")
+						if at.recSpanDepth != 0 || len(at.spanKindStack) != 0 {
+							at.Fatalf("leaked recSpanDepth=%d or spanKindStack=%v", at.recSpanDepth, at.spanKindStack)
+						}
+						if v%2 != 0 {
+							at.Fatalf("unexpected odd Filter value %d", v)
+						}
+					}, opts...)
+				}
+
+				spyAuto := newSpyTB(t, "MatrixAuto_"+sc.name)
+				stAuto := runProp(spyAuto, WithChecks(6), WithSeed(19), WithEnv(nil))
+				if expectFail {
+					wantSub := "prior-bug-x=6"
+					if !priorError {
+						wantSub = "inner-retry-error"
+					}
+					msg := spyAuto.requireFail(t, spyFailProperty, wantSub, "draw x = 6", "ASSAY_REPLAY=")
+					tokStr, ok := extractReplayToken(msg)
+					if !ok {
+						t.Fatalf("missing replay token: %s", msg)
+					}
+					dec, err := ir.DecodeToken(tokStr)
+					if err != nil || dec.IsPrefix == sc.expectComplete {
+						t.Fatalf("token IsPrefix=%v (expectComplete=%v) err=%v", dec.IsPrefix, sc.expectComplete, err)
+					}
+					assertTelemetry(sc.name+"/auto", stAuto)
+					spyRep := newSpyTB(t, "MatrixAuto_"+sc.name)
+					_ = runProp(spyRep, mapEnv(map[string]string{"ASSAY_REPLAY": tokStr}))
+					spyRep.requireFail(t, spyFailProperty, wantSub)
+				} else {
+					spyAuto.requirePass(t)
+					if sc.expectComplete && stAuto.Driver.Executed["attempt_op"] > stAuto.Checks {
+						t.Fatalf("Filter retries over-counted Driver telemetry: %+v (checks=%d)", stAuto.Driver, stAuto.Checks)
+					}
+					assertTelemetry(sc.name+"/auto-pass", stAuto)
+				}
+
+				runCont := func(tb TB, tok string) Stats {
+					tb.Helper()
+					return Check(tb, func(at *T) {
+						if priorError {
+							at.Error("cont-prior-bug")
+						}
+						_ = fg.Draw(at, "f_cont")
+					}, WithSeed(13), mapEnv(map[string]string{"ASSAY_REPLAY": tok}))
+				}
+				spyCont := newSpyTB(t, contName)
+				stCont := runCont(spyCont, zeroTok)
+				if expectFail {
+					msgC := spyCont.requireFail(t, spyFailProperty)
+					reTok, ok := extractReplayToken(msgC)
+					if !ok {
+						t.Fatalf("missing re-encoded token in %s", msgC)
+					}
+					assertTelemetry(sc.name+"/cont", stCont)
+					spyCont2 := newSpyTB(t, contName)
+					_ = runCont(spyCont2, reTok)
+					spyCont2.requireFail(t, spyFailProperty)
+				} else {
+					spyCont.requirePass(t)
+				}
+
+				fuzzSpy := newSpyTB(t, "MatrixFuzz_"+sc.name)
+				runMakeFuzzTarget(fuzzSpy, func(at *T) {
+					if priorError {
+						at.Error("fuzz-prior-bug")
+					}
+					_ = fg.Draw(at, "f_fuzz")
+				}, []byte{0x04, 0x02, 0x01, 0x00})
+				if expectFail {
+					fuzzSpy.requireFail(t, spyFailMakeFuzz)
+				} else {
+					fuzzSpy.requirePass(t)
+				}
+			}
+		}
+	}
+
+	// 1. Unaccepted Filter / inner-Discard rollback vs failing-attempt preservation across direct
+	//    Error/Fatal/panic/Goexit, outer-Discard defer Filter panic, inner-Discard defer
+	//    panic/Error/Fatal, and nested outer-Goexit + inner-Discard Filter stacks.
 	for _, viaInnerDiscard := range []bool{false, true} {
 		cleanupsRan := 0
 		spyRoll := newSpyTB(t, fmt.Sprintf("TestFilterFullRollback_innerDisc_%v", viaInnerDiscard))
@@ -4037,583 +4018,157 @@ func TestFilterRollbackPreservationDiscardTaintAndDriverSeamModels(t *testing.T)
 		}
 	}
 
-	// (b) Failing attempt inside Filter across Error+reject, Fatal, Panic, and unexpected runtime.Goexit():
-	//     Attempt #0 rejects cleanly (must be rolled back!), and Attempt #1 fails abnormally -> Attempt #1's
-	//     Log, OnFailure, Labels, Targets, and Driver telemetry MUST be preserved!
-	for _, failKind := range []string{"error", "fatal", "panic", "goexit"} {
-		spyPres := newSpyTB(t, "TestFilterFailingAttemptPreserved_"+failKind)
+	assertAttemptPreserved := func(
+		label string, spy *spyTB, st Stats,
+		presLog, presOnFail, presLbl, presTgt string, wantTgt float64,
+		rejLog, rejOnFail, rejLbl, rejTgt string,
+		extraWant ...string,
+	) {
+		t.Helper()
+		wants := append([]string{presLog, presOnFail, "Tick.Call()"}, extraWant...)
+		msg := spy.requireFail(t, spyFailProperty, wants...)
+		if strings.Contains(msg, rejLog) || strings.Contains(msg, rejOnFail) {
+			t.Fatalf("%s: leaked rejected attempt diagnostics:\n%s", label, msg)
+		}
+		if c := strings.Count(msg, "drv.Replay("); c != 1 {
+			t.Fatalf("%s: expected exact 1 preserved drv.Replay(...), got %d:\n%s", label, c, msg)
+		}
+		if st.Labels[presLbl] != 1 || st.Labels[rejLbl] != 0 {
+			t.Fatalf("%s: Stats.Labels=%v, want %s:1 only", label, st.Labels, presLbl)
+		}
+		if st.Targets[presTgt] != wantTgt {
+			t.Fatalf("%s: Stats.Targets=%v, want %s:%v", label, st.Targets, presTgt, wantTgt)
+		}
+		if _, leaked := st.Targets[rejTgt]; leaked {
+			t.Fatalf("%s: leaked %s in Stats.Targets=%v", label, rejTgt, st.Targets)
+		}
+		if st.Driver.Executed["Tick"] != 1 {
+			t.Fatalf("%s: Stats.Driver=%+v, want Tick:1", label, st.Driver)
+		}
+	}
+
+	for _, tc := range []struct {
+		kind    string
+		outer   bool
+		shrink  bool
+		wantSub string
+	}{
+		{"direct-error", false, false, "attempt2-error"},
+		{"direct-fatal", false, false, "attempt2-fatal"},
+		{"direct-panic", false, false, "attempt2-panic"},
+		{"direct-goexit", false, false, "unexpected runtime.Goexit()"},
+		{"outer-discard-defer-panic", true, true, "defer-filter-boom-shrunk"},
+		{"inner-discard-defer-panic", false, true, "inner-disc-defer-panic-shrunk"},
+		{"inner-discard-defer-error", false, true, "inner-disc-defer-err-shrunk"},
+		{"inner-discard-defer-fatal", false, true, "inner-disc-defer-fatal-shrunk"},
+		{"inner-raw-goexit", false, true, "unexpected runtime.Goexit()"},
+	} {
+		spyPres := newSpyTB(t, "TestFilterAttemptPreserved_"+tc.kind)
+		var rejCount int
+		opts := []Option{WithChecks(20), WithSeed(89), WithEnv(nil)}
+		if !tc.shrink {
+			opts = []Option{WithChecks(5), WithShrinkTrials(0), WithEnv(nil)}
+		}
 		stPres := Check(spyPres, func(at *T) {
-			_ = Just(1).Draw(at, "anchor")
-			_ = Custom(func(inner *T) int {
-				v := int(inner.chooseInt(0, 10, 0, choicetree.DistBiased))
-				tag := "2"
-				if v == 0 {
-					tag = "1"
+			v := 10
+			if tc.shrink {
+				v = Range(0, 10).Draw(at, "v")
+				if v < 6 {
+					return
 				}
-				inner.Log("attempt-log-" + tag)
-				inner.Event("attempt_lbl_" + tag)
-				inner.Target("attempt_tgt_"+tag, float64(v+10))
-				inner.OnFailure(func() string { return "ATTEMPT_ONFAIL_" + tag })
-				m, s := 0, 0
-				stepDrv.Run(inner, &m, &s)
-				if v == 0 {
-					return -1 // boundary attempt #1 rejected cleanly -> rolled back!
-				}
-				switch failKind {
-				case "error":
-					inner.Error("attempt2-error")
-				case "fatal":
-					inner.Fatal("attempt2-fatal")
-				case "panic":
-					panic("attempt2-panic")
-				case "goexit":
-					runtime.Goexit()
-				}
-				return -1
-			}).Filter(func(v int) bool { return v > 0 }).Draw(at, "failing_filter")
-		}, WithChecks(5), WithShrinkTrials(0), WithEnv(nil))
-
-		msgPres := spyPres.requireFail(t, spyFailProperty, "attempt-log-2", "ATTEMPT_ONFAIL_2", "drv.Replay(")
-		if strings.Contains(msgPres, "attempt-log-1") || strings.Contains(msgPres, "ATTEMPT_ONFAIL_1") {
-			t.Fatalf("failKind=%s: failing attempt #2 leaked rejected attempt #1 logs/OnFailure:\n%s", failKind, msgPres)
-		}
-		if c := strings.Count(msgPres, "drv.Replay("); c != 1 {
-			t.Fatalf("failKind=%s: expected exact 1 preserved drv.Replay(...), got %d:\n%s", failKind, c, msgPres)
-		}
-		if stPres.Labels["attempt_lbl_2"] != 1 || stPres.Labels["attempt_lbl_1"] != 0 {
-			t.Fatalf("failKind=%s: Stats.Labels=%v, want attempt_lbl_2:1 only", failKind, stPres.Labels)
-		}
-		if stPres.Targets["attempt_tgt_2"] != 20 {
-			t.Fatalf("failKind=%s: Stats.Targets=%v, want attempt_tgt_2:20", failKind, stPres.Targets)
-		}
-		if _, leaked1 := stPres.Targets["attempt_tgt_1"]; leaked1 {
-			t.Fatalf("failKind=%s: leaked attempt_tgt_1 in Stats.Targets=%v", failKind, stPres.Targets)
-		}
-		if stPres.Driver.Executed["Tick"] != 1 {
-			t.Fatalf("failKind=%s: Stats.Driver.Executed=%v, want Tick:1", failKind, stPres.Driver.Executed)
-		}
-	}
-
-	// 2. Discard-source + reason taint matching & permanent non-discarded tightening during Check shrinking:
-	// (a) Distinct t.Discard("same") call sites carry distinct source taint so shrinking cannot jump across sites.
-	spyTaintSite := newSpyTB(t, "TestShrinkDiscardSourceTaintIsolation")
-	var finalModeA, finalXA int
-	Check(spyTaintSite, func(at *T) {
-		mode := Range(0, 2).Draw(at, "mode")
-		x := Range(0, 30).Draw(at, "x")
-		if mode == 2 && x >= 11 {
-			finalModeA, finalXA = mode, x
-			at.Verdict("shared-taint-verdict")
-			at.Errorf("bug mode=%d x=%d", mode, x)
-			at.Discard("same") // site A
-		}
-		if mode == 1 {
-			finalModeA, finalXA = mode, x
-			at.Verdict("shared-taint-verdict")
-			at.Errorf("bug mode=%d x=%d", mode, x)
-			at.Discard("same") // site B (distinct line, identical reason string!)
-		}
-	}, WithChecks(50), WithSeed(71), WithEnv(nil))
-	spyTaintSite.requireFail(t, spyFailProperty, "draw mode = 2", "draw x = 11")
-	if finalModeA != 2 || finalXA != 11 {
-		t.Fatalf("shrinker cross-tainted across distinct t.Discard(\"same\") sites: got (%d, %d), want (2, 11)",
-			finalModeA, finalXA)
-	}
-
-	// (b) Permanent non-discarded tightening: boundary trial #0 (gate=0, x=0) passes, boundary trial #1
-	//     (gate=1, x=20) fails with discard taint, shrinking gate 1->0 at x=20 hits a non-discarded failure
-	//     (permanently tightening the incumbent to non-discarded!), and subsequent probes at 2 <= x < 5 that
-	//     fail with the exact same discard taint MUST be rejected, stopping cleanly at (gate=0, x=5)!
-	discardSameLine := func(at *T) {
-		at.Discard("shared-helper-site")
-	}
-	spyForcedTight := newSpyTB(t, "TestShrinkForcedInitialDiscardTightensToClean")
-	var forcedGate, forcedX int
-	Check(spyForcedTight, func(at *T) {
-		gate := Range(0, 1).Draw(at, "gate")
-		x := Range(0, 20).Draw(at, "x")
-		if gate == 1 {
-			if x >= 12 {
-				forcedGate, forcedX = gate, x
-				at.Verdict("forced-tighten")
-				at.Errorf("init-tainted x=%d", x)
-				discardSameLine(at)
+			} else {
+				_ = Just(1).Draw(at, "anchor")
 			}
-			return
-		}
-		if x >= 5 {
-			forcedGate, forcedX = gate, x
-			at.Verdict("forced-tighten")
-			at.Errorf("clean-tightened x=%d", x)
-			return
-		}
-		if x >= 2 {
-			forcedGate, forcedX = gate, x
-			at.Verdict("forced-tighten")
-			at.Errorf("regressed-tainted x=%d", x)
-			discardSameLine(at)
-		}
-	}, WithChecks(40), WithSeed(23), WithEnv(nil))
-	spyForcedTight.requireFail(t, spyFailProperty, "draw gate = 0", "draw x = 5")
-	if forcedGate != 0 || forcedX != 5 {
-		t.Fatalf("expected permanent tightening to stop at clean (gate=0, x=5), got (%d, %d)", forcedGate, forcedX)
-	}
-
-	// 3. ReplayCursor.IsActive() on fixed-length WithSteps(2, 2) Driver rejecting all-actions-deleted
-	//    candidates, plus 0-event recorded tape alignment on WithSteps(0, 0) Driver shrink!
-	fix2Drv := NewDriver([]Operation[int, *int]{
-		OpIn("AddFixed", func(*int) *Gen[int] { return Range(1, 20) }, func(m *int, v int) { *m += v }, func(_ *T, s *int, v int) { *s += v }),
-	}, WithSteps(2, 2))
-	spyFix2 := newSpyTB(t, "TestFixedStep2DriverRejectsZeroActionDeletion")
-	Check(spyFix2, func(at *T) {
-		m, s := 0, 0
-		fix2Drv.Run(at, &m, &s)
-		at.Error("always-fail-after-fixed-2")
-	}, WithChecks(5), WithSeed(31), WithEnv(nil))
-	spyFix2.requireFail(t, spyFailProperty, "drv.Replay(t, &m, s,\n      AddFixed.Call(1), // #0\n      AddFixed.Call(1), // #1\n    )")
-
-	zeroStepFailDrv := WithInvariant(
-		NewDriver([]Operation[int, *int]{stepOp}, WithSteps(0, 0)),
-		func(m *int) int { return *m },
-		func(et *T, _ *int, snap int) { et.Errorf("zero-step-init-inv snap=%d", snap) },
-	)
-	spyZeroStepShrink := newSpyTB(t, "TestZeroStepDriverZeroEventTapeShrink")
-	Check(spyZeroStepShrink, zeroStepFailDrv.Property(func() int { return 0 }, func(*T) *int { v := 0; return &v }),
-		WithChecks(5), WithShrinkTrials(20), WithEnv(nil))
-	spyZeroStepShrink.requireFail(t, spyFailProperty, "zero-step-init-inv snap=0", "drv.Replay(t, &m, s)")
-
-	// 4. Driver.Property per-layer driverIdentity isolation at ONE single invocation call site
-	//    (pre-constructed same-factory-line, per-trial same-line, and per-trial single-site aggregation)
-	//    & variable-iteration loop trialInvokeStack aggregation.
-	gatedOp := Op("PropLayerOp", func(m *int) { *m++ }, func(_ *T, s *int) { *s++ }).
-		Pre(func(m *int) bool { return *m > 0 })
-	sharedDrvForProp := NewDriver([]Operation[int, *int]{gatedOp}, WithSteps(0, 3))
-	newPropSUT := func(*T) *int { v := 0; return &v }
-	mkPropLayer := func(initM int) func(*T) {
-		return sharedDrvForProp.Property(func() int { return initM }, newPropSUT)
-	}
-	propActive := mkPropLayer(1)
-	propVacuous := mkPropLayer(0)
-	spyPropLayerVac := newSpyTB(t, "TestDriverPropertyLayerIsolatesVacuousInstance")
-	Check(spyPropLayerVac, func(at *T) {
-		pick := Range(0, 1).Draw(at, "pick")
-		[2]func(*T){propActive, propVacuous}[pick](at)
-	}, WithChecks(20), WithSeed(41), WithEnv(nil))
-	spyPropLayerVac.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
-
-	spyPropPerTrialSameLine := newSpyTB(t, "TestDriverPropertyPerTrialSameLineIsolatesVacuousInstance")
-	Check(spyPropPerTrialSameLine, func(at *T) {
-		pick := Range(0, 1).Draw(at, "pick")
-		pair := [2]func(*T){sharedDrvForProp.Property(func() int { return 1 }, newPropSUT), sharedDrvForProp.Property(func() int { return 0 }, newPropSUT)}
-		pair[pick](at)
-	}, WithChecks(20), WithSeed(42), WithEnv(nil))
-	spyPropPerTrialSameLine.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
-
-	spyPropPerTrialAgg := newSpyTB(t, "TestDriverPropertyPerTrialSingleSiteAggregatesAcrossTrials")
-	Check(spyPropPerTrialAgg, func(at *T) {
-		initVal := Range(0, 1).Draw(at, "init")
-		sharedDrvForProp.Property(func() int { return initVal }, newPropSUT)(at)
-	}, WithChecks(20), WithSeed(44), WithEnv(nil))
-	spyPropPerTrialAgg.requirePass(t)
-
-	loopDrv := NewDriver([]Operation[int, *int]{stepOp}, WithSteps(0, 3))
-	spyLoopAgg := newSpyTB(t, "TestDriverLoopInvokeStackAggregatesAsOnePhase")
-	Check(spyLoopAgg, func(at *T) {
-		n := Range(1, 4).Draw(at, "iters")
-		for range n {
-			m, s := 0, 0
-			loopDrv.Run(at, &m, &s)
-		}
-	}, WithChecks(20), WithSeed(43), WithEnv(nil))
-	spyLoopAgg.requirePass(t)
-
-	// 5. Recorded IsActive() adaptive-replay Driver (< minSteps in-step Filter discard):
-	//    WithSteps(2, 3) invoked at ONE single recFiltDrv.Run call site (#0xPC) with ONE Filter
-	//    constructor (#0xPC) inside OpIn: on initial trial #1 (gate=10, n=3), steps 0 and 1 succeed
-	//    (m == 2 >= minSteps) and step 2 (m == 2) discards inside recFiltDrv.Run before reaching the
-	//    post-Run Verdict override (so any n == 2 non-discarding replay overrides Verdict and is
-	//    rejected without tightening to non-discarded!). Probing v == 0 at step 0 or step 1 discards
-	//    at the exact same .Run #0xPC and Filter #0xPC with matching Verdict and discardTaint, and
-	//    MUST be rejected solely by executeAdaptiveSteps's < minSteps defer!
-	recFiltDrv := NewDriver([]Operation[int, *int]{
-		OpIn("AddPosBefore2",
-			func(m *int) *Gen[int] {
-				curSteps := *m
-				return Range(0, 3).Filter(func(v int) bool { return curSteps < 2 && v > 0 })
-			},
-			func(m *int, _ int) { *m++ },
-			func(_ *T, s *int, v int) { *s += v },
-		),
-	}, WithSteps(2, 3))
-	spyPreErrMinSteps := newSpyTB(t, "TestDriverAdaptiveEarlyFilterDiscardEnforcesMinSteps")
-	var finalRecSteps, finalRecSum int
-	Check(spyPreErrMinSteps, func(at *T) {
-		gate := Range(0, 10).Draw(at, "gate")
-		if gate < 5 {
-			return
-		}
-		at.Verdict("rec-step2-discard-verdict")
-		at.Error("pre-driver-nonfatal")
-		m, s := 0, 0
-		at.Cleanup(func() {
-			finalRecSteps = m
-			finalRecSum = s
-		})
-		recFiltDrv.Run(at, &m, &s)
-		at.Verdict("rec-normal-return-different-verdict")
-	}, WithChecks(20), WithSeed(17), WithEnv(nil))
-	spyPreErrMinSteps.requireFail(t, spyFailProperty,
-		"pre-driver-nonfatal",
-		"draw gate = 5",
-		"drv.Replay(t, &m, s,\n      AddPosBefore2.Call(1), // #0\n      AddPosBefore2.Call(1), // #1\n    )",
-	)
-	if finalRecSteps != 2 || finalRecSum != 2 {
-		t.Fatalf("expected recorded IsActive() WithSteps(2, 3) Driver to execute 2 steps (m=2, s=2), got (m=%d, s=%d)",
-			finalRecSteps, finalRecSum)
-	}
-
-	// 6. Unrecorded !t.adaptive.IsActive() adaptive-replay Driver entered via an outer OneOf arm switch:
-	//    OneOf(unrecDrv.GenPlan(arm0), unrecDrv.GenPlan(arm1)).Draw(at, "plan") invoked at ONE single
-	//    .Draw call site (#0xPC) sharing ONE Filter constructor (#0xPC) inside unrecDrv's OpIn (zero
-	//    external wrapper frames between .Draw and Filter): on initial trial #1 (gate=10, arm=1, n=3),
-	//    steps 0 and 1 succeed and step 2 discards inside .Draw before the post-Draw Verdict override.
-	//    Shrinking OneOf Choice 1 -> 0 enters arm 0 with !t.adaptive.IsActive() == true, defaults step 0
-	//    to 0 < 3, and discards with identical Verdict and discardTaint at executed == 0 < minSteps == 2,
-	//    which MUST be rejected solely by executeAdaptiveSteps's hoisted < minSteps defer!
-	type unrecM struct {
-		arm  int
-		step int
-		sum  int
-	}
-	var unrecModelArm, unrecModelSteps, unrecModelSum int
-	unrecDrv := NewDriver([]Operation[unrecM, *int]{
-		OpIn("StepMode",
-			func(m *unrecM) *Gen[int] {
-				cur := *m
-				return Range(0, 5).Filter(func(v int) bool {
-					if cur.arm == 1 {
-						return cur.step < 2 && v >= 1
+			runFilter := func() {
+				_ = Custom(func(inner *T) int {
+					var firstAttempt bool
+					if tc.shrink {
+						firstAttempt = !Bool().draw(inner)
+					} else {
+						firstAttempt = inner.chooseInt(0, 10, 0, choicetree.DistBiased) == 0
 					}
-					return v >= 3
-				})
-			},
-			func(m *unrecM, v int) {
-				m.step++
-				m.sum += v
-				unrecModelArm = m.arm
-				unrecModelSteps = m.step
-				unrecModelSum = m.sum
-			},
-			func(_ *T, s *int, v int) { *s += v },
-		),
-	}, WithSteps(2, 3))
-	spyUnrecMinSteps := newSpyTB(t, "TestUnrecordedAdaptiveBranchDriverRejectsEarlyFilterDiscard")
-	var finalModelArm, finalModelSteps, finalModelSum int
-	Check(spyUnrecMinSteps, func(at *T) {
-		unrecModelArm, unrecModelSteps, unrecModelSum = -1, 0, 0
-		gate := Range(0, 10).Draw(at, "gate")
-		planChoice := OneOf(
-			unrecDrv.GenPlan(func() unrecM { return unrecM{arm: 0} }),
-			unrecDrv.GenPlan(func() unrecM { return unrecM{arm: 1} }),
+					if firstAttempt {
+						rejCount++
+						inner.Log("rej-log-" + tc.kind)
+						inner.Verdict("rej-verdict-" + tc.kind)
+						inner.Event("rej_lbl")
+						inner.Target("rej_tgt", 100)
+						inner.OnFailure(func() string { return "REJ_ONFAIL_" + tc.kind })
+						return -1
+					}
+					inner.Log("pres-log-" + tc.kind)
+					inner.Verdict("pres-verdict-" + tc.kind)
+					inner.Event("pres_lbl")
+					inner.Target("pres_tgt", 42)
+					inner.OnFailure(func() string { return "PRES_ONFAIL_" + tc.kind })
+					m, s := 0, 0
+					stepDrv.Run(inner, &m, &s)
+					switch tc.kind {
+					case "direct-error":
+						inner.Error("attempt2-error")
+						return -1
+					case "direct-fatal":
+						inner.Fatal("attempt2-fatal")
+					case "direct-panic":
+						panic("attempt2-panic")
+					case "direct-goexit", "inner-raw-goexit":
+						runtime.Goexit()
+					case "outer-discard-defer-panic":
+						if v == 10 {
+							panic("defer-filter-boom-initial")
+						}
+						panic("defer-filter-boom-shrunk")
+					default:
+						defer func() {
+							switch tc.kind {
+							case "inner-discard-defer-panic":
+								if v == 10 {
+									panic("inner-disc-defer-panic-init")
+								}
+								panic("inner-disc-defer-panic-shrunk")
+							case "inner-discard-defer-error":
+								if v == 10 {
+									inner.Error("inner-disc-defer-err-init")
+								} else {
+									inner.Error("inner-disc-defer-err-shrunk")
+								}
+							case "inner-discard-defer-fatal":
+								if v == 10 {
+									inner.Fatal("inner-disc-defer-fatal-init")
+								} else {
+									inner.Fatal("inner-disc-defer-fatal-shrunk")
+								}
+							}
+						}()
+						inner.Discard("inner-discard-before-defer-fail")
+					}
+					return 1
+				}).Filter(func(x int) bool { return x > 0 }).Draw(at, "failing_filter")
+			}
+			if tc.outer {
+				defer runFilter()
+				at.Discard("pre-discard-before-defer-panic")
+			}
+			runFilter()
+		}, opts...)
+		if rejCount == 0 {
+			t.Fatalf("%s: never exercised rejected attempt #0", tc.kind)
+		}
+		extra := []string{tc.wantSub}
+		if tc.shrink {
+			extra = append(extra, "draw v = 6")
+		}
+		assertAttemptPreserved(
+			tc.kind, spyPres, stPres,
+			"pres-log-"+tc.kind, "PRES_ONFAIL_"+tc.kind, "pres_lbl", "pres_tgt", 42,
+			"rej-log-"+tc.kind, "REJ_ONFAIL_"+tc.kind, "rej_lbl", "rej_tgt",
+			extra...,
 		)
-		if gate < 5 {
-			return
-		}
-		at.Verdict("unrec-step2-discard-verdict")
-		at.Error("pre-branch-nonfatal")
-		s := 0
-		at.Cleanup(func() {
-			finalModelArm = unrecModelArm
-			finalModelSteps = unrecModelSteps
-			finalModelSum = unrecModelSum
-		})
-		p := planChoice.Draw(at, "plan")
-		p.Run(at, &s)
-		at.Verdict("unrec-normal-return-different-verdict")
-	}, WithChecks(30), WithSeed(53), WithEnv(nil))
-	spyUnrecMinSteps.requireFail(t, spyFailProperty, "pre-branch-nonfatal", "draw gate = 5")
-	if finalModelArm != 1 || finalModelSteps != 2 || finalModelSum != 2 {
-		t.Fatalf("shrinker accepted unrecorded !IsActive() Driver branch with < minSteps steps: got (arm=%d, steps=%d, sum=%d), want (1, 2, 2)",
-			finalModelArm, finalModelSteps, finalModelSum)
 	}
 
-	// 6b. Discard-source taint isolation across //go:noinline t.Helper() wrappers, same-line
-	//     t.Discard closures, and same-line .Filter(...) constructors.
-	spyHelperTaint := newSpyTB(t, "TestShrinkDiscardHelperCallerSiteIsolation")
-	var helperMode, helperX int
-	Check(spyHelperTaint, func(at *T) {
-		mode := Range(0, 2).Draw(at, "mode")
-		x := Range(0, 20).Draw(at, "x")
-		if mode == 2 && x >= 11 {
-			helperMode, helperX = mode, x
-			at.Verdict("helper-taint-v")
-			at.Error("helper-bug")
-			testNoinlineDiscardHelper(at) // caller line A
-		}
-		if mode == 1 {
-			helperMode, helperX = mode, x
-			at.Verdict("helper-taint-v")
-			at.Error("helper-bug")
-			testNoinlineDiscardHelper(at) // caller line B (distinct caller of //go:noinline t.Helper()!)
-		}
-	}, WithChecks(50), WithSeed(73), WithEnv(nil))
-	spyHelperTaint.requireFail(t, spyFailProperty, "draw mode = 2", "draw x = 11")
-	if helperMode != 2 || helperX != 11 {
-		t.Fatalf("t.Helper() discard cross-tainted across distinct caller sites: got (%d, %d), want (2, 11)",
-			helperMode, helperX)
-	}
-
-	spySameLineDisc := newSpyTB(t, "TestShrinkSameLineDiscardClosureIsolation")
-	var slMode, slX int
-	Check(spySameLineDisc, func(at *T) {
-		mode := Range(0, 2).Draw(at, "mode")
-		x := Range(0, 20).Draw(at, "x")
-		discArms := [2]func(){func() { at.Discard("same") }, func() { at.Discard("same") }}
-		if mode == 2 && x >= 9 {
-			slMode, slX = mode, x
-			at.Verdict("sameline-disc-v")
-			at.Error("sameline-bug")
-			discArms[1]()
-		}
-		if mode == 1 {
-			slMode, slX = mode, x
-			at.Verdict("sameline-disc-v")
-			at.Error("sameline-bug")
-			discArms[0]()
-		}
-	}, WithChecks(50), WithSeed(79), WithEnv(nil))
-	spySameLineDisc.requireFail(t, spyFailProperty, "draw mode = 2", "draw x = 9")
-	if slMode != 2 || slX != 9 {
-		t.Fatalf("same-line t.Discard closures cross-tainted: got (%d, %d), want (2, 9)", slMode, slX)
-	}
-
-	spySameLineFilt := newSpyTB(t, "TestShrinkSameLineFilterConstructorIsolation")
-	var slFiltGate int
-	Check(spySameLineFilt, func(at *T) {
-		gate := Range(0, 10).Draw(at, "gate")
-		// Two distinct .Filter(...) constructors on ONE line drawn at ONE .Draw site:
-		// boundary trial #0 (gate=0, arm=0) passes, boundary trial #1 (gate=10, arm=1) fails & discards via Filter #2, and
-		// shrinking OneOf arm 1 -> 0 hits Filter #1 discard, which MUST NOT match Filter #2's taint!
-		sameLineOneOf := OneOf(Range(0, 2).Filter(func(int) bool { return false }), Range(0, 5).Filter(func(int) bool { return false }))
-		if gate < 5 {
-			return
-		}
-		slFiltGate = gate
-		at.Verdict("sameline-filt-v")
-		at.Error("sameline-filt-err")
-		// Draw extra complexity on arm 1 via Custom before OneOf? Even simpler: OneOf itself has Choice(1) -> Choice(0)!
-		// When OneOf shrinks Choice(1) -> Choice(0), arm 0's Filter #1 has a distinct constructor #0xPC from arm 1's Filter #2!
-		_ = sameLineOneOf.Draw(at, "v")
-	}, WithChecks(20), WithSeed(83), WithEnv(nil))
-	// Initial failing witness on trial #1 had Choice(1) (or Choice(0) if boundary #1 picked arm 1), so verify repro token replays arm 1:
-	msgSLF := spySameLineFilt.requireFail(t, spyFailProperty, "draw gate = 5")
-	tokSLF, okSLF := extractReplayToken(msgSLF)
-	if !okSLF {
-		t.Fatalf("missing replay token: %s", msgSLF)
-	}
-	decSLF, errSLF := ir.DecodeToken(tokSLF)
-	if errSLF != nil {
-		t.Fatalf("DecodeToken failed: %v", errSLF)
-	}
-	sawArm1 := false
-	for _, ev := range decSLF.Events {
-		if ev.Kind == ir.EvPushSpan && ev.SpanKind == ir.SpanBranch && ev.Tag == "1" {
-			sawArm1 = true
-		}
-	}
-	if slFiltGate != 5 || !sawArm1 {
-		t.Fatalf("same-line Filter constructors cross-tainted from arm 1 into arm 0: gate=%d events=%+v",
-			slFiltGate, decSLF.Events)
-	}
-
-	// 7. Per-trial Deferred GenPlan constructed inside a variable-iteration loop aggregates across
-	//    loop iterations and trials without false stateful-vacuity failure.
-	loopLazyOp := Op("LoopLazyStep", func(m *int) { *m++ }, func(_ *T, s *int) { *s++ }).
-		Pre(func(m *int) bool { return *m > 0 })
-	loopLazySharedDrv := NewDriver([]Operation[int, *int]{loopLazyOp}, WithSteps(0, 3))
-	mkLoopLazyPlan := func(initVal int) *Gen[Plan[int, *int]] {
-		return Deferred(func() *Gen[Plan[int, *int]] {
-			return loopLazySharedDrv.GenPlan(func() int { return initVal })
-		})
-	}
-	spyLoopLazy := newSpyTB(t, "TestPerTrialDeferredLoopAggregatesAcrossIterations")
-	Check(spyLoopLazy, func(at *T) {
-		n := Range(1, 3).Draw(at, "iters")
-		for i := range n {
-			s := 0
-			g := mkLoopLazyPlan(i % 2)
-			g.Draw(at, "lp").Run(at, &s)
-		}
-	}, WithChecks(20), WithSeed(61), WithEnv(nil))
-	spyLoopLazy.requirePass(t)
-
-	// 8. ASSAY_VERBOSE=1 emits "shrink accepted candidate" strictly on committed incumbent transitions
-	//    (never on discard-taint-rejected candidates evaluated after permanent non-discarded tightening).
-	spyVerboseTight := newSpyTB(t, "TestVerboseShrinkLogsStrictlyCommittedIncumbents")
-	Check(spyVerboseTight, func(at *T) {
-		gate := Range(0, 1).Draw(at, "gate")
-		x := Range(0, 20).Draw(at, "x")
-		if gate == 1 {
-			if x >= 12 {
-				at.Verdict("verbose-tighten")
-				at.Errorf("init-tainted x=%d", x)
-				discardSameLine(at)
-			}
-			return
-		}
-		if x >= 5 {
-			at.Verdict("verbose-tighten")
-			at.Errorf("clean-tightened x=%d", x)
-			return
-		}
-		if x >= 2 {
-			// Reproduces verdict, but tainted after permanent tightening -> rejected by shrinker!
-			at.Verdict("verbose-tighten")
-			at.Errorf("rejected-tainted x=%d", x)
-			discardSameLine(at)
-		}
-	}, WithChecks(40), WithSeed(23), mapEnv(map[string]string{"ASSAY_VERBOSE": "1"}))
-	spyVerboseTight.requireFail(t, spyFailProperty, "draw gate = 0", "draw x = 5")
-	// At (gate=0, x=2..4), each tape has 6 events (2 SpanDraw * (Push, Int, Pop)),
-	// the only committed 6-event tapes are x >= 5, and binary/linear probes on x=2, 3, 4 are rejected!
-	// Specifically, probe x=2, x=3, x=4 must NOT increase accepted log lines beyond actual tightening commits:
-	// From initial (gate=1, x=20): (gate=0, x=20) [commit #1], (gate=0, x=10) [commit #2],
-	// (gate=0, x=5) [commit #3] -> exact 3 committed transitions, whereas x=0..4 were evaluated (and x=2..4 hit Verdict)!
-	if gotCommits := strings.Count(spyVerboseTight.joinedLogs(), "assay: shrink accepted candidate"); gotCommits != 3 {
-		t.Fatalf("ASSAY_VERBOSE=1 logged %d accepted candidates, want exact 3 committed transitions:\n%s",
-			gotCommits, spyVerboseTight.joinedLogs())
-	}
-
-	// 9. Filter attempt panicking inside a user defer while unwinding an earlier t.Discard("pre")
-	//    MUST preserve the panicking attempt's logs, Verdict override, OnFailure callbacks, labels,
-	//    targets, and Driver telemetry while rolling back any earlier rejected attempt.
-	deferTickDrv := NewDriver([]Operation[int, *int]{
-		Op("DeferTick", func(m *int) { *m++ }, func(_ *T, s *int) { *s++ }),
-	}, WithSteps(1, 1))
-	spyDeferFilterPanic := newSpyTB(t, "TestFilterPanicInDeferAfterDiscardPreservesAttemptTelemetry")
-	var deferRejectedAttempts int
-	stDeferPanic := Check(spyDeferFilterPanic, func(at *T) {
-		v := Range(0, 10).Draw(at, "v")
-		if v < 6 {
-			return
-		}
-		defer func() {
-			_ = Custom(func(inner *T) bool {
-				ok := Bool().draw(inner)
-				if !ok {
-					// Rejected attempt #0 inside defer: MUST be rolled back!
-					deferRejectedAttempts++
-					inner.Log("defer-rejected-log")
-					inner.Verdict("defer-rejected-verdict")
-					inner.Event("defer_rejected_lbl")
-					inner.Target("defer_rejected_tgt", 100)
-					inner.OnFailure(func() string { return "DEFER_REJECTED_ONFAIL" })
-					return false
-				}
-				// Panicking attempt #1 inside defer while unwinding t.Discard("pre"): MUST be preserved!
-				inner.Log("defer-preserved-log")
-				inner.Verdict("defer-preserved-verdict")
-				inner.Event("defer_preserved_lbl")
-				inner.Target("defer_preserved_tgt", 42)
-				inner.OnFailure(func() string { return "DEFER_PRESERVED_ONFAIL" })
-				m, s := 0, 0
-				deferTickDrv.Run(inner, &m, &s)
-				if v == 10 {
-					panic("defer-filter-boom-initial")
-				}
-				panic("defer-filter-boom-shrunk")
-			}).Filter(func(ok bool) bool { return ok }).Draw(at, "in_defer")
-		}()
-		at.Discard("pre-discard-before-defer-panic")
-	}, WithChecks(20), WithSeed(89), WithEnv(nil))
-	msgDeferPanic := spyDeferFilterPanic.requireFail(t, spyFailProperty,
-		"defer-filter-boom-shrunk",
-		"draw v = 6",
-		"defer-preserved-log",
-		"DEFER_PRESERVED_ONFAIL",
-		"DeferTick.Call()",
-	)
-	if deferRejectedAttempts == 0 {
-		t.Fatalf("defer Filter panic test never exercised rejected attempt #0")
-	}
-	if strings.Contains(msgDeferPanic, "defer-rejected-log") || strings.Contains(msgDeferPanic, "DEFER_REJECTED_ONFAIL") {
-		t.Fatalf("defer Filter panic leaked rejected attempt #0 diagnostics:\n%s", msgDeferPanic)
-	}
-	if stDeferPanic.Labels["defer_preserved_lbl"] != 1 || stDeferPanic.Labels["defer_rejected_lbl"] != 0 {
-		t.Fatalf("defer Filter panic Stats.Labels = %v, want defer_preserved_lbl:1 only", stDeferPanic.Labels)
-	}
-	if stDeferPanic.Targets["defer_preserved_tgt"] != 42 {
-		t.Fatalf("defer Filter panic Stats.Targets = %v, want defer_preserved_tgt:42", stDeferPanic.Targets)
-	}
-	if _, leaked := stDeferPanic.Targets["defer_rejected_tgt"]; leaked {
-		t.Fatalf("defer Filter panic leaked defer_rejected_tgt: %v", stDeferPanic.Targets)
-	}
-	if stDeferPanic.Driver.Executed["DeferTick"] != 1 {
-		t.Fatalf("defer Filter panic Stats.Driver = %+v, want DeferTick:1", stDeferPanic.Driver)
-	}
-
-	// 10. Shared Filter combinator instance drawn at two distinct .Draw call sites: callTaint in
-	//     discardWithOrigin MUST distinguish Site 1 from Site 2 so shrinking cannot truncate at Site 1!
-	curDrawSite := 0
-	sharedTwoSiteFilter := Range(0, 10).Filter(func(v int) bool {
-		if curDrawSite == 1 {
-			return v >= 3
-		}
-		return false
-	})
-	spySharedTwoSites := newSpyTB(t, "TestSharedFilterTwoDrawSitesCallTaintIsolation")
-	var finalSite1Val int
-	Check(spySharedTwoSites, func(at *T) {
-		finalSite1Val = -1
-		gate := Range(0, 10).Draw(at, "gate")
-		if gate < 5 {
-			return
-		}
-		at.Verdict("shared-two-sites-verdict")
-		at.Error("pre-two-sites-err")
-		curDrawSite = 1
-		v1 := sharedTwoSiteFilter.Draw(at, "site1")
-		finalSite1Val = v1
-		curDrawSite = 2
-		_ = sharedTwoSiteFilter.Draw(at, "site2")
-	}, WithChecks(20), WithSeed(97), WithEnv(nil))
-	spySharedTwoSites.requireFail(t, spyFailProperty, "pre-two-sites-err", "draw gate = 5", "draw site1 = 3")
-	if finalSite1Val != 3 {
-		t.Fatalf("shared Filter cross-tainted across distinct .Draw call sites: finalSite1Val=%d, want 3", finalSite1Val)
-	}
-
-	// 11. Inner-attempt Filter nested-unwind matrix: when inner.Discard("in-attempt") unwinds into
-	//     a user defer inside tryOnce() that raises panic, Error, or Fatal (or when tryOnce()
-	//     unwinds via unexpected runtime.Goexit()), filterRetry MUST preserve the failing attempt's
-	//     logs, Verdict override, labels, targets, OnFailure callbacks, and Driver telemetry while
-	//     rolling back any earlier rejected attempt and rolling back clean inner.Discard attempts.
+	// Clean inner.Discard, recover()+Discard with outer-defer sibling Filter, popped-depth pruning,
+	// and nested Filter inside defer of raw-Goexit outer Filter (+/- trailing sibling pass defer).
 	{
-		// (a) Clean inner.Discard inside Filter attempt rolls back telemetry cleanly, even when
-		//     Filter itself runs inside a defer of an outer panicking trial (scope boundary isolation!):
-		spyCleanInnerDisc := newSpyTB(t, "TestFilterInnerDiscardWithoutFailureRollsBackTelemetry")
-		stCleanInnerDisc := Check(spyCleanInnerDisc, func(at *T) {
-			v := Range(0, 5).Draw(at, "v")
-			if v < 3 {
-				return
-			}
-			_ = Custom(func(inner *T) int {
-				inner.Log("rolled-back-inner-disc-log")
-				inner.Event("rolled_back_inner_disc_lbl")
-				inner.Target("rolled_back_inner_disc_tgt", 77)
-				m, s := 0, 0
-				deferTickDrv.Run(inner, &m, &s)
-				inner.Discard("clean-inner-discard")
-				return 1
-			}).Filter(func(x int) bool { return x > 0 }).Draw(at, "f")
-		}, WithChecks(10), WithSeed(31), WithEnv(nil))
-		spyCleanInnerDisc.requirePass(t)
-		if len(stCleanInnerDisc.Labels) != 0 || len(stCleanInnerDisc.Targets) != 0 || len(stCleanInnerDisc.Driver.Executed) != 0 {
-			t.Fatalf("clean inner.Discard inside Filter leaked telemetry: %+v", stCleanInnerDisc)
-		}
-
-		// Idiomatic recover() + inner.Discard inside Filter attempt rolls back speculative telemetry,
-		// AND recover()-popped inner Filter depth pruning + unpopped outer-defer sibling Filter depth
-		// preservation work cleanly:
 		var padFilterCall func(at *T, pad int, fn func())
 		padFilterCall = func(at *T, pad int, fn func()) {
 			if pad > 0 {
@@ -4622,41 +4177,48 @@ func TestFilterRollbackPreservationDiscardTaintAndDriverSeamModels(t *testing.T)
 			}
 			fn()
 		}
-		spyFilterRecDisc := newSpyTB(t, "TestFilterRecoverThenInnerDiscardRollsBackTelemetry")
-		stFilterRecDisc := Check(spyFilterRecDisc, func(at *T) {
-			v := Range(0, 5).Draw(at, "v")
-			if v >= 3 {
-				defer func() {
-					// Sibling Filter pushed on top of unpopped Goexit frame (d < curDepth in enterUnwindScope):
-					_ = Custom(func(sib *T) int {
-						sib.Event("sib_rolled_back_lbl")
-						sib.Discard("sib-disc")
-						return 1
-					}).Filter(func(x int) bool { return x > 0 }).Draw(at, "sib_f")
-				}()
-				_ = Custom(func(inner *T) int {
+		for _, withRecover := range []bool{false, true} {
+			spyClean := newSpyTB(t, fmt.Sprintf("TestFilterInnerCleanOrRecoveredDiscard_%v", withRecover))
+			stClean := Check(spyClean, func(at *T) {
+				v := Range(0, 5).Draw(at, "v")
+				if v < 3 {
+					return
+				}
+				if withRecover {
 					defer func() {
-						if r := recover(); r != nil {
-							inner.Discard("recovered-in-filter-attempt")
-						}
+						_ = Custom(func(sib *T) int {
+							sib.Event("sib_rolled_back_lbl")
+							sib.Discard("sib-disc")
+							return 1
+						}).Filter(func(x int) bool { return x > 0 }).Draw(at, "sib_f")
 					}()
-					inner.Log("rec-disc-rolled-back-log")
-					inner.Event("rec_disc_rolled_back_lbl")
-					inner.Target("rec_disc_rolled_back_tgt", 88)
+				}
+				_ = Custom(func(inner *T) int {
+					if withRecover {
+						defer func() {
+							if r := recover(); r != nil {
+								inner.Discard("recovered-in-filter-attempt")
+							}
+						}()
+					}
+					inner.Log("rolled-back-inner-disc-log")
+					inner.Event("rolled_back_inner_disc_lbl")
+					inner.Target("rolled_back_inner_disc_tgt", 77)
 					m, s := 0, 0
-					deferTickDrv.Run(inner, &m, &s)
-					panic("caught-inside-attempt")
-				}).Filter(func(x int) bool { return x > 0 }).Draw(at, "rec_disc_f")
+					stepDrv.Run(inner, &m, &s)
+					if withRecover {
+						panic("caught-inside-attempt")
+					}
+					inner.Discard("clean-inner-discard")
+					return 1
+				}).Filter(func(x int) bool { return x > 0 }).Draw(at, "f")
+			}, WithChecks(10), WithSeed(31), WithEnv(nil))
+			spyClean.requirePass(t)
+			if len(stClean.Labels) != 0 || len(stClean.Targets) != 0 || len(stClean.Driver.Executed) != 0 {
+				t.Fatalf("withRecover=%v: inner.Discard inside Filter leaked telemetry: %+v", withRecover, stClean)
 			}
-		}, WithChecks(10), WithSeed(31), WithEnv(nil))
-		spyFilterRecDisc.requirePass(t)
-		if len(stFilterRecDisc.Labels) != 0 || len(stFilterRecDisc.Targets) != 0 || len(stFilterRecDisc.Driver.Executed) != 0 {
-			t.Fatalf("recover()+Discard inside Filter leaked telemetry: %+v", stFilterRecDisc)
 		}
 
-		// Popped-depth pruning proof: panicking Filters across depths 0..4 caught by recover() MUST have
-		// their recorded depths pruned on subsequent Filter entry so a Filter inside an outer raw-Goexit
-		// defer never skips its own frame and leaks rolled-back diagnostics!
 		spyPrunePopped := newSpyTB(t, "TestFilterPrunesRecoveredUnwoundScopeDepths")
 		Check(spyPrunePopped, func(at *T) {
 			_ = Bool().Draw(at, "b")
@@ -4685,22 +4247,13 @@ func TestFilterRollbackPreservationDiscardTaintAndDriverSeamModels(t *testing.T)
 		msgPrunePopped := spyPrunePopped.requireFail(t, spyFailProperty, "unexpected runtime.Goexit()")
 		if strings.Contains(msgPrunePopped, "PRUNED_DEPTH_MUST_ROLL_BACK_LOG") ||
 			strings.Contains(msgPrunePopped, "PRUNED_DEPTH_MUST_ROLL_BACK_ONFAIL") {
-			t.Fatalf("popped unwoundScopeDepths was not pruned; Filter skipped itself and leaked:\n%s", msgPrunePopped)
+			t.Fatalf("popped unwoundScopeDepths was not pruned and leaked:\n%s", msgPrunePopped)
 		}
 
-		// Nested Filter inside defer of raw-Goexit outer Filter, both standalone and paired with an
-		// earlier-registered sibling passing-Filter defer executing 2nd in LIFO order on top of
-		// inner's unpopped Goexit frame (curDepth > d in enterUnwindScope): inner Filter's Discard
-		// MUST roll back inner telemetry while outer Filter MUST retain and skip inner's dead
-		// filterRetry frame, detect outer's raw runtime.Goexit(), and preserve outer's failing-attempt
-		// diagnostics and telemetry!
 		for _, withSiblingPassDefer := range []bool{false, true} {
-			name := "TestNestedFilterInnerDiscardInsideOuterGoexitDeferPreservesOuter"
-			if withSiblingPassDefer {
-				name += "_WithTrailingSiblingPassDefer"
-			}
-			spyNestedTwoFilters := newSpyTB(t, name)
-			stNestedTwoFilters := Check(spyNestedTwoFilters, func(at *T) {
+			name := fmt.Sprintf("TestNestedFilterInnerDiscardInsideOuterGoexitDefer_%v", withSiblingPassDefer)
+			spyNestedTwo := newSpyTB(t, name)
+			stNestedTwo := Check(spyNestedTwo, func(at *T) {
 				v := Range(0, 10).Draw(at, "v")
 				if v < 6 {
 					return
@@ -4712,7 +4265,7 @@ func TestFilterRollbackPreservationDiscardTaintAndDriverSeamModels(t *testing.T)
 					outer.Target("outer_filter_preserved_tgt", 42)
 					outer.OnFailure(func() string { return "OUTER_FILTER_PRESERVED_ONFAIL" })
 					m, s := 0, 0
-					deferTickDrv.Run(outer, &m, &s)
+					stepDrv.Run(outer, &m, &s)
 					if withSiblingPassDefer {
 						defer func() {
 							_ = Just(1).Filter(func(int) bool { return true }).Draw(outer, "sibling_pass_f")
@@ -4733,283 +4286,490 @@ func TestFilterRollbackPreservationDiscardTaintAndDriverSeamModels(t *testing.T)
 					return 1
 				}).Filter(func(int) bool { return true }).Draw(at, "outer_f")
 			}, WithChecks(20), WithSeed(89), WithEnv(nil))
-			msgNestedTwoFilters := spyNestedTwoFilters.requireFail(t, spyFailProperty,
-				"unexpected runtime.Goexit()",
-				"draw v = 6",
-				"outer-filter-preserved-log",
-				"OUTER_FILTER_PRESERVED_ONFAIL",
-				"DeferTick.Call()",
+			assertAttemptPreserved(
+				name, spyNestedTwo, stNestedTwo,
+				"outer-filter-preserved-log", "OUTER_FILTER_PRESERVED_ONFAIL", "outer_filter_preserved_lbl", "outer_filter_preserved_tgt", 42,
+				"inner-filter-rolled-back-log", "INNER_FILTER_ROLLED_BACK_ONFAIL", "inner_filter_rolled_back_lbl", "inner_filter_rolled_back_tgt",
+				"unexpected runtime.Goexit()", "draw v = 6",
 			)
-			if strings.Contains(msgNestedTwoFilters, "inner-filter-rolled-back-log") ||
-				strings.Contains(msgNestedTwoFilters, "INNER_FILTER_ROLLED_BACK_ONFAIL") {
-				t.Fatalf("nested inner Filter Discard (sibling=%v) leaked rolled-back diagnostics:\n%s", withSiblingPassDefer, msgNestedTwoFilters)
-			}
-			if stNestedTwoFilters.Labels["outer_filter_preserved_lbl"] != 1 || stNestedTwoFilters.Labels["inner_filter_rolled_back_lbl"] != 0 {
-				t.Fatalf("nested Filter (sibling=%v) Labels = %v, want outer_filter_preserved_lbl:1 only", withSiblingPassDefer, stNestedTwoFilters.Labels)
-			}
-			if stNestedTwoFilters.Targets["outer_filter_preserved_tgt"] != 42 {
-				t.Fatalf("nested Filter (sibling=%v) Targets = %v, want outer_filter_preserved_tgt:42", withSiblingPassDefer, stNestedTwoFilters.Targets)
-			}
-			if _, leaked := stNestedTwoFilters.Targets["inner_filter_rolled_back_tgt"]; leaked {
-				t.Fatalf("nested Filter (sibling=%v) leaked inner_filter_rolled_back_tgt: %v", withSiblingPassDefer, stNestedTwoFilters.Targets)
-			}
-			if stNestedTwoFilters.Driver.Executed["DeferTick"] != 1 {
-				t.Fatalf("nested Filter (sibling=%v) Driver = %+v, want DeferTick:1", withSiblingPassDefer, stNestedTwoFilters.Driver)
-			}
 		}
+	}
 
-		// (b) Inner-attempt Discard unwinding into panicking, Error-reporting, or Fatal-reporting defer,
-		//     plus raw runtime.Goexit() inside tryOnce():
-		for _, kind := range []string{"defer-panic", "defer-error", "defer-fatal", "raw-goexit"} {
-			spyNestedAttempt := newSpyTB(t, "TestFilterInnerAttemptNestedUnwind_"+kind)
-			var rejCount int
-			stNested := Check(spyNestedAttempt, func(at *T) {
-				v := Range(0, 10).Draw(at, "v")
-				if v < 6 {
-					return
+	// 2. Discard-source + call-site taint isolation & permanent non-discarded tightening
+	//    (including ASSAY_VERBOSE=1 logging strictly committed incumbent transitions).
+	for _, tc := range []struct {
+		name      string
+		seed      uint64
+		maxX      int
+		threshold int
+		runSites  func(at *T, site int)
+	}{
+		{
+			name: "direct_sites", seed: 71, maxX: 30, threshold: 11,
+			runSites: func(at *T, site int) {
+				if site == 1 {
+					at.Discard("same")
+				} else {
+					at.Discard("same")
 				}
-				_ = Custom(func(inner *T) bool {
-					ok := Bool().draw(inner)
-					if !ok {
-						rejCount++
-						inner.Log("nested-rej-log")
-						inner.Verdict("nested-rej-verdict")
-						inner.Event("nested_rej_lbl")
-						inner.Target("nested_rej_tgt", 99)
-						inner.OnFailure(func() string { return "NESTED_REJ_ONFAIL" })
-						return false
-					}
-					inner.Log("nested-pres-log-" + kind)
-					inner.Verdict("nested-pres-verdict-" + kind)
-					inner.Event("nested_pres_lbl")
-					inner.Target("nested_pres_tgt", 55)
-					inner.OnFailure(func() string { return "NESTED_PRES_ONFAIL_" + kind })
-					m, s := 0, 0
-					deferTickDrv.Run(inner, &m, &s)
-					if kind == "raw-goexit" {
-						runtime.Goexit()
-					}
-					defer func() {
-						switch kind {
-						case "defer-panic":
-							if v == 10 {
-								panic("inner-disc-defer-panic-init")
-							}
-							panic("inner-disc-defer-panic-shrunk")
-						case "defer-error":
-							if v == 10 {
-								inner.Error("inner-disc-defer-err-init")
-							} else {
-								inner.Error("inner-disc-defer-err-shrunk")
-							}
-						case "defer-fatal":
-							if v == 10 {
-								inner.Fatal("inner-disc-defer-fatal-init")
-							} else {
-								inner.Fatal("inner-disc-defer-fatal-shrunk")
-							}
-						}
-					}()
-					inner.Discard("inner-discard-before-defer-fail")
-					return true
-				}).Filter(func(ok bool) bool { return ok }).Draw(at, "f")
-			}, WithChecks(20), WithSeed(89), WithEnv(nil))
+			},
+		},
+		{
+			name: "noinline_helper_caller_sites", seed: 73, maxX: 20, threshold: 11,
+			runSites: func(at *T, site int) {
+				if site == 1 {
+					testNoinlineDiscardHelper(at)
+				} else {
+					testNoinlineDiscardHelper(at)
+				}
+			},
+		},
+		{
+			name: "same_line_closures", seed: 79, maxX: 20, threshold: 9,
+			runSites: func(at *T, site int) {
+				discArms := [2]func(){func() { at.Discard("same") }, func() { at.Discard("same") }}
+				discArms[site]()
+			},
+		},
+	} {
+		spySite := newSpyTB(t, "TestShrinkDiscardSiteIsolation_"+tc.name)
+		var gotMode, gotX int
+		Check(spySite, func(at *T) {
+			mode := Range(0, 2).Draw(at, "mode")
+			x := Range(0, tc.maxX).Draw(at, "x")
+			if mode == 2 && x >= tc.threshold {
+				gotMode, gotX = mode, x
+				at.Verdict("shared-taint-v-" + tc.name)
+				at.Error("taint-bug")
+				tc.runSites(at, 1)
+			}
+			if mode == 1 {
+				gotMode, gotX = mode, x
+				at.Verdict("shared-taint-v-" + tc.name)
+				at.Error("taint-bug")
+				tc.runSites(at, 0)
+			}
+		}, WithChecks(50), WithSeed(tc.seed), WithEnv(nil))
+		spySite.requireFail(t, spyFailProperty, "draw mode = 2", fmt.Sprintf("draw x = %d", tc.threshold))
+		if gotMode != 2 || gotX != tc.threshold {
+			t.Fatalf("%s: cross-tainted across sites: got (%d, %d), want (2, %d)", tc.name, gotMode, gotX, tc.threshold)
+		}
+	}
 
-			wantSub := "unexpected runtime.Goexit()"
-			switch kind {
-			case "defer-panic":
-				wantSub = "inner-disc-defer-panic-shrunk"
-			case "defer-error":
-				wantSub = "inner-disc-defer-err-shrunk"
-			case "defer-fatal":
-				wantSub = "inner-disc-defer-fatal-shrunk"
+	spySameLineFilt := newSpyTB(t, "TestShrinkSameLineFilterConstructorIsolation")
+	var slFiltGate int
+	Check(spySameLineFilt, func(at *T) {
+		gate := Range(0, 10).Draw(at, "gate")
+		sameLineOneOf := OneOf(Range(0, 2).Filter(func(int) bool { return false }), Range(0, 5).Filter(func(int) bool { return false }))
+		if gate < 5 {
+			return
+		}
+		slFiltGate = gate
+		at.Verdict("sameline-filt-v")
+		at.Error("sameline-filt-err")
+		_ = sameLineOneOf.Draw(at, "v")
+	}, WithChecks(20), WithSeed(83), WithEnv(nil))
+	msgSLF := spySameLineFilt.requireFail(t, spyFailProperty, "draw gate = 5")
+	tokSLF, okSLF := extractReplayToken(msgSLF)
+	if !okSLF {
+		t.Fatalf("missing replay token: %s", msgSLF)
+	}
+	decSLF, errSLF := ir.DecodeToken(tokSLF)
+	if errSLF != nil {
+		t.Fatalf("DecodeToken failed: %v", errSLF)
+	}
+	sawArm1 := false
+	for _, ev := range decSLF.Events {
+		if ev.Kind == ir.EvPushSpan && ev.SpanKind == ir.SpanBranch && ev.Tag == "1" {
+			sawArm1 = true
+		}
+	}
+	if slFiltGate != 5 || !sawArm1 {
+		t.Fatalf("same-line Filter constructors cross-tainted from arm 1 into arm 0: gate=%d events=%+v",
+			slFiltGate, decSLF.Events)
+	}
+
+	curDrawSite := 0
+	sharedTwoSiteFilter := Range(0, 10).Filter(func(v int) bool {
+		return curDrawSite == 1 && v >= 3
+	})
+	spySharedTwoSites := newSpyTB(t, "TestSharedFilterTwoDrawSitesCallTaintIsolation")
+	var finalSite1Val int
+	Check(spySharedTwoSites, func(at *T) {
+		finalSite1Val = -1
+		gate := Range(0, 10).Draw(at, "gate")
+		if gate < 5 {
+			return
+		}
+		at.Verdict("shared-two-sites-verdict")
+		at.Error("pre-two-sites-err")
+		curDrawSite = 1
+		finalSite1Val = sharedTwoSiteFilter.Draw(at, "site1")
+		curDrawSite = 2
+		_ = sharedTwoSiteFilter.Draw(at, "site2")
+	}, WithChecks(20), WithSeed(97), WithEnv(nil))
+	spySharedTwoSites.requireFail(t, spyFailProperty, "pre-two-sites-err", "draw gate = 5", "draw site1 = 3")
+	if finalSite1Val != 3 {
+		t.Fatalf("shared Filter cross-tainted across distinct .Draw call sites: finalSite1Val=%d, want 3", finalSite1Val)
+	}
+
+	discardSameLine := func(at *T) {
+		at.Discard("shared-helper-site")
+	}
+	for _, verbose := range []bool{false, true} {
+		envOpt := WithEnv(nil)
+		if verbose {
+			envOpt = mapEnv(map[string]string{"ASSAY_VERBOSE": "1"})
+		}
+		spyTight := newSpyTB(t, fmt.Sprintf("TestShrinkPermanentNonDiscardedTightening_%v", verbose))
+		var forcedGate, forcedX int
+		Check(spyTight, func(at *T) {
+			gate := Range(0, 1).Draw(at, "gate")
+			x := Range(0, 20).Draw(at, "x")
+			if gate == 1 {
+				if x >= 12 {
+					forcedGate, forcedX = gate, x
+					at.Verdict("forced-tighten")
+					at.Errorf("init-tainted x=%d", x)
+					discardSameLine(at)
+				}
+				return
 			}
-			msgNested := spyNestedAttempt.requireFail(t, spyFailProperty,
-				wantSub,
-				"draw v = 6",
-				"nested-pres-log-"+kind,
-				"NESTED_PRES_ONFAIL_"+kind,
-				"DeferTick.Call()",
-			)
-			if rejCount == 0 {
-				t.Fatalf("%s: never exercised rejected attempt #0", kind)
+			if x >= 5 {
+				forcedGate, forcedX = gate, x
+				at.Verdict("forced-tighten")
+				at.Errorf("clean-tightened x=%d", x)
+				return
 			}
-			if strings.Contains(msgNested, "nested-rej-log") || strings.Contains(msgNested, "NESTED_REJ_ONFAIL") {
-				t.Fatalf("%s: leaked rejected attempt #0 diagnostics:\n%s", kind, msgNested)
+			if x >= 2 {
+				forcedGate, forcedX = gate, x
+				at.Verdict("forced-tighten")
+				at.Errorf("regressed-tainted x=%d", x)
+				discardSameLine(at)
 			}
-			if stNested.Labels["nested_pres_lbl"] != 1 || stNested.Labels["nested_rej_lbl"] != 0 {
-				t.Fatalf("%s: Stats.Labels = %v, want nested_pres_lbl:1 only", kind, stNested.Labels)
-			}
-			if stNested.Targets["nested_pres_tgt"] != 55 {
-				t.Fatalf("%s: Stats.Targets = %v, want nested_pres_tgt:55", kind, stNested.Targets)
-			}
-			if _, leaked := stNested.Targets["nested_rej_tgt"]; leaked {
-				t.Fatalf("%s: leaked nested_rej_tgt: %v", kind, stNested.Targets)
-			}
-			if stNested.Driver.Executed["DeferTick"] != 1 {
-				t.Fatalf("%s: Stats.Driver = %+v, want DeferTick:1", kind, stNested.Driver)
+		}, WithChecks(40), WithSeed(23), envOpt)
+		spyTight.requireFail(t, spyFailProperty, "draw gate = 0", "draw x = 5")
+		if forcedGate != 0 || forcedX != 5 {
+			t.Fatalf("verbose=%v: expected permanent tightening to stop at (0, 5), got (%d, %d)", verbose, forcedGate, forcedX)
+		}
+		if verbose {
+			if gotCommits := strings.Count(spyTight.joinedLogs(), "assay: shrink accepted candidate"); gotCommits != 3 {
+				t.Fatalf("ASSAY_VERBOSE=1 logged %d accepted candidates, want exact 3:\n%s",
+					gotCommits, spyTight.joinedLogs())
 			}
 		}
 	}
 
-	// 12. Driver adaptive < minSteps unwind matrix (shrink-pre-drop):
-	//     - Outer Discard before defer { drv.Run } aborting at step 0 (< minSteps=2) via Fatal or panic MUST shrink x: 50 -> 10!
-	//     - In-step OpIn Custom generator calling inner.Discard + defer { panic / Fatal } at step 0 (< minSteps=2) MUST shrink x: 50 -> 10!
-	//     - Step 0 recording non-fatal et.Error followed by Step 1 (< minSteps=2) aborting via Filter strict-discard MUST reject < minSteps candidates!
-	{
-		for _, mode := range []string{"outer-disc-step-fatal", "outer-disc-step-panic", "outer-disc-step-goexit", "instep-disc-defer-panic", "instep-disc-defer-fatal"} {
-			spyPrefixShrink := newSpyTB(t, "TestDriverMinStepsPrefixAbortShrinks_"+mode)
-			var curX int
-			prefixOp := OpIn("PrefixAbortOp",
-				func(*int) *Gen[int] {
-					return Custom(func(gt *T) int {
-						v := Range(0, 5).draw(gt)
-						switch mode {
-						case "instep-disc-defer-panic":
-							defer func() { panic("instep-defer-panic") }()
-							gt.Discard("instep-pre-disc")
-						case "instep-disc-defer-fatal":
-							defer func() { gt.Fatal("instep-defer-fatal") }()
-							gt.Discard("instep-pre-disc")
-						}
-						return v
-					})
-				},
-				func(m *int, v int) { *m += v + 1 },
-				func(et *T, s *int, v int) {
-					*s += v + 1
-					switch mode {
-					case "outer-disc-step-fatal":
-						et.Fatalf("step0-fatal x=%d", curX)
-					case "outer-disc-step-panic":
-						panic("step0-panic")
-					case "outer-disc-step-goexit":
-						runtime.Goexit()
-					}
-				},
-			)
-			prefixDrv := NewDriver([]Operation[int, *int]{prefixOp}, WithSteps(2, 4))
-			Check(spyPrefixShrink, func(at *T) {
-				x := Range(0, 50).Draw(at, "x")
-				if x < 10 {
-					return
-				}
-				curX = x
-				at.Verdict("minsteps-prefix-" + mode)
-				if strings.HasPrefix(mode, "outer-disc-") {
-					defer func() {
-						m, s := 0, 0
-						prefixDrv.Run(at, &m, &s)
-					}()
-					at.Discard("outer-pre-discard")
-				}
-				m, s := 0, 0
-				prefixDrv.Run(at, &m, &s)
-			}, WithChecks(30), WithSeed(43), WithEnv(nil))
-			spyPrefixShrink.requireFail(t, spyFailProperty, "draw x = 10")
-		}
+	// 3. Fixed-length WithSteps(2, 2) rejecting zero-action deletion, WithSteps(0, 0) 0-event shrink,
+	//    and per-layer Driver.Property / loop lineage isolation vs aggregation.
+	fix2Drv := NewDriver([]Operation[int, *int]{
+		OpIn("AddFixed", func(*int) *Gen[int] { return Range(1, 20) }, func(m *int, v int) { *m += v }, func(_ *T, s *int, v int) { *s += v }),
+	}, WithSteps(2, 2))
+	spyFix2 := newSpyTB(t, "TestFixedStep2DriverRejectsZeroActionDeletion")
+	Check(spyFix2, func(at *T) {
+		m, s := 0, 0
+		fix2Drv.Run(at, &m, &s)
+		at.Error("always-fail-after-fixed-2")
+	}, WithChecks(5), WithSeed(31), WithEnv(nil))
+	spyFix2.requireFail(t, spyFailProperty, "drv.Replay(t, &m, s,\n      AddFixed.Call(1), // #0\n      AddFixed.Call(1), // #1\n    )")
 
-		// Paired negative control: Step 0 records non-fatal et.Error (executed=1), and for x < 20
-		// Step 1 (executed=1 < minSteps=2) rejects via Filter strict-discard -> MUST reject x < 20 and stop at x = 20!
-		var step0NonFatalGate int
-		step0ErrThenStep1DiscDrv := NewDriver([]Operation[int, *int]{
-			OpIn("StepErrThenFilterDisc",
-				func(m *int) *Gen[int] {
-					stepIdx := *m
-					return Range(0, 5).Filter(func(v int) bool {
-						if stepIdx == 1 && step0NonFatalGate < 20 {
-							return false
-						}
-						return true
-					})
-				},
-				func(m *int, _ int) { *m++ },
-				func(et *T, s *int, _ int) {
-					if *s == 0 {
-						et.Error("step0-nonfatal-err")
+	zeroStepFailDrv := WithInvariant(
+		NewDriver([]Operation[int, *int]{stepOp}, WithSteps(0, 0)),
+		func(m *int) int { return *m },
+		func(et *T, _ *int, snap int) { et.Errorf("zero-step-init-inv snap=%d", snap) },
+	)
+	spyZeroStepShrink := newSpyTB(t, "TestZeroStepDriverZeroEventTapeShrink")
+	Check(spyZeroStepShrink, zeroStepFailDrv.Property(func() int { return 0 }, func(*T) *int { v := 0; return &v }),
+		WithChecks(5), WithShrinkTrials(20), WithEnv(nil))
+	spyZeroStepShrink.requireFail(t, spyFailProperty, "zero-step-init-inv snap=0", "drv.Replay(t, &m, s)")
+
+	gatedOp := Op("PropLayerOp", func(m *int) { *m++ }, func(_ *T, s *int) { *s++ }).
+		Pre(func(m *int) bool { return *m > 0 })
+	sharedDrvForProp := NewDriver([]Operation[int, *int]{gatedOp}, WithSteps(0, 3))
+	newPropSUT := func(*T) *int { v := 0; return &v }
+	mkPropLayer := func(initM int) func(*T) {
+		return sharedDrvForProp.Property(func() int { return initM }, newPropSUT)
+	}
+	propActive, propVacuous := mkPropLayer(1), mkPropLayer(0)
+	loopDrv := NewDriver([]Operation[int, *int]{stepOp}, WithSteps(0, 3))
+	mkLoopLazyPlan := func(initVal int) *Gen[Plan[int, *int]] {
+		return Deferred(func() *Gen[Plan[int, *int]] {
+			return sharedDrvForProp.GenPlan(func() int { return initVal })
+		})
+	}
+	for _, tc := range []struct {
+		name        string
+		seed        uint64
+		wantVacuity bool
+		trial       func(*T)
+	}{
+		{
+			name: "preconstructed_same_factory_line_isolates_vacuous", seed: 41, wantVacuity: true,
+			trial: func(at *T) {
+				[2]func(*T){propActive, propVacuous}[Range(0, 1).Draw(at, "pick")](at)
+			},
+		},
+		{
+			name: "pertrial_same_line_isolates_vacuous", seed: 42, wantVacuity: true,
+			trial: func(at *T) {
+				pair := [2]func(*T){sharedDrvForProp.Property(func() int { return 1 }, newPropSUT), sharedDrvForProp.Property(func() int { return 0 }, newPropSUT)}
+				pair[Range(0, 1).Draw(at, "pick")](at)
+			},
+		},
+		{
+			name: "pertrial_single_site_aggregates", seed: 44, wantVacuity: false,
+			trial: func(at *T) {
+				initVal := Range(0, 1).Draw(at, "init")
+				sharedDrvForProp.Property(func() int { return initVal }, newPropSUT)(at)
+			},
+		},
+		{
+			name: "driver_run_variable_loop_aggregates", seed: 43, wantVacuity: false,
+			trial: func(at *T) {
+				for range Range(1, 4).Draw(at, "iters") {
+					m, s := 0, 0
+					loopDrv.Run(at, &m, &s)
+				}
+			},
+		},
+		{
+			name: "pertrial_deferred_genplan_loop_aggregates", seed: 61, wantVacuity: false,
+			trial: func(at *T) {
+				for i := range Range(1, 3).Draw(at, "iters") {
+					s := 0
+					mkLoopLazyPlan(i%2).Draw(at, "lp").Run(at, &s)
+				}
+			},
+		},
+	} {
+		spLin := newSpyTB(t, "TestDriverLineage_"+tc.name)
+		Check(spLin, tc.trial, WithChecks(20), WithSeed(tc.seed), WithEnv(nil))
+		if tc.wantVacuity {
+			spLin.requireFail(t, spyFailHealthStatefulVacuity, "stateful-vacuity")
+		} else {
+			spLin.requirePass(t)
+		}
+	}
+
+	// 4. Recorded IsActive() and unrecorded !IsActive() adaptive-replay Driver < minSteps enforcement,
+	//    immediate Goexit unwinding before post-Run statements, prefix-abort shrinking,
+	//    and nested Driver raw-Goexit adaptive shrink replay.
+	recFiltDrv := NewDriver([]Operation[int, *int]{
+		OpIn("AddPosBefore2",
+			func(m *int) *Gen[int] {
+				curSteps := *m
+				return Range(0, 3).Filter(func(v int) bool { return curSteps < 2 && v > 0 })
+			},
+			func(m *int, _ int) { *m++ },
+			func(_ *T, s *int, v int) { *s += v },
+		),
+	}, WithSteps(2, 3))
+	spyPreErrMinSteps := newSpyTB(t, "TestDriverAdaptiveEarlyFilterDiscardEnforcesMinSteps")
+	var finalRecSteps, finalRecSum int
+	recPostRunOnUnderflow := false
+	Check(spyPreErrMinSteps, func(at *T) {
+		gate := Range(0, 10).Draw(at, "gate")
+		if gate < 5 {
+			return
+		}
+		at.Verdict("rec-step2-discard-verdict")
+		at.Error("pre-driver-nonfatal")
+		m, s := 0, 0
+		at.Cleanup(func() { finalRecSteps, finalRecSum = m, s })
+		recFiltDrv.Run(at, &m, &s)
+		if m < 2 {
+			recPostRunOnUnderflow = true
+		}
+		at.Verdict("rec-normal-return-different-verdict")
+	}, WithChecks(20), WithSeed(17), WithEnv(nil))
+	spyPreErrMinSteps.requireFail(t, spyFailProperty,
+		"pre-driver-nonfatal",
+		"draw gate = 5",
+		"drv.Replay(t, &m, s,\n      AddPosBefore2.Call(1), // #0\n      AddPosBefore2.Call(1), // #1\n    )",
+	)
+	if finalRecSteps != 2 || finalRecSum != 2 || recPostRunOnUnderflow {
+		t.Fatalf("expected recorded IsActive() WithSteps(2, 3) Driver to execute 2 steps (m=2, s=2) without post-Run underflow, got (%d, %d, underflow=%v)",
+			finalRecSteps, finalRecSum, recPostRunOnUnderflow)
+	}
+
+	// Driver shrink-candidate rejection when executed < minSteps unwinds immediately via Goexit
+	// without executing post-Driver.Run statements in the trial body.
+	sawMinStepAdaptiveUnderflow := false
+	postRunReachedOnUnderflow := false
+	minStepOpA := Op("Init", func(m *int) { *m = 1 }, func(*T, *int) {}).Pre(func(m *int) bool { return *m == 0 })
+	minStepOpB := Op("Work", func(m *int) { *m++ }, func(et *T, _ *int) {
+		et.Errorf("nonfatal-work-bug")
+	}).Pre(func(m *int) bool { return *m >= 1 })
+	minStepDrv := NewDriver([]Operation[int, *int]{minStepOpA, minStepOpB}, WithSteps(2, 4))
+	spyMinStepUnwind := newSpyTB(t, "TestMinStepsShrinkRejectImmediateGoexit")
+	Check(spyMinStepUnwind, func(at *T) {
+		m, s := 0, 0
+		at.Cleanup(func() {
+			if at.mode == modeAdaptiveReplay && m < 2 {
+				sawMinStepAdaptiveUnderflow = true
+			}
+		})
+		minStepDrv.Run(at, &m, &s)
+		if m < 2 {
+			postRunReachedOnUnderflow = true
+		}
+	}, WithChecks(20), WithSeed(7), WithEnv(nil))
+	spyMinStepUnwind.requireFail(t, spyFailProperty, "nonfatal-work-bug")
+	if !sawMinStepAdaptiveUnderflow || postRunReachedOnUnderflow {
+		t.Fatalf("Driver.Run < minSteps shrink reject: sawUnderflow=%v postRunReached=%v, want (true, false)",
+			sawMinStepAdaptiveUnderflow, postRunReachedOnUnderflow)
+	}
+
+	type unrecM struct{ arm, step, sum int }
+	var unrecModelArm, unrecModelSteps, unrecModelSum int
+	unrecDrv := NewDriver([]Operation[unrecM, *int]{
+		OpIn("StepMode",
+			func(m *unrecM) *Gen[int] {
+				cur := *m
+				return Range(0, 5).Filter(func(v int) bool {
+					if cur.arm == 1 {
+						return cur.step < 2 && v >= 1
 					}
-					*s++
-				},
-			),
-		}, WithSteps(2, 3))
-		spyNonFatalFloor := newSpyTB(t, "TestDriverStep0NonFatalErrorThenStep1FilterDiscardEnforcesMinSteps")
-		Check(spyNonFatalFloor, func(at *T) {
+					return v >= 3
+				})
+			},
+			func(m *unrecM, v int) {
+				m.step++
+				m.sum += v
+				unrecModelArm, unrecModelSteps, unrecModelSum = m.arm, m.step, m.sum
+			},
+			func(_ *T, s *int, v int) { *s += v },
+		),
+	}, WithSteps(2, 3))
+	spyUnrecMinSteps := newSpyTB(t, "TestUnrecordedAdaptiveBranchDriverRejectsEarlyFilterDiscard")
+	var finalModelArm, finalModelSteps, finalModelSum int
+	Check(spyUnrecMinSteps, func(at *T) {
+		unrecModelArm, unrecModelSteps, unrecModelSum = -1, 0, 0
+		gate := Range(0, 10).Draw(at, "gate")
+		planChoice := OneOf(
+			unrecDrv.GenPlan(func() unrecM { return unrecM{arm: 0} }),
+			unrecDrv.GenPlan(func() unrecM { return unrecM{arm: 1} }),
+		)
+		if gate < 5 {
+			return
+		}
+		at.Verdict("unrec-step2-discard-verdict")
+		at.Error("pre-branch-nonfatal")
+		s := 0
+		at.Cleanup(func() { finalModelArm, finalModelSteps, finalModelSum = unrecModelArm, unrecModelSteps, unrecModelSum })
+		planChoice.Draw(at, "plan").Run(at, &s)
+		at.Verdict("unrec-normal-return-different-verdict")
+	}, WithChecks(30), WithSeed(53), WithEnv(nil))
+	spyUnrecMinSteps.requireFail(t, spyFailProperty, "pre-branch-nonfatal", "draw gate = 5")
+	if finalModelArm != 1 || finalModelSteps != 2 || finalModelSum != 2 {
+		t.Fatalf("shrinker accepted unrecorded !IsActive() Driver branch with < minSteps steps: got (%d, %d, %d), want (1, 2, 2)",
+			finalModelArm, finalModelSteps, finalModelSum)
+	}
+
+	// Unrecorded !IsActive() adaptive branch hitting eligCount == 0 before minSteps also unwinds
+	// immediately via Goexit without falling through or executing post-GenPlan statements.
+	unrecZeroEligSawInactiveAdaptive := false
+	unrecZeroEligPostOrPanic := false
+	unrecOnceOp := Op("OnceOnly", func(m *int) { *m++ }, func(*T, *int) {}).
+		Pre(func(m *int) bool { return *m == 0 })
+	unrecZeroEligDrv := NewDriver([]Operation[int, *int]{unrecOnceOp}, WithSteps(2, 3))
+	validArmFailOp := Op("ValidFail", func(m *int) { *m++ }, func(et *T, _ *int) {
+		et.Errorf("valid-arm-work-bug")
+	})
+	validArmFailDrv := NewDriver([]Operation[int, *int]{validArmFailOp}, WithSteps(1, 1))
+	unrecZeroEligBranchGen := OneOf(
+		Custom(func(gt *T) Plan[int, *int] {
+			defer func() {
+				if gt.mode == modeAdaptiveReplay && !gt.adaptive.IsActive() {
+					unrecZeroEligSawInactiveAdaptive = true
+				}
+				if recover() != nil {
+					unrecZeroEligPostOrPanic = true
+				}
+			}()
+			p := unrecZeroEligDrv.GenPlan(func() int { return 0 }).draw(gt)
+			unrecZeroEligPostOrPanic = true
+			return p
+		}),
+		validArmFailDrv.GenPlan(func() int { return 0 }),
+	)
+	spyUnrecZeroElig := newSpyTB(t, "TestUnrecordedAdaptiveZeroEligImmediateGoexit")
+	Check(spyUnrecZeroElig, func(at *T) {
+		s := 0
+		unrecZeroEligBranchGen.Draw(at, "plan").Run(at, &s)
+	}, WithChecks(20), WithSeed(7), WithEnv(nil))
+	spyUnrecZeroElig.requireFail(t, spyFailProperty, "valid-arm-work-bug")
+	if !unrecZeroEligSawInactiveAdaptive || unrecZeroEligPostOrPanic {
+		t.Fatalf("unrecorded !IsActive() eligCount==0 shrink reject: sawInactiveAdaptive=%v postOrPanic=%v, want (true, false)",
+			unrecZeroEligSawInactiveAdaptive, unrecZeroEligPostOrPanic)
+	}
+
+	for _, mode := range []string{"outer-disc-step-fatal", "outer-disc-step-panic", "outer-disc-step-goexit", "instep-disc-defer-panic", "instep-disc-defer-fatal"} {
+		spyPrefixShrink := newSpyTB(t, "TestDriverMinStepsPrefixAbortShrinks_"+mode)
+		var curX int
+		prefixOp := OpIn("PrefixAbortOp",
+			func(*int) *Gen[int] {
+				return Custom(func(gt *T) int {
+					v := Range(0, 5).draw(gt)
+					switch mode {
+					case "instep-disc-defer-panic":
+						defer func() { panic("instep-defer-panic") }()
+						gt.Discard("instep-pre-disc")
+					case "instep-disc-defer-fatal":
+						defer func() { gt.Fatal("instep-defer-fatal") }()
+						gt.Discard("instep-pre-disc")
+					}
+					return v
+				})
+			},
+			func(m *int, v int) { *m += v + 1 },
+			func(et *T, s *int, v int) {
+				*s += v + 1
+				switch mode {
+				case "outer-disc-step-fatal":
+					et.Fatalf("step0-fatal x=%d", curX)
+				case "outer-disc-step-panic":
+					panic("step0-panic")
+				case "outer-disc-step-goexit":
+					runtime.Goexit()
+				}
+			},
+		)
+		prefixDrv := NewDriver([]Operation[int, *int]{prefixOp}, WithSteps(2, 4))
+		Check(spyPrefixShrink, func(at *T) {
 			x := Range(0, 50).Draw(at, "x")
 			if x < 10 {
 				return
 			}
-			step0NonFatalGate = x
-			at.Verdict("step0-nonfatal-floor")
-			m, s := 0, 0
-			step0ErrThenStep1DiscDrv.Run(at, &m, &s)
-		}, WithChecks(30), WithSeed(61), WithEnv(nil))
-		spyNonFatalFloor.requireFail(t, spyFailProperty, "step0-nonfatal-err", "draw x = 20")
-
-		// Nested Driver adaptive shrink replay: outerDrv (minSteps=2) Step 0 aborts via raw Goexit while a
-		// defer runs innerDrv.GenPlan (minSteps=0) that discards -> outerDrv MUST skip innerDrv's dead
-		// runAdaptiveStepLoop frame, detect outerDrv's raw Goexit, and shrink len(xs): 5 -> 3 on pass 1!
-		var innerAdaptiveDiscardHits int
-		innerZeroMinDrv := NewDriver([]Operation[int, *int]{
-			OpIn("InnerZeroMinDisc",
-				func(*int) *Gen[int] {
-					return Custom(func(gt *T) int {
-						if gt.mode == modeAdaptiveReplay {
-							innerAdaptiveDiscardHits++
-						}
-						gt.Discard("inner-zero-min-disc")
-						return 0
-					})
-				},
-				func(m *int, _ int) { *m++ },
-				func(_ *T, s *int, _ int) { *s++ },
-			),
-		}, WithSteps(0, 4), BoundaryLen())
-		innerZeroPlanGen := innerZeroMinDrv.GenPlan(func() int { return 0 })
-		outerNestedGoexitDrv := NewDriver([]Operation[int, *int]{
-			OpIn("OuterGoexitWithInnerDrvDefer",
-				func(*int) *Gen[int] {
-					return Custom(func(gt *T) int {
-						defer func() {
-							_ = innerZeroPlanGen.draw(gt)
-						}()
-						runtime.Goexit()
-						return 0
-					})
-				},
-				func(m *int, _ int) { *m++ },
-				func(_ *T, s *int, _ int) { *s++ },
-			),
-		}, WithSteps(2, 2))
-		spyNestedDrvShrink := newSpyTB(t, "TestNestedDriverInnerDiscardInOuterGoexitDeferShrinks")
-		var finalNestedLen int
-		Check(spyNestedDrvShrink, func(at *T) {
-			xs := Slice(Just(1), 1, 5, BoundaryLen()).Draw(at, "xs")
-			if len(xs) < 3 {
-				return
+			curX = x
+			at.Verdict("minsteps-prefix-" + mode)
+			if strings.HasPrefix(mode, "outer-disc-") {
+				defer func() {
+					m, s := 0, 0
+					prefixDrv.Run(at, &m, &s)
+				}()
+				at.Discard("outer-pre-discard")
 			}
-			finalNestedLen = len(xs)
-			at.Verdict("nested-drv-goexit-shrink")
 			m, s := 0, 0
-			outerNestedGoexitDrv.Run(at, &m, &s)
-		}, WithChecks(12), WithSeed(43), WithShrinkTrials(4), WithEnv(nil))
-		spyNestedDrvShrink.requireFail(t, spyFailProperty, "unexpected runtime.Goexit()")
-		if innerAdaptiveDiscardHits == 0 {
-			t.Fatalf("nested Driver shrink test never exercised inner minSteps=0 Discard in modeAdaptiveReplay")
-		}
-		if finalNestedLen != 3 {
-			t.Fatalf("nested Driver shrink final len(xs) = %d, want 3", finalNestedLen)
-		}
+			prefixDrv.Run(at, &m, &s)
+		}, WithChecks(30), WithSeed(43), WithEnv(nil))
+		spyPrefixShrink.requireFail(t, spyFailProperty, "draw x = 10")
+	}
 
-		// Idiomatic recover() + Discard inside Driver OpIn at executed < minSteps during shrinking MUST
-		// reject < minSteps candidate (never fabricate panic: <nil>):
-		var recDiscFloorGate int
-		recDiscFloorDrv := NewDriver([]Operation[int, *int]{
-			OpIn("StepErrThenRecoverDisc",
+	for _, viaRecover := range []bool{false, true} {
+		var floorGate int
+		floorDrv := NewDriver([]Operation[int, *int]{
+			OpIn("StepErrThenStep1Disc",
 				func(m *int) *Gen[int] {
 					stepIdx := *m
+					if !viaRecover {
+						return Range(0, 5).Filter(func(int) bool {
+							return stepIdx != 1 || floorGate >= 20
+						})
+					}
 					return Custom(func(gt *T) int {
 						v := Range(0, 5).draw(gt)
-						if stepIdx == 1 && recDiscFloorGate < 20 {
+						if stepIdx == 1 && floorGate < 20 {
 							defer func() {
 								if r := recover(); r != nil {
 									gt.Discard("step1-recovered-disc")
@@ -5023,27 +4783,73 @@ func TestFilterRollbackPreservationDiscardTaintAndDriverSeamModels(t *testing.T)
 				func(m *int, _ int) { *m++ },
 				func(et *T, s *int, _ int) {
 					if *s == 0 {
-						et.Error("step0-before-rec-disc-err")
+						et.Error("step0-nonfatal-err")
 					}
 					*s++
 				},
 			),
 		}, WithSteps(2, 3))
-		spyRecDiscFloor := newSpyTB(t, "TestDriverStep1RecoverThenDiscardEnforcesMinSteps")
-		Check(spyRecDiscFloor, func(at *T) {
+		spyFloor := newSpyTB(t, fmt.Sprintf("TestDriverStep0NonFatalThenStep1DiscMinSteps_%v", viaRecover))
+		Check(spyFloor, func(at *T) {
 			x := Range(0, 50).Draw(at, "x")
 			if x < 10 {
 				return
 			}
-			recDiscFloorGate = x
-			at.Verdict("step1-rec-disc-floor")
+			floorGate = x
+			at.Verdict("step0-nonfatal-floor")
 			m, s := 0, 0
-			recDiscFloorDrv.Run(at, &m, &s)
+			floorDrv.Run(at, &m, &s)
 		}, WithChecks(30), WithSeed(61), WithEnv(nil))
-		msgRecDiscFloor := spyRecDiscFloor.requireFail(t, spyFailProperty, "step0-before-rec-disc-err", "draw x = 20")
-		if strings.Contains(msgRecDiscFloor, "panic: <nil>") {
-			t.Fatalf("recover()+Discard inside OpIn fabricated panic: <nil>:\n%s", msgRecDiscFloor)
+		msgFloor := spyFloor.requireFail(t, spyFailProperty, "step0-nonfatal-err", "draw x = 20")
+		if strings.Contains(msgFloor, "panic: <nil>") {
+			t.Fatalf("viaRecover=%v: fabricated panic: <nil>:\n%s", viaRecover, msgFloor)
 		}
+	}
+
+	var innerAdaptiveDiscardHits int
+	innerZeroPlanGen := NewDriver([]Operation[int, *int]{
+		OpIn("InnerZeroMinDisc",
+			func(*int) *Gen[int] {
+				return Custom(func(gt *T) int {
+					if gt.mode == modeAdaptiveReplay {
+						innerAdaptiveDiscardHits++
+					}
+					gt.Discard("inner-zero-min-disc")
+					return 0
+				})
+			},
+			func(m *int, _ int) { *m++ },
+			func(_ *T, s *int, _ int) { *s++ },
+		),
+	}, WithSteps(0, 4), BoundaryLen()).GenPlan(func() int { return 0 })
+	outerNestedGoexitDrv := NewDriver([]Operation[int, *int]{
+		OpIn("OuterGoexitWithInnerDrvDefer",
+			func(*int) *Gen[int] {
+				return Custom(func(gt *T) int {
+					defer func() { _ = innerZeroPlanGen.draw(gt) }()
+					runtime.Goexit()
+					return 0
+				})
+			},
+			func(m *int, _ int) { *m++ },
+			func(_ *T, s *int, _ int) { *s++ },
+		),
+	}, WithSteps(2, 2))
+	spyNestedDrvShrink := newSpyTB(t, "TestNestedDriverInnerDiscardInOuterGoexitDeferShrinks")
+	var finalNestedLen int
+	Check(spyNestedDrvShrink, func(at *T) {
+		xs := Slice(Just(1), 1, 5, BoundaryLen()).Draw(at, "xs")
+		if len(xs) < 3 {
+			return
+		}
+		finalNestedLen = len(xs)
+		at.Verdict("nested-drv-goexit-shrink")
+		m, s := 0, 0
+		outerNestedGoexitDrv.Run(at, &m, &s)
+	}, WithChecks(12), WithSeed(43), WithShrinkTrials(4), WithEnv(nil))
+	spyNestedDrvShrink.requireFail(t, spyFailProperty, "unexpected runtime.Goexit()")
+	if innerAdaptiveDiscardHits == 0 || finalNestedLen != 3 {
+		t.Fatalf("nested Driver shrink got adaptiveHits=%d len=%d, want (>0, 3)", innerAdaptiveDiscardHits, finalNestedLen)
 	}
 }
 

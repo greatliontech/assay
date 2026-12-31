@@ -8,8 +8,8 @@ import (
 )
 
 func BenchmarkCheckAutoSmall(b *testing.B) {
-	intG := testIntGen(-1000, 1000, 0)
-	boolG := testBoolGen(0.5)
+	intG := Range(-1000, 1000)
+	boolG := Bool()
 	spy := newSpyTB(b, "BenchAuto")
 	b.ReportAllocs()
 	var sink int
@@ -24,8 +24,8 @@ func BenchmarkCheckAutoSmall(b *testing.B) {
 }
 
 func BenchmarkCheckMustExhaust(b *testing.B) {
-	g1 := testIntGen(0, 7, 0)
-	g2 := testIntGen(0, 7, 0)
+	g1 := Range(0, 7)
+	g2 := Range(0, 7)
 	spy := newSpyTB(b, "BenchExh")
 	b.ReportAllocs()
 	var sink int
@@ -40,14 +40,14 @@ func BenchmarkCheckMustExhaust(b *testing.B) {
 }
 
 func BenchmarkCheckShrinkCounterexample(b *testing.B) {
-	slG := testSliceIntGen(0, 20, testIntGen(0, 100, 0))
+	slG := Slice(Range(0, 100), 0, 20)
 	b.ReportAllocs()
 	var sink int
 	for b.Loop() {
 		spy := newSpyTB(b, "BenchShrink")
 		st := Check(spy, func(at *T) {
 			xs := slG.Draw(at, "xs")
-			sum := int64(0)
+			sum := 0
 			for _, v := range xs {
 				sum += v
 			}

@@ -130,6 +130,15 @@ func writeIndentedContinuation(b *strings.Builder, s, indent string) {
 	}
 }
 
+func writeRecordedDiag(b *strings.Builder, d recordedDiag, omitSite string) {
+	b.WriteString("  failure: ")
+	if d.site != "" && d.site != omitSite {
+		b.WriteString(d.site)
+		b.WriteString(": ")
+	}
+	writeIndentedContinuation(b, d.msg, "    ")
+}
+
 func writeTrialDiagnostics(b *strings.Builder, tr trialResult, onFailureOutputs []string) {
 	if tr.contractErr != "" {
 		b.WriteString("  failure: contract error: ")
@@ -137,12 +146,7 @@ func writeTrialDiagnostics(b *strings.Builder, tr trialResult, onFailureOutputs 
 		b.WriteByte('\n')
 	}
 	for _, d := range tr.errors {
-		b.WriteString("  failure: ")
-		if d.site != "" && d.site != tr.displaySite {
-			b.WriteString(d.site)
-			b.WriteString(": ")
-		}
-		writeIndentedContinuation(b, d.msg, "    ")
+		writeRecordedDiag(b, d, tr.displaySite)
 		b.WriteByte('\n')
 	}
 
@@ -228,12 +232,8 @@ func formatAssertShrinksUnexpectedErrors(prefix string, diags []recordedDiag) st
 	var b strings.Builder
 	b.WriteString(prefix)
 	for _, d := range diags {
-		b.WriteString("\n  failure: ")
-		if d.site != "" {
-			b.WriteString(d.site)
-			b.WriteString(": ")
-		}
-		writeIndentedContinuation(&b, d.msg, "    ")
+		b.WriteByte('\n')
+		writeRecordedDiag(&b, d, "")
 	}
 	return b.String()
 }
@@ -292,6 +292,18 @@ func coverageRatioBelow(hit, checks int, pct float64) bool {
 	return scaledHitBelowPct(uint64(hit), uint64(checks), pct)
 }
 
+func minNonZeroPctPrec(pct float64) int {
+	prec := minPositiveFixedPrec(pct)
+	for pct > 0 && isZeroFormattedPct(strconv.FormatFloat(pct, 'f', prec, 64)) {
+		prec++
+	}
+	return prec
+}
+
+func formatMinPositivePct(pct float64) string {
+	return strconv.FormatFloat(pct, 'f', minNonZeroPctPrec(pct), 64)
+}
+
 func formatCoveragePcts(hit, checks int, wantPct float64) (wantStr, gotStr string) {
 	gotPct := 0.0
 	if hit > 0 && checks > 0 {
@@ -304,14 +316,12 @@ func formatCoveragePcts(hit, checks int, wantPct float64) (wantStr, gotStr strin
 	if scaleRef == 0 {
 		scaleRef = wantPct
 	}
-	prec := minPositiveFixedPrec(scaleRef)
-	for {
+	for prec := minNonZeroPctPrec(scaleRef); ; prec++ {
 		wantStr = strconv.FormatFloat(wantPct, 'f', prec, 64)
 		gotStr = strconv.FormatFloat(gotPct, 'f', prec, 64)
-		if wantStr != gotStr && (gotPct == 0 || !isZeroFormattedPct(gotStr)) {
+		if wantStr != gotStr {
 			return wantStr, gotStr
 		}
-		prec++
 	}
 }
 
@@ -320,14 +330,7 @@ func formatTablePct(hit, checks int) string {
 	if hit > 0 && checks > 0 {
 		pct = (float64(hit) * 100.0) / float64(checks)
 	}
-	prec := minPositiveFixedPrec(pct)
-	for {
-		s := strconv.FormatFloat(pct, 'f', prec, 64)
-		if pct == 0 || !isZeroFormattedPct(s) {
-			return s
-		}
-		prec++
-	}
+	return formatMinPositivePct(pct)
 }
 
 func evaluateCoverageGates(gates []coverageGate, checks int, labels map[string]int) string {

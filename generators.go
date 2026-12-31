@@ -352,6 +352,22 @@ func resolveLenOptions(caller string, opts []LenOption) choicetree.LenDist {
 	return dist
 }
 
+func resolveCollectionBounds(caller string, minLen, maxLen int, opts []LenOption) choicetree.LenDist {
+	dist := resolveLenOptions(caller, opts)
+	if minLen < 0 || maxLen < minLen {
+		panic("assay: " + caller + " requires 0 <= min <= max")
+	}
+	return dist
+}
+
+func resolveSubpoolBounds(caller string, poolLen, minLen, maxLen int, opts []LenOption) choicetree.LenDist {
+	dist := resolveLenOptions(caller, opts)
+	if minLen < 0 || maxLen < minLen || maxLen > poolLen {
+		panic("assay: " + caller + " requires 0 <= min <= max <= len(items)")
+	}
+	return dist
+}
+
 // --- Booleans, Integers, Fractions, and Floats ---
 
 // Bool returns a boolean generator equivalent to Chance(0.5), shrinking true
@@ -603,10 +619,7 @@ func Slice[E any](elem *Gen[E], min, max int, opts ...LenOption) *Gen[[]E] {
 	if !elem.valid() {
 		panic("assay: Slice requires non-nil element *Gen")
 	}
-	dist := resolveLenOptions("Slice", opts)
-	if min < 0 || max < min {
-		panic("assay: Slice requires 0 <= min <= max")
-	}
+	dist := resolveCollectionBounds("Slice", min, max, opts)
 	if max == 0 {
 		return newGen(func(*T) []E { return []E{} })
 	}
@@ -632,10 +645,7 @@ func DepSlice[E any](elemFn func(*T, []E) E, min, max int, opts ...LenOption) *G
 	if elemFn == nil {
 		panic("assay: DepSlice requires non-nil element callback")
 	}
-	dist := resolveLenOptions("DepSlice", opts)
-	if min < 0 || max < min {
-		panic("assay: DepSlice requires 0 <= min <= max")
-	}
+	dist := resolveCollectionBounds("DepSlice", min, max, opts)
 	if max == 0 {
 		return newGen(func(*T) []E { return []E{} })
 	}
@@ -683,10 +693,7 @@ func buildUniqueSliceGen[E any, K comparable](
 	if !elem.valid() {
 		panic("assay: " + caller + " requires non-nil element *Gen")
 	}
-	dist := resolveLenOptions(caller, opts)
-	if min < 0 || max < min {
-		panic("assay: " + caller + " requires 0 <= min <= max")
-	}
+	dist := resolveCollectionBounds(caller, min, max, opts)
 	if max == 0 {
 		return newGen(func(*T) []E { return []E{} })
 	}
@@ -726,10 +733,7 @@ func MapOf[K comparable, V any](k *Gen[K], v *Gen[V], min, max int, opts ...LenO
 	if !v.valid() {
 		panic("assay: MapOf requires non-nil value *Gen")
 	}
-	dist := resolveLenOptions("MapOf", opts)
-	if min < 0 || max < min {
-		panic("assay: MapOf requires 0 <= min <= max")
-	}
+	dist := resolveCollectionBounds("MapOf", min, max, opts)
 	if max == 0 {
 		return newGen(func(*T) map[K]V { return make(map[K]V) })
 	}
@@ -801,10 +805,7 @@ func drawPartialPermFromBase[E any](t *T, base []E, k int, permGroup uint32) []E
 // min == 1. Panics if min < 0 || max < min || max > len(items) or on any nil
 // option.
 func PermSlice[E any](items []E, min, max int, opts ...LenOption) *Gen[[]E] {
-	dist := resolveLenOptions("PermSlice", opts)
-	if min < 0 || max < min || max > len(items) {
-		panic("assay: PermSlice requires 0 <= min <= max <= len(items)")
-	}
+	dist := resolveSubpoolBounds("PermSlice", len(items), min, max, opts)
 	base := slices.Clone(items)
 	n := len(base)
 	if max == 0 {
@@ -829,10 +830,7 @@ func PermSlice[E any](items []E, min, max int, opts ...LenOption) *Gen[[]E] {
 // items[:min]. Panics if min < 0 || max < min || max > len(items) or on any nil
 // option.
 func Subslice[E any](items []E, min, max int, opts ...LenOption) *Gen[[]E] {
-	dist := resolveLenOptions("Subslice", opts)
-	if min < 0 || max < min || max > len(items) {
-		panic("assay: Subslice requires 0 <= min <= max <= len(items)")
-	}
+	dist := resolveSubpoolBounds("Subslice", len(items), min, max, opts)
 	base := slices.Clone(items)
 	n := len(base)
 	if max == 0 {
@@ -999,7 +997,11 @@ func Deferred[V any](fn func() *Gen[V], opts ...DeferredOption) *Gen[V] {
 	if fn == nil {
 		panic("assay: Deferred requires non-nil callback")
 	}
-	cfg := resolveDeferredOptions("Deferred", opts)
+	return newDeferredGen("Deferred", fn, opts)
+}
+
+func newDeferredGen[V any](caller string, fn func() *Gen[V], opts []DeferredOption) *Gen[V] {
+	cfg := resolveDeferredOptions(caller, opts)
 	_, defOrigin := captureLayerOrigin("")
 	var defStackHash uint64
 	if defOrigin.ctorTrialAnchor != 0 {
@@ -1051,10 +1053,9 @@ func Recursive[V any](fn func(self *Gen[V]) *Gen[V], opts ...DeferredOption) *Ge
 	if fn == nil {
 		panic("assay: Recursive requires non-nil callback")
 	}
-	_ = resolveDeferredOptions("Recursive", opts)
 	var self *Gen[V]
-	self = Deferred(func() *Gen[V] {
+	self = newDeferredGen("Recursive", func() *Gen[V] {
 		return fn(self)
-	}, opts...)
+	}, opts)
 	return self
 }

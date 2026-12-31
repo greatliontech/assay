@@ -2,6 +2,7 @@ package assay
 
 import (
 	"math"
+	"math/bits"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -29,24 +30,22 @@ func newFuzzDecoder(data []byte) fuzzDecoder {
 }
 
 func minByteWidth(span uint64) int {
-	switch {
-	case span <= 0xFF:
-		return 1
-	case span <= 0xFFFF:
-		return 2
-	case span <= 0xFFFFFF:
-		return 3
-	case span <= 0xFFFFFFFF:
-		return 4
-	case span <= 0xFFFFFFFFFF:
-		return 5
-	case span <= 0xFFFFFFFFFFFF:
-		return 6
-	case span <= 0xFFFFFFFFFFFFFF:
-		return 7
-	default:
-		return 8
+	return (max(1, bits.Len64(span)) + 7) / 8
+}
+
+func singletonBytes(n int, b byte) []byte {
+	out := make([]byte, n)
+	for i := range out {
+		out[i] = b
 	}
+	return out
+}
+
+func singletonRunes(n int, r rune) string {
+	if n == 0 {
+		return ""
+	}
+	return strings.Repeat(string(r), n)
 }
 
 func readLEWidth(b []byte) uint64 {
@@ -92,49 +91,15 @@ func (f *fuzzDecoder) chooseBool(p float64) bool {
 	return (raw & 1) == 1
 }
 
-func (f *fuzzDecoder) chooseChoice(weights []uint32, firstPos, recDepth, maxRecDepth int) uint64 {
-	var firstWt, otherTotal uint64
-	posArms := 0
-	for i, wt := range weights {
-		if wt == 0 {
-			continue
+func (f *fuzzDecoder) chooseChoice(weights []uint32, recDepth, maxRecDepth int) uint64 {
+	arm, _ := choicetree.SelectWeightedChoiceArm(weights, recDepth, maxRecDepth, nil, func(total uint64) uint64 {
+		raw, ok := f.drawTailRaw(minByteWidth(total - 1))
+		if !ok {
+			return 0
 		}
-		posArms++
-		if i == firstPos {
-			firstWt = uint64(wt)
-		} else {
-			otherTotal += uint64(wt)
-		}
-	}
-	if posArms == 0 {
-		return 0
-	}
-	if posArms == 1 || (recDepth > 0 && maxRecDepth > 0 && recDepth >= maxRecDepth) {
-		return uint64(firstPos)
-	}
-	effFirst, otherScale := choicetree.RecursionEffectiveWeights(firstWt, otherTotal, recDepth, maxRecDepth)
-	total := effFirst + otherScale*otherTotal
-	raw, ok := f.drawTailRaw(minByteWidth(total - 1))
-	if !ok {
-		return uint64(firstPos)
-	}
-	target := raw % total
-	var acc, picked uint64
-	for i, wt := range weights {
-		if wt == 0 {
-			continue
-		}
-		eff := otherScale * uint64(wt)
-		if i == firstPos {
-			eff = effFirst
-		}
-		acc += eff
-		if target < acc {
-			picked = uint64(i)
-			break
-		}
-	}
-	return picked
+		return raw % total
+	})
+	return uint64(arm)
 }
 
 func (f *fuzzDecoder) choosePermDigit(maxDigit int64) int64 {
@@ -193,14 +158,7 @@ func (f *fuzzDecoder) chooseInt(minV, maxV, target int64) int64 {
 
 func (f *fuzzDecoder) chooseBytes(minBytes, maxBytes int, alpha ir.ByteAlphabet) []byte {
 	if minBytes == maxBytes && (minBytes == 0 || alpha.Len() == 1) {
-		out := make([]byte, minBytes)
-		if minBytes > 0 {
-			tgt := alpha.Target()
-			for i := range out {
-				out[i] = tgt
-			}
-		}
-		return out
+		return singletonBytes(minBytes, alpha.Target())
 	}
 	n := f.chooseLen(minBytes, maxBytes)
 	out := make([]byte, n)
@@ -239,10 +197,7 @@ func (f *fuzzDecoder) chooseSingleRuneFromHead(alpha ir.RuneAlphabet, elemW int)
 
 func (f *fuzzDecoder) chooseRunes(minRunes, maxRunes int, alpha ir.RuneAlphabet) string {
 	if minRunes == maxRunes && (minRunes == 0 || alpha.Len() == 1) {
-		if minRunes == 0 {
-			return ""
-		}
-		return strings.Repeat(string(alpha.Target()), minRunes)
+		return singletonRunes(minRunes, alpha.Target())
 	}
 	n := f.chooseLen(minRunes, maxRunes)
 	if n == 0 {

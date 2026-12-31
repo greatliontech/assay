@@ -530,16 +530,8 @@ func testIntGen(minV, maxV, target int64) *Gen[int64] {
 	return Range(minV, maxV, ShrinkTo(target))
 }
 
-func testUniformIntGen(minV, maxV int64) *Gen[int64] {
-	return Range(minV, maxV, Uniform())
-}
-
 func testUintGen(minV, maxV uint64) *Gen[uint64] {
 	return Range(minV, maxV)
-}
-
-func testUniformUintGen(minV, maxV uint64) *Gen[uint64] {
-	return Range(minV, maxV, Uniform())
 }
 
 func testFloat32Gen(flags ir.FloatFlags, minR, maxR uint64, dist choicetree.NumDist) *Gen[float32] {
@@ -552,26 +544,6 @@ func testFloat64Gen(flags ir.FloatFlags, minR, maxR uint64, dist choicetree.NumD
 	return Custom(func(t *T) float64 {
 		return t.chooseFloat64(flags, minR, maxR, dist)
 	})
-}
-
-func testSampleIdxGen(n int) *Gen[uint64] {
-	vals := make([]uint64, n)
-	for i := range vals {
-		vals[i] = uint64(i)
-	}
-	return Sample(vals...)
-}
-
-func testBranchGen[V any](weights []uint32, arms []*Gen[V]) *Gen[V] {
-	alts := make([]WeightedAlt[V], len(arms))
-	for i, g := range arms {
-		alts[i] = Alt(weights[i], g)
-	}
-	return Weighted(alts...)
-}
-
-func testSliceIntGen(minL, maxL int, elem *Gen[int64]) *Gen[[]int64] {
-	return Slice(elem, minL, maxL)
 }
 
 func testBytesGen(minB, maxB int, alpha *ir.ByteAlphabet) *Gen[[]byte] {
@@ -626,7 +598,14 @@ type genContractSpec[V any] struct {
 }
 
 func sameEvent(a, b ir.Event) bool {
-	return ir.EqualEvents([]ir.Event{a}, []ir.Event{b})
+	return a.Kind == b.Kind &&
+		a.SpanKind == b.SpanKind &&
+		a.Tag == b.Tag &&
+		a.BoolVal == b.BoolVal &&
+		a.IntVal == b.IntVal &&
+		a.UintVal == b.UintVal &&
+		a.StrVal == b.StrVal &&
+		slices.Equal(a.BytesVal, b.BytesVal)
 }
 
 func sameDrawnValue[V any](a, b V) bool {

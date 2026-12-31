@@ -537,8 +537,7 @@ func SelectWeightedChoiceArm(weights []uint32, recDepth, maxRecDepth int, allow 
 // to DefaultMaxRecDepth and clamping maxRecDepth > MaxRecDepth to MaxRecDepth)
 // whenever that arm itself is allowed. Returns (0, false) if zero positive-weight
 // arms satisfy allow.
-func SampleWeightedChoice(rng *rand.Rand, baseWeights []uint32, firstPos, recDepth, maxRecDepth int, allow func(int) bool) (uint64, bool) {
-	_ = firstPos
+func SampleWeightedChoice(rng *rand.Rand, baseWeights []uint32, recDepth, maxRecDepth int, allow func(int) bool) (uint64, bool) {
 	arm, ok := SelectWeightedChoiceArm(baseWeights, recDepth, maxRecDepth, allow, rng.Uint64N)
 	return uint64(arm), ok
 }

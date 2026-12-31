@@ -673,7 +673,7 @@ bindings {
   backend: "go"
   symbol: "github.com/greatliontech/assay/internal/choicetree.SampleWeightedChoice"
   role: BINDING_ROLE_IMPLEMENTS
-  shape_hash: "94c61ca729369d3590122269200e889af75e93713be6ee65332e6cfbf028de99"
+  shape_hash: "4bd1ae7b366bf7f7e799b6c2f354999c7c457e66d51575c28f560d391d91f0af"
 }
 
 bindings {

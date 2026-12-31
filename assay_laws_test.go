@@ -188,8 +188,8 @@ func TestRunnerDeterminismAndReplayEquivalenceLaw(t *testing.T) {
 	lo64, hi64, _ := ir.Float64RangeBounds(-20, 20, 0)
 	abB := ir.ByteRangeAlphabet('a', 'd')
 	abR := ir.CustomRuneAlphabet("abcd")
-	multiGen := testBranchGen([]uint32{1, 2}, []*Gen[int]{
-		Custom(func(at *T) int {
+	multiGen := Weighted(
+		Alt(1, Custom(func(at *T) int {
 			_ = testBoolGen(0.5).draw(at)
 			_ = testUintGen(0, 50).draw(at)
 			_ = testFloat32Gen(0, lo32, hi32, choicetree.DistBiased).draw(at)
@@ -197,11 +197,11 @@ func TestRunnerDeterminismAndReplayEquivalenceLaw(t *testing.T) {
 			_ = testBytesGen(1, 3, &abB).draw(at)
 			_ = testRunesGen(1, 3, &abR).draw(at)
 			_ = testRuneGen(&abR).draw(at)
-			_ = testSliceIntGen(2, 2, testIntGen(0, 5, 0)).draw(at) // fixed minLen == maxLen
-			xs := testSliceIntGen(1, 4, testIntGen(0, 20, 0)).draw(at)
+			_ = Slice(testIntGen(0, 5, 0), 2, 2).draw(at) // fixed minLen == maxLen
+			xs := Slice(testIntGen(0, 20, 0), 1, 4).draw(at)
 			return len(xs)
-		}),
-		Custom(func(at *T) int {
+		})),
+		Alt(2, Custom(func(at *T) int {
 			u := testUintGen(10, 60).draw(at)
 			_ = testFloat32Gen(0, lo32, hi32, choicetree.DistBiased).draw(at)
 			_ = testFloat64Gen(0, lo64, hi64, choicetree.DistBiased).draw(at)
@@ -209,10 +209,10 @@ func TestRunnerDeterminismAndReplayEquivalenceLaw(t *testing.T) {
 			_ = testRunesGen(1, 4, &abR).draw(at)
 			_ = testRuneGen(&abR).draw(at)
 			_ = testBoolGen(0.5).draw(at)
-			xs := testSliceIntGen(1, 4, testIntGen(0, 20, 0)).draw(at)
+			xs := Slice(testIntGen(0, 20, 0), 1, 4).draw(at)
 			return int(u) + len(xs)
-		}),
-	})
+		})),
+	)
 	multiSpy := newSpyTB(t, "TestMultiPrimShrink")
 	multiProp := func(at *T) {
 		n := multiGen.Draw(at, "multi")
@@ -508,7 +508,7 @@ func TestMakeFuzzSplitEndsLaws(t *testing.T) {
 		if fd.chooseBool(0) || !fd.chooseBool(1) {
 			t.Fatalf("endpoint chooseBool violated")
 		}
-		arm := fd.chooseChoice([]uint32{0, 2, 0, 5}, 1, 0, 16)
+		arm := fd.chooseChoice([]uint32{0, 2, 0, 5}, 0, 16)
 		if arm != 1 && arm != 3 {
 			t.Fatalf("MakeFuzz chooseChoice picked illegal arm %d", arm)
 		}
@@ -583,20 +583,20 @@ func TestMakeFuzzSplitEndsLaws(t *testing.T) {
 			wantArm = 3
 		}
 		fdChoice := newFuzzDecoder([]byte{raw})
-		if got := fdChoice.chooseChoice(sparseW, 1, 0, 16); got != wantArm {
+		if got := fdChoice.chooseChoice(sparseW, 0, 16); got != wantArm {
 			t.Fatalf("weighted chooseChoice(raw=%d) = %d, want %d", raw, got, wantArm)
 		}
 	}
 	fdChoiceWrap := newFuzzDecoder([]byte{7})
-	if fdChoiceWrap.chooseChoice(sparseW, 1, 0, 16) != 1 {
+	if fdChoiceWrap.chooseChoice(sparseW, 0, 16) != 1 {
 		t.Fatalf("weighted chooseChoice wraparound raw=7 != arm 1")
 	}
 	fdW256 := newFuzzDecoder([]byte{9, 8, 200})
-	if got256 := fdW256.chooseChoice([]uint32{128, 128}, 0, 0, 16); got256 != 1 || fdW256.tail != 2 {
+	if got256 := fdW256.chooseChoice([]uint32{128, 128}, 0, 16); got256 != 1 || fdW256.tail != 2 {
 		t.Fatalf("total=256 chooseChoice consumed %d tail bytes (got=%d), want 1 tail byte (got=1)", 3-fdW256.tail, got256)
 	}
 	fdW257 := newFuzzDecoder([]byte{9, 1, 0})
-	if got257 := fdW257.chooseChoice([]uint32{128, 129}, 0, 0, 16); got257 != 0 || fdW257.tail != 1 {
+	if got257 := fdW257.chooseChoice([]uint32{128, 129}, 0, 16); got257 != 0 || fdW257.tail != 1 {
 		t.Fatalf("total=257 chooseChoice consumed %d tail bytes (got=%d), want 2 tail bytes (got=0)", 3-fdW257.tail, got257)
 	}
 
@@ -726,11 +726,64 @@ func TestMakeFuzzSplitEndsLaws(t *testing.T) {
 	if dEmpty := fdPartialTail.choosePermDigit(1000); dEmpty != 0 {
 		t.Fatalf("empty tail PermDigit defaulted to %d, want 0", dEmpty)
 	}
+	if fdPartialTail.chooseBool(0.5) {
+		t.Fatalf("exhausted fuzzDecoder chooseBool(0.5) = true, want false")
+	}
+	if got := fdPartialTail.chooseChoice([]uint32{0, 1, 5}, 0, 16); got != 1 {
+		t.Fatalf("exhausted fuzzDecoder chooseChoice([0,1,5]) = %d, want 1", got)
+	}
+	if got := fdPartialTail.chooseChoice([]uint32{1, 1}, 0, 16); got != 0 {
+		t.Fatalf("exhausted fuzzDecoder chooseChoice([1,1]) = %d, want 0", got)
+	}
+	tgtB := asciiB.Target()
+	tgtR := customR.Target()
+	fdEmptyLaw := newFuzzDecoder([]byte{})
+	if fdEmptyLaw.chooseBool(0.5) {
+		t.Fatalf("empty seed chooseBool(0.5) = true, want false")
+	}
+	if got := fdEmptyLaw.chooseChoice([]uint32{0, 1, 5}, 0, 16); got != 1 {
+		t.Fatalf("empty seed chooseChoice([0,1,5]) = %d, want 1", got)
+	}
+	if got := fdEmptyLaw.chooseChoice([]uint32{1, 1}, 0, 16); got != 0 {
+		t.Fatalf("empty seed chooseChoice([1,1]) = %d, want 0", got)
+	}
+	if got := fdEmptyLaw.chooseBytes(3, 5, asciiB); !bytes.Equal(got, []byte{tgtB, tgtB, tgtB}) {
+		t.Fatalf("empty seed chooseBytes(3,5) = %q, want %q", got, []byte{tgtB, tgtB, tgtB})
+	}
+	if got, want := fdEmptyLaw.chooseRunes(3, 5, customR), strings.Repeat(string(tgtR), 3); got != want {
+		t.Fatalf("empty seed chooseRunes(3,5) = %q, want %q", got, want)
+	}
+	if got := fdEmptyLaw.chooseRune(customR); got != tgtR {
+		t.Fatalf("empty seed chooseRune(customR) = %U, want %U", got, tgtR)
+	}
+	fdPadBytesIn := newFuzzDecoder([]byte{'x'})
+	if got := fdPadBytesIn.chooseBytes(3, 5, asciiB); !bytes.Equal(got, []byte{'x', tgtB, tgtB}) || fdPadBytesIn.head != 1 || fdPadBytesIn.tail != 1 {
+		t.Fatalf("1B in-alphabet chooseBytes(3,5) = %q (head=%d tail=%d), want %q (1,1)",
+			got, fdPadBytesIn.head, fdPadBytesIn.tail, []byte{'x', tgtB, tgtB})
+	}
+	fdPadBytesMap := newFuzzDecoder([]byte{1})
+	wantPadBytesMap := []byte{asciiB.At(1), tgtB, tgtB}
+	if got := fdPadBytesMap.chooseBytes(3, 5, asciiB); !bytes.Equal(got, wantPadBytesMap) || fdPadBytesMap.head != 1 || fdPadBytesMap.tail != 1 {
+		t.Fatalf("1B mapped chooseBytes(3,5) = %q (head=%d tail=%d), want %q (1,1)",
+			got, fdPadBytesMap.head, fdPadBytesMap.tail, wantPadBytesMap)
+	}
+	fdPadRunesIn := newFuzzDecoder([]byte{'!'})
+	wantPadRunesIn := string([]rune{'!', tgtR, tgtR})
+	if got := fdPadRunesIn.chooseRunes(3, 5, customR); got != wantPadRunesIn || fdPadRunesIn.head != 1 || fdPadRunesIn.tail != 1 {
+		t.Fatalf("1B in-alphabet chooseRunes(3,5) = %q (head=%d tail=%d), want %q (1,1)",
+			got, fdPadRunesIn.head, fdPadRunesIn.tail, wantPadRunesIn)
+	}
+	fdPadRunesMap := newFuzzDecoder([]byte{2})
+	wantPadRunesMap := string([]rune{customR.At(2), tgtR, tgtR})
+	if got := fdPadRunesMap.chooseRunes(3, 5, customR); got != wantPadRunesMap || fdPadRunesMap.head != 1 || fdPadRunesMap.tail != 1 {
+		t.Fatalf("1B mapped chooseRunes(3,5) = %q (head=%d tail=%d), want %q (1,1)",
+			got, fdPadRunesMap.head, fdPadRunesMap.tail, wantPadRunesMap)
+	}
 	fdRecForce := newFuzzDecoder([]byte{0xff})
-	if arm1 := fdRecForce.chooseChoice([]uint32{0, 5, 0}, 1, 0, 0); arm1 != 1 || fdRecForce.tail != 1 {
+	if arm1 := fdRecForce.chooseChoice([]uint32{0, 5, 0}, 0, 0); arm1 != 1 || fdRecForce.tail != 1 {
 		t.Fatalf("1-positive-arm chooseChoice consumed tail or returned wrong arm: arm=%d tail=%d", arm1, fdRecForce.tail)
 	}
-	if armMax := fdRecForce.chooseChoice([]uint32{1, 1}, 0, 16, 16); armMax != 0 || fdRecForce.tail != 1 {
+	if armMax := fdRecForce.chooseChoice([]uint32{1, 1}, 16, 16); armMax != 0 || fdRecForce.tail != 1 {
 		t.Fatalf("recDepth==maxRecDepth chooseChoice consumed tail or returned wrong arm: arm=%d tail=%d", armMax, fdRecForce.tail)
 	}
 	// Literal 3-byte UTF-8 U+FFFD ("\uFFFD" = 0xef 0xbf 0xbd, width == 3 != 1) MUST be consumed directly
@@ -753,13 +806,13 @@ func TestMakeFuzzSplitEndsLaws(t *testing.T) {
 		u := testUintGen(0, math.MaxUint64).Draw(at, "u")
 		_ = testFloat32Gen(0, lo32, hi32, choicetree.DistBiased).Draw(at, "f32")
 		_ = testFloat64Gen(ir.FloatSubnormal, lo64, hi64, choicetree.DistBiased).Draw(at, "f64")
-		c := testSampleIdxGen(3).Draw(at, "c")
+		c := Sample[uint64](0, 1, 2).Draw(at, "c")
 		bs := testBytesGen(1, 6, &asciiB).Draw(at, "bs")
 		rs := testRunesGen(1, 6, &customR).Draw(at, "rs")
 		rn := testRuneGen(&customR).Draw(at, "rn")
 		_ = testPermDigitsGen(4).Draw(at, "perm")
 		ps := PermSlice([]int{10, 20, 30, 40}, 0, 3).Draw(at, "ps")
-		_ = testSliceIntGen(0, 5, testIntGen(0, 10, 0)).Draw(at, "sl")
+		_ = Slice(testIntGen(0, 10, 0), 0, 5).Draw(at, "sl")
 		// Recursive SpanRecursive grammar inside MakeFuzz MUST also force depth 16 termination!
 		var recFuzz *Gen[int]
 		recFuzz = Custom(func(inner *T) int {

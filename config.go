@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -388,17 +389,17 @@ func collectOverflowCallerPCs(skip, size int) []uintptr {
 	}
 }
 
-func walkStackFramesFrom(skip int, visit func(runtime.Frame) bool) {
+func captureHeapCallerPCs(skip int) []uintptr {
 	var stackBuf [64]uintptr
-	var pcs []uintptr
-	n := runtime.Callers(skip, stackBuf[:])
+	n := runtime.Callers(skip+1, stackBuf[:])
 	if n < len(stackBuf) {
-		pcs = make([]uintptr, n)
-		copy(pcs, stackBuf[:n])
-	} else {
-		pcs = collectOverflowCallerPCs(skip+1, len(stackBuf)*2)
+		return slices.Clone(stackBuf[:n])
 	}
-	frames := runtime.CallersFrames(pcs)
+	return collectOverflowCallerPCs(skip+2, len(stackBuf)*2)
+}
+
+func walkStackFramesFrom(skip int, visit func(runtime.Frame) bool) {
+	frames := runtime.CallersFrames(captureHeapCallerPCs(skip))
 	for {
 		fr, more := frames.Next()
 		if !visit(fr) {
@@ -574,10 +575,8 @@ func hashCallerPCs(pcs []uintptr) [32]byte {
 }
 
 func symbolizeInvokeStackPCs(pcs []uintptr) string {
-	cloned := make([]uintptr, len(pcs))
-	copy(cloned, pcs)
 	var stackBuilder strings.Builder
-	frames := runtime.CallersFrames(cloned)
+	frames := runtime.CallersFrames(slices.Clone(pcs))
 	for {
 		fr, more := frames.Next()
 		if !strings.HasPrefix(fr.Function, "runtime.") && !isAssayProdFrame(fr) {

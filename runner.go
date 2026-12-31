@@ -244,13 +244,7 @@ func (env *runnerEnv) executeAssayReplay(prop func(*T)) Stats {
 	if tr.outcome == outcomeFail || tr.outcome == outcomeUnexpectedGoexit {
 		stats.Checks = 1
 		env.accumulateTrialTelemetry(&stats, tr)
-		cbOutputs := invokeOnFailureCallbacks(tr.onFailure)
-		reproTok := ir.EncodeToken(ir.Token{
-			IsPrefix: tr.isPrefix,
-			Target:   env.id.targetID,
-			Events:   tr.tape.Events,
-		})
-		env.outerTB.Errorf("%s", env.renderFinalFailure(tr, cbOutputs, reproTok, 0, 0, true))
+		env.reportFinalFailure(tr, 0, 0, true)
 		return stats
 	}
 
@@ -423,26 +417,41 @@ func (agg *statefulVacuityAggregator) removeTentativeOps(tentID string, executed
 	}
 }
 
-func formatTentativeIdentity(refs []provisionalLayerRef, layers map[weak.Pointer[byte]]int) string {
+func formatDriverLineageID(n int, layerAt func(int) (cross int, ctorTrialStack string)) string {
 	var b strings.Builder
-	for i, ref := range refs {
+	for i := range n {
 		if i > 0 {
 			b.WriteString("->")
 		}
-		cross := ref.cross
-		if cross <= 0 {
-			cross = layers[ref.wp]
-		}
+		cross, stack := layerAt(i)
 		if cross > 0 {
 			b.WriteByte('I')
 			b.WriteString(strconv.Itoa(cross))
 		} else {
 			b.WriteString("S(")
-			b.WriteString(ref.origin.ctorTrialStack)
+			b.WriteString(stack)
 			b.WriteByte(')')
 		}
 	}
 	return b.String()
+}
+
+func (agg *statefulVacuityAggregator) formatLiveLayersID(layers []driverLayerID) string {
+	return formatDriverLineageID(len(layers), func(i int) (int, string) {
+		l := layers[i]
+		return agg.layers[weak.Make(l.instID)], l.origin.ctorTrialStack
+	})
+}
+
+func (agg *statefulVacuityAggregator) formatProvisionalLayersID(refs []provisionalLayerRef) string {
+	return formatDriverLineageID(len(refs), func(i int) (int, string) {
+		ref := refs[i]
+		cross := ref.cross
+		if cross == 0 {
+			cross = agg.layers[ref.wp]
+		}
+		return cross, ref.origin.ctorTrialStack
+	})
 }
 
 func (agg *statefulVacuityAggregator) refreshTentativeIdentities() {
@@ -451,7 +460,7 @@ func (agg *statefulVacuityAggregator) refreshTentativeIdentities() {
 		if !obs.requireOpsReached || len(obs.executedOps) == 0 {
 			continue
 		}
-		nextID := formatTentativeIdentity(obs.layers, agg.layers)
+		nextID := agg.formatProvisionalLayersID(obs.layers)
 		if nextID != obs.tentativeID {
 			agg.removeTentativeOps(obs.tentativeID, obs.executedOps)
 			obs.tentativeID = nextID
@@ -510,15 +519,7 @@ func (agg *statefulVacuityAggregator) recordTrial(trialAnchor uint64, isDiscarde
 			}
 		}
 		if allCross {
-			var b strings.Builder
-			for i, l := range p.layers {
-				if i > 0 {
-					b.WriteString("->")
-				}
-				b.WriteByte('I')
-				b.WriteString(strconv.Itoa(agg.layers[weak.Make(l.instID)]))
-			}
-			drvID := b.String()
+			drvID := agg.formatLiveLayersID(p.layers)
 			agg.commit(driverPhaseKey{
 				driverIdentity: drvID,
 				invokeStack:    p.invokeStack,
@@ -544,7 +545,7 @@ func (agg *statefulVacuityAggregator) recordTrial(trialAnchor uint64, isDiscarde
 			obsSpecs = p.opSpecs
 			obsExecOps = execOps
 			if len(obsExecOps) > 0 {
-				tentID = formatTentativeIdentity(refs, agg.layers)
+				tentID = agg.formatProvisionalLayersID(refs)
 				agg.addTentativeOps(tentID, obsExecOps)
 			}
 		}
@@ -568,24 +569,6 @@ func (agg *statefulVacuityAggregator) recordTrial(trialAnchor uint64, isDiscarde
 	}
 }
 
-func formatResolvedProvisionalIdentity(refs []provisionalLayerRef) string {
-	var b strings.Builder
-	for i, ref := range refs {
-		if i > 0 {
-			b.WriteString("->")
-		}
-		if ref.cross > 0 {
-			b.WriteByte('I')
-			b.WriteString(strconv.Itoa(ref.cross))
-		} else {
-			b.WriteString("S(")
-			b.WriteString(ref.origin.ctorTrialStack)
-			b.WriteByte(')')
-		}
-	}
-	return b.String()
-}
-
 func (agg *statefulVacuityAggregator) sweep(final bool) {
 	dst := agg.provisional[:0]
 	for _, obs := range agg.provisional {
@@ -606,7 +589,7 @@ func (agg *statefulVacuityAggregator) sweep(final bool) {
 			resolved = false
 		}
 		if resolved {
-			drvID := formatResolvedProvisionalIdentity(obs.layers)
+			drvID := agg.formatProvisionalLayersID(obs.layers)
 			agg.commit(driverPhaseKey{
 				driverIdentity: drvID,
 				invokeStack:    obs.invokeStack,
@@ -669,21 +652,7 @@ func (agg *statefulVacuityAggregator) snapshotReachedOps(trialAnchor uint64, lay
 		}
 	}
 	if !needsProvisionalPromotionScan {
-		var b strings.Builder
-		for i, l := range layers {
-			if i > 0 {
-				b.WriteString("->")
-			}
-			if cross := agg.layers[weak.Make(l.instID)]; cross > 0 {
-				b.WriteByte('I')
-				b.WriteString(strconv.Itoa(cross))
-			} else {
-				b.WriteString("S(")
-				b.WriteString(l.origin.ctorTrialStack)
-				b.WriteByte(')')
-			}
-		}
-		id := b.String()
+		id := agg.formatLiveLayersID(layers)
 		if st, ok := agg.committedDrivers[id]; ok && len(st.executedOps) > 0 {
 			for i, sp := range opSpecs {
 				if st.executedOps[sp.name] > 0 {
@@ -891,17 +860,15 @@ func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 	}()
 
 	for {
-		switch sess.checkNext(stats.Checks, stats.Discards) {
-		case searchStepDone:
+		step := sess.checkNext(stats.Checks, stats.Discards)
+		if step == searchStepDone {
 			stats.Exhausted = sess.tree.Exhausted()
-		case searchStepMustExhaustLimit:
+			break
+		}
+		if step == searchStepMustExhaustLimit {
 			env.outerTB.Errorf("assay: MustExhaust(%d) reached trial limit (%d checks, %d discards) before exhausting domain",
 				env.cfg.checks, stats.Checks, stats.Discards)
 			return stats
-		case searchStepReady:
-		}
-		if sess.checkNext(stats.Checks, stats.Discards) == searchStepDone {
-			break
 		}
 
 		var hintCur *shrink.ReplayCursor
@@ -1075,6 +1042,39 @@ func (env *runnerEnv) verifyFlakyReplay(events []ir.Event, wantVerdict verdictKe
 	return vr, ""
 }
 
+func (env *runnerEnv) reportFinalFailure(tr trialResult, checkNum, shrinkTrials int, isReplay bool) {
+	env.outerTB.Helper()
+	cbOutputs := invokeOnFailureCallbacks(tr.onFailure)
+	reproTok := ir.EncodeToken(ir.Token{
+		IsPrefix: tr.isPrefix,
+		Target:   env.id.targetID,
+		Events:   tr.tape.Events,
+	})
+	env.outerTB.Errorf("%s", env.renderFinalFailure(tr, cbOutputs, reproTok, checkNum, shrinkTrials, isReplay))
+}
+
+func (env *runnerEnv) runAdaptiveShrink(initial shrink.Tape, cfg shrink.Config, wantVerdict verdictKey, prop func(*T)) shrink.Result {
+	return shrink.Shrink(initial, cfg, func(cand shrink.Tape) shrink.EvalResult {
+		sr := env.runOneTrial(trialSpec{
+			mode:       modeAdaptiveReplay,
+			adaptive:   shrink.NewReplayCursor(cand.Events),
+			recordMeta: true,
+		}, prop)
+		if sr.shrinkRejected || sr.contractErr != "" {
+			return shrink.EvalResult{}
+		}
+		if (sr.outcome != outcomeFail && sr.outcome != outcomeUnexpectedGoexit) || sr.verdict != wantVerdict {
+			return shrink.EvalResult{Realized: sr.tape.Events}
+		}
+		return shrink.EvalResult{
+			Accepted:     true,
+			Recorded:     sr.tape,
+			Discarded:    sr.wasDiscarded,
+			DiscardTaint: sr.discardTaint,
+		}
+	})
+}
+
 func (env *runnerEnv) handleSearchFailure(stats *Stats, orig trialResult, prop func(*T)) {
 	env.outerTB.Helper()
 	checkNum := stats.Checks
@@ -1086,13 +1086,7 @@ func (env *runnerEnv) handleSearchFailure(stats *Stats, orig trialResult, prop f
 			env.outerTB.Errorf("assay: healthcheck flaky-replay failed: %s", flakyMsg)
 			return
 		}
-		cbOutputs := invokeOnFailureCallbacks(vr.onFailure)
-		reproTok := ir.EncodeToken(ir.Token{
-			IsPrefix: vr.isPrefix,
-			Target:   env.id.targetID,
-			Events:   vr.tape.Events,
-		})
-		env.outerTB.Errorf("%s", env.renderFinalFailure(vr, cbOutputs, reproTok, checkNum, 0, false))
+		env.reportFinalFailure(vr, checkNum, 0, false)
 		return
 	}
 
@@ -1112,27 +1106,7 @@ func (env *runnerEnv) handleSearchFailure(stats *Stats, orig trialResult, prop f
 			_, _ = fmt.Fprintf(env.outerTB.Output(), "assay: shrink accepted candidate (%d events, digest=%x)\n", len(best.Events), best.Digest())
 		}
 	}
-	shrinkRes := shrink.Shrink(orig.tape, shrinkCfg, func(cand shrink.Tape) shrink.EvalResult {
-		sr := env.runOneTrial(trialSpec{
-			mode:         modeAdaptiveReplay,
-			adaptive:     shrink.NewReplayCursor(cand.Events),
-			recordMeta:   true,
-			swarmEnabled: false,
-			captureDraws: false,
-		}, prop)
-		if sr.shrinkRejected || sr.contractErr != "" {
-			return shrink.EvalResult{}
-		}
-		if (sr.outcome != outcomeFail && sr.outcome != outcomeUnexpectedGoexit) || sr.verdict != orig.verdict {
-			return shrink.EvalResult{Realized: sr.tape.Events}
-		}
-		return shrink.EvalResult{
-			Accepted:     true,
-			Recorded:     sr.tape,
-			Discarded:    sr.wasDiscarded,
-			DiscardTaint: sr.discardTaint,
-		}
-	})
+	shrinkRes := env.runAdaptiveShrink(orig.tape, shrinkCfg, orig.verdict, prop)
 	stats.ShrinkTrials = shrinkRes.Trials
 
 	// Post-shrink verification replay combined with final Go drawn-value capture.
@@ -1141,13 +1115,7 @@ func (env *runnerEnv) handleSearchFailure(stats *Stats, orig trialResult, prop f
 		env.outerTB.Errorf("assay: healthcheck flaky-replay failed after shrinking: %s", flakyMsg)
 		return
 	}
-	cbOutputs := invokeOnFailureCallbacks(vr.onFailure)
-	reproTok := ir.EncodeToken(ir.Token{
-		IsPrefix: vr.isPrefix,
-		Target:   env.id.targetID,
-		Events:   vr.tape.Events,
-	})
-	env.outerTB.Errorf("%s", env.renderFinalFailure(vr, cbOutputs, reproTok, checkNum, shrinkRes.Trials, false))
+	env.reportFinalFailure(vr, checkNum, shrinkRes.Trials, false)
 }
 
 // AssertShrinks searches for a non-minimal counterexample drawn from gen
@@ -1202,15 +1170,13 @@ func AssertShrinks[V any](t TB, gen *Gen[V], fault func(V) bool, minimal func(V)
 	foundWitness := false
 
 	for !foundWitness {
-		switch sess.checkNext(checks, discards) {
-		case searchStepDone:
-		case searchStepMustExhaustLimit:
+		step := sess.checkNext(checks, discards)
+		if step == searchStepDone {
+			break
+		}
+		if step == searchStepMustExhaustLimit {
 			t.Errorf("assay: AssertShrinks MustExhaust(%d) reached trial limit before exhausting domain", cfg.checks)
 			return
-		case searchStepReady:
-		}
-		if sess.checkNext(checks, discards) == searchStepDone {
-			break
 		}
 
 		trialNum := sess.trialIdx + 1
@@ -1285,29 +1251,11 @@ func AssertShrinks[V any](t TB, gen *Gen[V], fault func(V) bool, minimal func(V)
 			_, _ = fmt.Fprintf(t.Output(), "assay: AssertShrinks accepted shrink candidate (%d events)\n", len(best.Events))
 		}
 	}
-	shrinkRes := shrink.Shrink(witnessTape, asShrinkCfg, func(cand shrink.Tape) shrink.EvalResult {
-		sr := env.runOneTrial(trialSpec{
-			mode:       modeAdaptiveReplay,
-			adaptive:   shrink.NewReplayCursor(cand.Events),
-			recordMeta: true,
-		}, func(at *T) {
-			v := gen.Draw(at, "value")
-			if !at.Failed() && fault(v) {
-				at.Verdict(witnessVerdict)
-				at.FailNow()
-			}
-		})
-		if sr.shrinkRejected || sr.contractErr != "" {
-			return shrink.EvalResult{}
-		}
-		if (sr.outcome != outcomeFail && sr.outcome != outcomeUnexpectedGoexit) || sr.verdict != wantVerdict {
-			return shrink.EvalResult{Realized: sr.tape.Events}
-		}
-		return shrink.EvalResult{
-			Accepted:     true,
-			Recorded:     sr.tape,
-			Discarded:    sr.wasDiscarded,
-			DiscardTaint: sr.discardTaint,
+	shrinkRes := env.runAdaptiveShrink(witnessTape, asShrinkCfg, wantVerdict, func(at *T) {
+		v := gen.Draw(at, "value")
+		if !at.Failed() && fault(v) {
+			at.Verdict(witnessVerdict)
+			at.FailNow()
 		}
 	})
 

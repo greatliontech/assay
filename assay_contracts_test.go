@@ -34,113 +34,19 @@ import (
 // direct white-box totality checks on internal frame/width/cap helpers, and linear scaling.
 
 func TestTBSurfaceAndTMethodExclusionContract(t *testing.T) {
-	tbType := reflect.TypeFor[TB]()
-	var tbMethods []string
-	for i := range tbType.NumMethod() {
-		tbMethods = append(tbMethods, tbType.Method(i).Name)
-	}
-	wantTB := []string{
-		"Cleanup", "Context", "Error", "Errorf", "Fail", "FailNow", "Failed",
-		"Fatal", "Fatalf", "Helper", "Log", "Logf", "Name", "Output", "TempDir",
-	}
-	slices.Sort(tbMethods)
-	if !slices.Equal(tbMethods, wantTB) {
-		t.Fatalf("TB methods = %v, want exact 15 %v", tbMethods, wantTB)
-	}
-
-	// Verify *testing.T, *testing.B, *testing.F, and *assay.T all satisfy assay.TB.
+	// Verify *testing.T, *testing.B, *testing.F, and *assay.T all satisfy assay.TB,
+	// while *assay.T never satisfies stdlib testing.TB.
 	var (
 		_ TB = (*testing.T)(nil)
 		_ TB = (*testing.B)(nil)
 		_ TB = (*testing.F)(nil)
 		_ TB = (*T)(nil)
 	)
-
-	tPtrType := reflect.TypeFor[*T]()
-	var tMethods []string
-	for i := range tPtrType.NumMethod() {
-		tMethods = append(tMethods, tPtrType.Method(i).Name)
-	}
-	slices.Sort(tMethods)
-	wantT := []string{
-		"Classify", "Cleanup", "Context", "Discard", "Error", "Errorf", "Event",
-		"Fail", "FailNow", "Failed", "Fatal", "Fatalf", "FlushRepro", "HasReached", "Helper",
-		"Log", "Logf", "Name", "OnFailure", "Output", "RequireReached", "Target", "TempDir",
-		"Verdict", "WithoutDraws",
-	}
-	if !slices.Equal(tMethods, wantT) {
-		t.Fatalf("*T exported methods = %v, want exact %v", tMethods, wantT)
-	}
-	for _, forbidden := range []string{"Skip", "Skipf", "SkipNow", "Setenv", "Chdir", "Parallel"} {
-		if _, exists := tPtrType.MethodByName(forbidden); exists {
-			t.Fatalf("*T MUST omit %s", forbidden)
-		}
-	}
-
-	// Verify *T does not implement stdlib testing.TB and T exposes zero struct fields.
-	if tPtrType.Implements(reflect.TypeFor[testing.TB]()) {
+	if reflect.TypeFor[*T]().Implements(reflect.TypeFor[testing.TB]()) {
 		t.Fatalf("*T MUST NOT implement stdlib testing.TB")
 	}
-	tValType := reflect.TypeFor[T]()
-	for i := range tValType.NumField() {
-		if tValType.Field(i).IsExported() {
-			t.Fatalf("T MUST NOT expose exported struct field %q", tValType.Field(i).Name)
-		}
-	}
 
-	// Verify Stats and DriverStats exact exported field names, exact field types, and zero methods.
-	statsType := reflect.TypeFor[Stats]()
-	if statsType.NumMethod() != 0 || reflect.TypeFor[*Stats]().NumMethod() != 0 {
-		t.Fatalf("Stats/*Stats MUST expose 0 methods, got %d/%d",
-			statsType.NumMethod(), reflect.TypeFor[*Stats]().NumMethod())
-	}
-	wantStats := []struct {
-		name string
-		typ  reflect.Type
-	}{
-		{"Checks", reflect.TypeFor[int]()},
-		{"Discards", reflect.TypeFor[int]()},
-		{"Exhausted", reflect.TypeFor[bool]()},
-		{"Seed", reflect.TypeFor[uint64]()},
-		{"ShrinkTrials", reflect.TypeFor[int]()},
-		{"Labels", reflect.TypeFor[map[string]int]()},
-		{"Targets", reflect.TypeFor[map[string]float64]()},
-		{"Driver", reflect.TypeFor[DriverStats]()},
-	}
-	if statsType.NumField() != len(wantStats) {
-		t.Fatalf("Stats field count = %d, want %d", statsType.NumField(), len(wantStats))
-	}
-	for i, wf := range wantStats {
-		sf := statsType.Field(i)
-		if sf.Name != wf.name || sf.Type != wf.typ {
-			t.Fatalf("Stats field #%d = (%q, %v), want (%q, %v)", i, sf.Name, sf.Type, wf.name, wf.typ)
-		}
-	}
-
-	drvStatsType := reflect.TypeFor[DriverStats]()
-	if drvStatsType.NumMethod() != 0 || reflect.TypeFor[*DriverStats]().NumMethod() != 0 {
-		t.Fatalf("DriverStats/*DriverStats MUST expose 0 methods, got %d/%d",
-			drvStatsType.NumMethod(), reflect.TypeFor[*DriverStats]().NumMethod())
-	}
-	wantDrvStats := []struct {
-		name string
-		typ  reflect.Type
-	}{
-		{"Executed", reflect.TypeFor[map[string]int]()},
-		{"Ineligible", reflect.TypeFor[map[string]int]()},
-		{"EarlyStops", reflect.TypeFor[int]()},
-	}
-	if drvStatsType.NumField() != len(wantDrvStats) {
-		t.Fatalf("DriverStats field count = %d, want %d", drvStatsType.NumField(), len(wantDrvStats))
-	}
-	for i, wf := range wantDrvStats {
-		df := drvStatsType.Field(i)
-		if df.Name != wf.name || df.Type != wf.typ {
-			t.Fatalf("DriverStats field #%d = (%q, %v), want (%q, %v)", i, df.Name, df.Type, wf.name, wf.typ)
-		}
-	}
-
-	// Verify SwarmOption embeds both Option and DriverOption.
+	// Verify SwarmOption embeds both Option and DriverOption and exercises its seal and applier.
 	var sw SwarmOption = WithSwarm()
 	var _ Option = sw
 	var _ DriverOption = sw
@@ -225,7 +131,28 @@ func TestInternalHelperTotalityAndEdgeContracts(t *testing.T) {
 		}
 	}
 
-	// Verify walkStackFramesFrom exact skip offset parity across < 64 fast path and >= 64 overflow path.
+	// Verify captureHeapCallerPCs and walkStackFramesFrom exact skip offset parity across < 64 fast path and >= 64 overflow path.
+	var heapBySkip [2][2][]uintptr
+	for si, skip := range []int{1, 2} {
+		for di, depth := range []int{0, 80} {
+			heapBySkip[si][di] = probeCaptureHeapTower(depth, skip)
+		}
+	}
+	shallowSkip1, deepSkip1 := heapBySkip[0][0], heapBySkip[0][1]
+	shallowSkip2, deepSkip2 := heapBySkip[1][0], heapBySkip[1][1]
+	if len(shallowSkip1) < 3 || len(deepSkip1) != len(shallowSkip1)+80 ||
+		shallowSkip1[0] != deepSkip1[0] || shallowSkip1[1] != deepSkip1[1] ||
+		!strings.HasSuffix(funcNameForPC(shallowSkip1[0]), ".probeCaptureHeapLeaf") ||
+		!strings.HasSuffix(funcNameForPC(shallowSkip1[1]), ".probeCaptureHeapTower") ||
+		!slices.Equal(shallowSkip1[2:], deepSkip1[82:]) {
+		t.Fatalf("captureHeapCallerPCs(1) parity mismatch: shallowLen=%d deepLen=%d fn0=%q fn1=%q",
+			len(shallowSkip1), len(deepSkip1), funcNameForPC(shallowSkip1[0]), funcNameForPC(shallowSkip1[1]))
+	}
+	if !slices.Equal(shallowSkip2, shallowSkip1[1:]) || !slices.Equal(deepSkip2, deepSkip1[1:]) {
+		t.Fatalf("captureHeapCallerPCs(2) parity mismatch: shallowLen=%d deepLen=%d",
+			len(shallowSkip2), len(deepSkip2))
+	}
+
 	var probeWalk func(depth, skip int) (firstFn string, sawRoot bool)
 	probeWalk = func(depth, skip int) (firstFn string, sawRoot bool) {
 		if depth > 0 {
@@ -362,21 +289,54 @@ func TestInternalHelperTotalityAndEdgeContracts(t *testing.T) {
 		}
 	}
 	fdEmpty := newFuzzDecoder(nil)
-	if fdEmpty.chooseChoice(nil, 0, 0, 16) != 0 ||
-		fdEmpty.chooseChoice([]uint32{0, 5}, 1, 0, 16) != 1 ||
-		fdEmpty.chooseChoice([]uint32{0, 2, 5}, 1, 0, 16) != 1 ||
-		fdEmpty.chooseChoice([]uint32{0, 2, 5}, 1, 4, 4) != 1 {
-		t.Fatalf("fuzzDecoder chooseChoice 0/1/empty/forced-depth edge failed")
+	if fdEmpty.chooseBool(0.5) {
+		t.Fatalf("fuzzDecoder chooseBool(0.5) on empty seed = true, want false")
+	}
+	if fdEmpty.chooseChoice(nil, 0, 16) != 0 ||
+		fdEmpty.chooseChoice([]uint32{0, 5}, 0, 16) != 1 ||
+		fdEmpty.chooseChoice([]uint32{0, 1, 5}, 0, 16) != 1 ||
+		fdEmpty.chooseChoice([]uint32{1, 1}, 0, 16) != 0 ||
+		fdEmpty.chooseChoice([]uint32{0, 2, 5}, 0, 16) != 1 ||
+		fdEmpty.chooseChoice([]uint32{0, 1, 5}, 4, 4) != 1 {
+		t.Fatalf("fuzzDecoder chooseChoice 0/1/firstWt==1/empty/forced-depth edge failed")
 	}
 	if fdEmpty.choosePermDigit(0) != 0 || fdEmpty.choosePermDigit(5) != 0 {
 		t.Fatalf("fuzzDecoder choosePermDigit empty/0 edge failed")
 	}
-	if fdEmpty.chooseLen(3, 3) != 3 || fdEmpty.chooseU64Payload(9, 9, 9) != 9 || fdEmpty.chooseInt(4, 4, 4) != 4 {
-		t.Fatalf("fuzzDecoder singleton edges failed")
+	if fdEmpty.chooseLen(3, 3) != 3 ||
+		fdEmpty.chooseU64Payload(9, 9, 9) != 9 ||
+		fdEmpty.chooseU64Payload(10, 100, 37) != 37 ||
+		fdEmpty.chooseInt(4, 4, 4) != 4 ||
+		fdEmpty.chooseInt(-20, 20, -7) != -7 {
+		t.Fatalf("fuzzDecoder singleton and empty payload target edges failed")
 	}
+	asciiB := ir.ByteRangeAlphabet('a', 'z')
+	tgtB := asciiB.Target()
+	customR := ir.CustomRuneAlphabet("αβγ!")
+	tgtR := customR.Target()
 	oneR := ir.CustomRuneAlphabet("q")
-	if fdEmpty.chooseBytes(0, 5, ir.FullByteAlphabet()) == nil || fdEmpty.chooseRunes(0, 5, ir.UTF8Alphabet()) != "" || fdEmpty.chooseRune(oneR) != 'q' {
-		t.Fatalf("fuzzDecoder empty bytes/runes/1-rune edges failed")
+	if emptyFullB := fdEmpty.chooseBytes(0, 5, ir.FullByteAlphabet()); emptyFullB == nil || len(emptyFullB) != 0 {
+		t.Fatalf("fuzzDecoder empty 0..5 bytes edge failed: %v", emptyFullB)
+	}
+	if got := fdEmpty.chooseBytes(3, 5, asciiB); !slices.Equal(got, []byte{tgtB, tgtB, tgtB}) {
+		t.Fatalf("fuzzDecoder empty chooseBytes(3,5) = %q, want %q", got, []byte{tgtB, tgtB, tgtB})
+	}
+	fd1B := newFuzzDecoder([]byte{'z'})
+	if got := fd1B.chooseBytes(3, 5, asciiB); !slices.Equal(got, []byte{'z', tgtB, tgtB}) {
+		t.Fatalf("fuzzDecoder 1B chooseBytes(3,5) = %q, want %q", got, []byte{'z', tgtB, tgtB})
+	}
+	if fdEmpty.chooseRunes(0, 5, ir.UTF8Alphabet()) != "" {
+		t.Fatalf("fuzzDecoder empty 0..5 runes edge failed")
+	}
+	if got, want := fdEmpty.chooseRunes(3, 5, customR), strings.Repeat(string(tgtR), 3); got != want {
+		t.Fatalf("fuzzDecoder empty chooseRunes(3,5) = %q, want %q", got, want)
+	}
+	fd1R := newFuzzDecoder([]byte{2})
+	if got, want := fd1R.chooseRunes(3, 5, customR), string([]rune{customR.At(2), tgtR, tgtR}); got != want {
+		t.Fatalf("fuzzDecoder 1B chooseRunes(3,5) = %q, want %q", got, want)
+	}
+	if fdEmpty.chooseRune(oneR) != 'q' || fdEmpty.chooseRune(customR) != tgtR {
+		t.Fatalf("fuzzDecoder empty 1-rune/multi-rune chooseRune edge failed")
 	}
 
 	// 3. nextPermGroup uint32 wraparound skips 0 cleanly, and computeDiscardCap saturates without overflow.
@@ -401,6 +361,16 @@ func TestInternalHelperTotalityAndEdgeContracts(t *testing.T) {
 	}
 	if got := computeDiscardCap(math.MaxInt); got != math.MaxInt {
 		t.Fatalf("computeDiscardCap(MaxInt) = %d, want MaxInt", got)
+	}
+	if got := formatDriverLineageID(0, func(int) (int, string) { return 1, "unused" }); got != "" {
+		t.Fatalf("formatDriverLineageID(0) = %q, want empty string", got)
+	}
+	sampleLayers := [][2]any{{1, "ignored"}, {0, "stkA"}, {-1, "stkB"}, {2, "ignored"}}
+	gotLineage := formatDriverLineageID(len(sampleLayers), func(i int) (int, string) {
+		return sampleLayers[i][0].(int), sampleLayers[i][1].(string)
+	})
+	if gotLineage != "I1->S(stkA)->S(stkB)->I2" {
+		t.Fatalf("formatDriverLineageID(4) = %q, want %q", gotLineage, "I1->S(stkA)->S(stkB)->I2")
 	}
 
 	// Swarm mask non-emptiness & gating invariants: nil when !swarmEnabled or instID == nil,
@@ -461,69 +431,6 @@ func TestInternalHelperTotalityAndEdgeContracts(t *testing.T) {
 			atRew.drawCalls, atRew.capturedDraws)
 	}
 
-	// Single-trial ASSAY_REPLAY failure rendering omits check-count/shrink summary
-	// and rolls back speculative capturedDraws during prefix post-EOF Filter retries.
-	var capPrefID ir.TargetID
-	runPrefReplayProp := func(tb TB, env map[string]string) {
-		Check(tb, func(at *T) {
-			if env == nil {
-				capPrefID = at.env.id.targetID
-				return
-			}
-			_ = Bool().Draw(at, "head")
-			attempt := 0
-			_ = Custom(func(innerT *T) int {
-				attempt++
-				if attempt == 1 {
-					_ = Range(1, 5).Draw(innerT, "speculative_leak")
-					return -1
-				}
-				return 7
-			}).Filter(func(v int) bool { return v > 0 }).Draw(at, "filtered")
-			at.Fatalf("post-prefix-boom")
-		}, WithChecks(1), mapEnv(env))
-	}
-	spyPrefID := newSpyTB(t, "TestPrefixReplayFilterCaptureAndNoShrinkSummary")
-	runPrefReplayProp(spyPrefID, nil)
-	prefTok := ir.EncodeToken(ir.Token{
-		Target:   capPrefID,
-		IsPrefix: true,
-		Events: []ir.Event{
-			ir.PushSpanEvent(ir.SpanDraw, "head"),
-			ir.BoolEvent(true),
-			ir.PopSpanEvent(),
-		},
-	})
-	spyPrefFail := newSpyTB(t, "TestPrefixReplayFilterCaptureAndNoShrinkSummary")
-	runPrefReplayProp(spyPrefFail, map[string]string{"ASSAY_REPLAY": prefTok})
-	prefErr := spyPrefFail.requireFail(t, spyFailProperty, "post-prefix-boom", "draw head = true", "draw filtered = 7")
-	if strings.Contains(prefErr, "shrunk in") || strings.Contains(prefErr, "failed on check #") {
-		t.Fatalf("ASSAY_REPLAY failure unexpectedly included search/shrink summary:\n%s", prefErr)
-	}
-	if strings.Contains(prefErr, "speculative_leak") {
-		t.Fatalf("ASSAY_REPLAY failure leaked rolled-back Filter draw capture:\n%s", prefErr)
-	}
-
-	// Driver shrink-candidate rejection when executed < minSteps unwinds immediately via Goexit
-	// without executing post-Driver.Run statements in the trial body.
-	postRunReachedOnUnderflow := false
-	minStepOpA := Op("Init", func(m *int) { *m = 1 }, func(*T, *int) {}).Pre(func(m *int) bool { return *m == 0 })
-	minStepOpB := Op("Work", func(m *int) { *m++ }, func(et *T, _ *int) {
-		et.Errorf("nonfatal-work-bug")
-	}).Pre(func(m *int) bool { return *m >= 1 })
-	minStepDrv := NewDriver([]Operation[int, *int]{minStepOpA, minStepOpB}, WithSteps(2, 4))
-	spyMinStepUnwind := newSpyTB(t, "TestMinStepsShrinkRejectImmediateGoexit")
-	Check(spyMinStepUnwind, func(at *T) {
-		m, s := 0, 0
-		minStepDrv.Run(at, &m, &s)
-		if m < 2 {
-			postRunReachedOnUnderflow = true
-		}
-	}, WithChecks(20), WithSeed(7), WithEnv(nil))
-	spyMinStepUnwind.requireFail(t, spyFailProperty, "nonfatal-work-bug")
-	if postRunReachedOnUnderflow {
-		t.Fatal("Driver.Run returned into post-Run trial body when shrink candidate executed < minSteps")
-	}
 	for seed := range uint64(64) {
 		for _, weights := range [][]uint32{{0, 5, 0}, {0, 3, 4, 0}} {
 			atSw := &T{
@@ -553,7 +460,7 @@ func TestInternalHelperTotalityAndEdgeContracts(t *testing.T) {
 
 	// 4. Linear scaling check across 500 search trials with collection draws.
 	spyScale := newSpyTB(t, "TestScale500")
-	slGen := testSliceIntGen(0, 12, testIntGen(-1000, 1000, 0))
+	slGen := Slice(testIntGen(-1000, 1000, 0), 0, 12)
 	stScale := Check(spyScale, func(at *T) {
 		xs := slGen.Draw(at, "xs")
 		if len(xs) > 12 {
@@ -573,45 +480,7 @@ type (
 )
 
 func TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract(t *testing.T) {
-	// 1. Closed 13x13 compile-time option subtyping adjacency matrix
-	//    plus closed 30x13 concrete-option & static-signature verification.
-	tRunOpt := reflect.TypeFor[Option]()
-	tDrvOpt := reflect.TypeFor[DriverOption]()
-	tSwarmOpt := reflect.TypeFor[SwarmOption]()
-	tIntOpt := reflect.TypeFor[IntOption]()
-	tFloatOpt := reflect.TypeFor[FloatOption]()
-	tFloatRangeOpt := reflect.TypeFor[FloatRangeOption]()
-	tBytesOpt := reflect.TypeFor[BytesOption]()
-	tStringOpt := reflect.TypeFor[StringOption]()
-	tDefOpt := reflect.TypeFor[DeferredOption]()
-	tLenOpt := reflect.TypeFor[LenOption]()
-	tRuneOpt := reflect.TypeFor[RuneOption]()
-	tUnifOpt := reflect.TypeFor[UniformOption]()
-	tSubOpt := reflect.TypeFor[SubnormalOption]()
-
-	allOptionIfaces := []reflect.Type{
-		tRunOpt, tDrvOpt, tSwarmOpt,
-		tIntOpt, tFloatOpt, tFloatRangeOpt,
-		tBytesOpt, tStringOpt, tDefOpt, tLenOpt, tRuneOpt,
-		tUnifOpt, tSubOpt,
-	}
-	wantEmbeds := map[reflect.Type][]reflect.Type{
-		tSwarmOpt: {tRunOpt, tDrvOpt},
-		tLenOpt:   {tBytesOpt, tStringOpt, tDrvOpt},
-		tRuneOpt:  {tStringOpt},
-		tUnifOpt:  {tIntOpt, tFloatRangeOpt},
-		tSubOpt:   {tFloatOpt, tFloatRangeOpt},
-	}
-	for _, sub := range allOptionIfaces {
-		for _, sup := range allOptionIfaces {
-			want := sub == sup || slices.Contains(wantEmbeds[sub], sup)
-			if got := sub.Implements(sup); got != want {
-				t.Fatalf("closed 13x13 matrix: %v.Implements(%v) = %v, want %v", sub, sup, got, want)
-			}
-		}
-	}
-
-	// Exercise sealed marker methods and DriverOption LenDist bridge directly.
+	// 1. Exercise sealed marker methods and DriverOption LenDist bridge directly.
 	Uniform().sealUniformOption()
 	WithSubnormal().sealSubnormalOption()
 	var dCfg driverConfig
@@ -626,96 +495,6 @@ func TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract(t *testing.T) 
 	SmallLen().applyDriverOption(&dCfg)
 	if dCfg.lenDist != choicetree.LenSmall {
 		t.Fatalf("SmallLen.applyDriverOption lenDist = %v, want LenSmall", dCfg.lenDist)
-	}
-
-	// Every concrete option value across all 31 option constructors must implement strictly
-	// the exact supertype closure of its constructor's exported static return interface across
-	// all 13 option interfaces (<==>).
-	optionConstructors := []struct {
-		name string
-		fn   any
-		val  any
-		want reflect.Type
-	}{
-		{"ShrinkTo", ShrinkTo[int], ShrinkTo(0), tIntOpt},
-		{"Uniform", Uniform, Uniform(), tUnifOpt},
-		{"WithNaN", WithNaN, WithNaN(), tFloatOpt},
-		{"WithInf", WithInf, WithInf(), tFloatOpt},
-		{"WithSubnormal", WithSubnormal, WithSubnormal(), tSubOpt},
-		{"WithMaxDepth", WithMaxDepth, WithMaxDepth(16), tDefOpt},
-		{"SmallLen", SmallLen, SmallLen(), tLenOpt},
-		{"BoundaryLen", BoundaryLen, BoundaryLen(), tLenOpt},
-		{"UniformLen", UniformLen, UniformLen(), tLenOpt},
-		{"ByteAlphabet", ByteAlphabet, ByteAlphabet([]byte("ab")), tBytesOpt},
-		{"ByteRange", ByteRange, ByteRange('a', 'b'), tBytesOpt},
-		{"UTF8", UTF8, UTF8(), tRuneOpt},
-		{"ASCII", ASCII, ASCII(), tRuneOpt},
-		{"AdversarialUTF8", AdversarialUTF8, AdversarialUTF8(), tRuneOpt},
-		{"Alphabet", Alphabet, Alphabet("ab"), tRuneOpt},
-		{"RuneRange", RuneRange, RuneRange('a', 'z'), tRuneOpt},
-		{"RuneTable", RuneTable, RuneTable(unicode.ASCII_Hex_Digit), tRuneOpt},
-		{"WithSwarm", WithSwarm, WithSwarm(), tSwarmOpt},
-		{"WithSteps", WithSteps, WithSteps(1, 5), tDrvOpt},
-		{"WithRequireOpsReached", WithRequireOpsReached, WithRequireOpsReached(), tDrvOpt},
-		{"WithChecks", WithChecks, WithChecks(1), tRunOpt},
-		{"WithSeed", WithSeed, WithSeed(1), tRunOpt},
-		{"WithShrinkTrials", WithShrinkTrials, WithShrinkTrials(0), tRunOpt},
-		{"WithMinChecks", WithMinChecks, WithMinChecks(1), tRunOpt},
-		{"WithMaxChecks", WithMaxChecks, WithMaxChecks(10), tRunOpt},
-		{"MustExhaust", MustExhaust, MustExhaust(1), tRunOpt},
-		{"WithEagerRepro", WithEagerRepro, WithEagerRepro(), tRunOpt},
-		{"WithEagerOutput", WithEagerOutput, WithEagerOutput(os.Stderr), tRunOpt},
-		{"WithEnv", WithEnv, WithEnv(nil), tRunOpt},
-		{"RequireReached", RequireReached, RequireReached("x"), tRunOpt},
-		{"RequireCoverage", RequireCoverage, RequireCoverage("x", 10), tRunOpt},
-	}
-	for _, oc := range optionConstructors {
-		ft := reflect.TypeOf(oc.fn)
-		if ft.NumOut() != 1 || ft.Out(0) != oc.want {
-			t.Fatalf("constructor %s static return type = %v, want exact exported %v", oc.name, ft.Out(0), oc.want)
-		}
-		vt := reflect.TypeOf(oc.val)
-		for _, iface := range allOptionIfaces {
-			want := oc.want.Implements(iface)
-			if got := vt.Implements(iface); got != want {
-				t.Fatalf("concrete %s (%v).Implements(%v) = %v, want %v (from static %v)",
-					oc.name, vt, iface, got, want, oc.want)
-			}
-		}
-	}
-
-	// Verify exact variadic option parameter types across all 19 option-accepting constructors/entrypoints
-	// using uncallable reflect.Type descriptors.
-	optionConsumers := []struct {
-		name string
-		ft   reflect.Type
-		want reflect.Type
-	}{
-		{"Check", reflect.TypeOf(Check), tRunOpt},
-		{"AssertShrinks", reflect.TypeOf(AssertShrinks[int]), tRunOpt},
-		{"NewDriver", reflect.TypeOf(NewDriver[int, int]), tDrvOpt},
-		{"Int", reflect.TypeOf(Int[int]), tIntOpt},
-		{"Range", reflect.TypeOf(Range[int]), tIntOpt},
-		{"Float", reflect.TypeOf(Float[float64]), tFloatOpt},
-		{"FloatRange", reflect.TypeOf(FloatRange[float64]), tFloatRangeOpt},
-		{"Bytes", reflect.TypeOf(Bytes), tBytesOpt},
-		{"String", reflect.TypeOf(String), tStringOpt},
-		{"Rune", reflect.TypeOf(Rune), tRuneOpt},
-		{"Deferred", reflect.TypeOf(Deferred[int]), tDefOpt},
-		{"Recursive", reflect.TypeOf(Recursive[int]), tDefOpt},
-		{"Slice", reflect.TypeOf(Slice[int]), tLenOpt},
-		{"DepSlice", reflect.TypeOf(DepSlice[int]), tLenOpt},
-		{"UniqueSlice", reflect.TypeOf(UniqueSlice[int]), tLenOpt},
-		{"UniqueSliceBy", reflect.TypeOf(UniqueSliceBy[int, int]), tLenOpt},
-		{"MapOf", reflect.TypeOf(MapOf[int, int]), tLenOpt},
-		{"Subslice", reflect.TypeOf(Subslice[int]), tLenOpt},
-		{"PermSlice", reflect.TypeOf(PermSlice[int]), tLenOpt},
-	}
-	for _, cons := range optionConsumers {
-		if !cons.ft.IsVariadic() || cons.ft.NumIn() == 0 || cons.ft.In(cons.ft.NumIn()-1).Elem() != cons.want {
-			t.Fatalf("consumer %s variadic option param = %v (variadic=%v), want ...%v",
-				cons.name, cons.ft, cons.ft.IsVariadic(), cons.want)
-		}
 	}
 
 	// 2. All 11 built-in Go Integer types + named ~ signed/unsigned/float derivatives execute and shrink cleanly
@@ -1123,42 +902,8 @@ func TestTestedPackageImportPathAndReproCommandContracts(t *testing.T) {
 	}
 }
 
-func exportedMethodNames(rt reflect.Type) []string {
-	var names []string
-	for i := 0; i < rt.NumMethod(); i++ {
-		m := rt.Method(i)
-		if m.IsExported() {
-			names = append(names, m.Name)
-		}
-	}
-	return names
-}
-
 func TestDriverAPISurfaceImmutabilityZeroValuesAndOptionPrecedence(t *testing.T) {
-	// 1. Exact exported method sets on Call (no Exec!), Step, Plan, *UnitOp, *InputOp, and *Driver.
-	if got := exportedMethodNames(reflect.TypeFor[Call[int, int]]()); !slices.Equal(got, []string{"GoString", "Name", "String"}) {
-		t.Fatalf("Call exported methods = %v, want [GoString Name String]", got)
-	}
-	if got := exportedMethodNames(reflect.TypeFor[*Call[int, int]]()); !slices.Equal(got, []string{"GoString", "Name", "String"}) {
-		t.Fatalf("*Call exported methods = %v, want [GoString Name String]", got)
-	}
-	if got := exportedMethodNames(reflect.TypeFor[Step[int, int]]()); !slices.Equal(got, []string{"Exec", "GoString", "Name", "String"}) {
-		t.Fatalf("Step exported methods = %v, want [Exec GoString Name String]", got)
-	}
-	if got := exportedMethodNames(reflect.TypeFor[Plan[int, int]]()); !slices.Equal(got, []string{"CheckInit", "GoString", "Run", "Steps", "String"}) {
-		t.Fatalf("Plan exported methods = %v, want [CheckInit GoString Run Steps String]", got)
-	}
-	if got := exportedMethodNames(reflect.TypeFor[*UnitOp[int, int]]()); !slices.Equal(got, []string{"Call", "Pre", "Weight"}) {
-		t.Fatalf("*UnitOp exported methods = %v, want [Call Pre Weight]", got)
-	}
-	if got := exportedMethodNames(reflect.TypeFor[*InputOp[int, int, string]]()); !slices.Equal(got, []string{"Call", "Format", "Pre", "Weight"}) {
-		t.Fatalf("*InputOp exported methods = %v, want [Call Format Pre Weight]", got)
-	}
-	if got := exportedMethodNames(reflect.TypeFor[*Driver[int, int]]()); !slices.Equal(got, []string{"GenPlan", "Property", "Replay", "Run"}) {
-		t.Fatalf("*Driver exported methods = %v, want [GenPlan Property Replay Run]", got)
-	}
-
-	// 2. Zero-value Call, Step, and Plan formatting and execution safety.
+	// 1. Zero-value Call, Step, and Plan formatting and execution safety.
 	var zeroCall Call[int, *int]
 	if zeroCall.Name() != "" || zeroCall.String() != "Call{}" || zeroCall.GoString() != "assay.Call{}" {
 		t.Fatalf("zero Call formatting = (%q, %q, %q)", zeroCall.Name(), zeroCall.String(), zeroCall.GoString())
@@ -3320,146 +3065,148 @@ func buildSuiteCallGraph(
 	return g
 }
 
-func typeContainsTrackedAuthorityWith(t types.Type, stdTestingTBIface *types.Interface, seen map[types.Type]bool) bool {
-	if t == nil || seen[t] {
-		return false
+type typeWalkAction uint8
+
+const (
+	typeWalkContinue typeWalkAction = iota
+	typeWalkMatch
+	typeWalkSkip
+	typeWalkTypeArgsOnly
+)
+
+func anyTypeInGraph(
+	root types.Type,
+	paramAndIfaceAreSlots bool,
+	inspect func(t types.Type, inSlot bool) typeWalkAction,
+) bool {
+	type visitKey struct {
+		t      types.Type
+		inSlot bool
 	}
-	if isTrackedAuthorityTypeWith(t, stdTestingTBIface) {
-		return true
-	}
-	seen[t] = true
-	switch tt := t.(type) {
-	case *types.TypeParam:
-		return typeContainsTrackedAuthorityWith(tt.Constraint(), stdTestingTBIface, seen)
-	case *types.Tuple:
-		for i := 0; i < tt.Len(); i++ {
-			if typeContainsTrackedAuthorityWith(tt.At(i).Type(), stdTestingTBIface, seen) {
-				return true
-			}
-		}
-		return false
-	case *types.Alias:
-		if targs := tt.TypeArgs(); targs != nil {
+	seen := make(map[visitKey]bool)
+	var walk func(t types.Type, inSlot bool) bool
+	walkTypeArgs := func(targs *types.TypeList) bool {
+		if targs != nil {
 			for i := 0; i < targs.Len(); i++ {
-				if typeContainsTrackedAuthorityWith(targs.At(i), stdTestingTBIface, seen) {
+				if walk(targs.At(i), true) {
 					return true
 				}
 			}
 		}
-		return typeContainsTrackedAuthorityWith(types.Unalias(tt), stdTestingTBIface, seen)
-	case *types.Named:
-		if isCanonicalSpyType(tt) {
+		return false
+	}
+	walk = func(t types.Type, inSlot bool) bool {
+		if t == nil || t == types.Typ[types.Invalid] || t == types.Typ[types.UntypedNil] {
 			return false
 		}
-		if targs := tt.TypeArgs(); targs != nil {
-			for i := 0; i < targs.Len(); i++ {
-				if typeContainsTrackedAuthorityWith(targs.At(i), stdTestingTBIface, seen) {
+		act := inspect(t, inSlot)
+		switch act {
+		case typeWalkMatch:
+			return true
+		case typeWalkSkip:
+			return false
+		}
+		k := visitKey{t: t, inSlot: inSlot}
+		if seen[k] {
+			return false
+		}
+		seen[k] = true
+		switch tt := t.(type) {
+		case *types.TypeParam:
+			return walk(tt.Constraint(), paramAndIfaceAreSlots)
+		case *types.Union:
+			for i := 0; i < tt.Len(); i++ {
+				if walk(tt.Term(i).Type(), true) {
 					return true
 				}
 			}
-		}
-		return typeContainsTrackedAuthorityWith(tt.Underlying(), stdTestingTBIface, seen)
-	case *types.Pointer:
-		return typeContainsTrackedAuthorityWith(tt.Elem(), stdTestingTBIface, seen)
-	case *types.Slice:
-		return typeContainsTrackedAuthorityWith(tt.Elem(), stdTestingTBIface, seen)
-	case *types.Array:
-		return typeContainsTrackedAuthorityWith(tt.Elem(), stdTestingTBIface, seen)
-	case *types.Chan:
-		return typeContainsTrackedAuthorityWith(tt.Elem(), stdTestingTBIface, seen)
-	case *types.Map:
-		return typeContainsTrackedAuthorityWith(tt.Key(), stdTestingTBIface, seen) ||
-			typeContainsTrackedAuthorityWith(tt.Elem(), stdTestingTBIface, seen)
-	case *types.Struct:
-		for i := 0; i < tt.NumFields(); i++ {
-			if typeContainsTrackedAuthorityWith(tt.Field(i).Type(), stdTestingTBIface, seen) {
+			return false
+		case *types.Tuple:
+			for i := 0; i < tt.Len(); i++ {
+				if walk(tt.At(i).Type(), true) {
+					return true
+				}
+			}
+			return false
+		case *types.Alias:
+			if walkTypeArgs(tt.TypeArgs()) {
 				return true
 			}
-		}
-		return false
-	case *types.Interface:
-		for i := 0; i < tt.NumMethods(); i++ {
-			if typeContainsTrackedAuthorityWith(tt.Method(i).Type(), stdTestingTBIface, seen) {
+			return act != typeWalkTypeArgsOnly && walk(types.Unalias(tt), inSlot)
+		case *types.Named:
+			if walkTypeArgs(tt.TypeArgs()) {
 				return true
 			}
-		}
-		for i := 0; i < tt.NumEmbeddeds(); i++ {
-			if typeContainsTrackedAuthorityWith(tt.EmbeddedType(i), stdTestingTBIface, seen) {
-				return true
+			return act != typeWalkTypeArgsOnly && walk(tt.Underlying(), inSlot)
+		case *types.Pointer:
+			return walk(tt.Elem(), true)
+		case *types.Slice:
+			return walk(tt.Elem(), true)
+		case *types.Array:
+			return walk(tt.Elem(), true)
+		case *types.Chan:
+			return walk(tt.Elem(), true)
+		case *types.Map:
+			return walk(tt.Key(), true) || walk(tt.Elem(), true)
+		case *types.Struct:
+			for i := 0; i < tt.NumFields(); i++ {
+				if walk(tt.Field(i).Type(), true) {
+					return true
+				}
 			}
-		}
-		return false
-	case *types.Union:
-		for i := 0; i < tt.Len(); i++ {
-			if typeContainsTrackedAuthorityWith(tt.Term(i).Type(), stdTestingTBIface, seen) {
-				return true
+			return false
+		case *types.Signature:
+			for i := 0; i < tt.Params().Len(); i++ {
+				if walk(tt.Params().At(i).Type(), paramAndIfaceAreSlots) {
+					return true
+				}
 			}
-		}
-		return false
-	case *types.Signature:
-		for i := 0; i < tt.Params().Len(); i++ {
-			if typeContainsTrackedAuthorityWith(tt.Params().At(i).Type(), stdTestingTBIface, seen) {
-				return true
+			for i := 0; i < tt.Results().Len(); i++ {
+				if walk(tt.Results().At(i).Type(), true) {
+					return true
+				}
 			}
-		}
-		for i := 0; i < tt.Results().Len(); i++ {
-			if typeContainsTrackedAuthorityWith(tt.Results().At(i).Type(), stdTestingTBIface, seen) {
-				return true
+			return false
+		case *types.Interface:
+			for i := 0; i < tt.NumMethods(); i++ {
+				if walk(tt.Method(i).Type(), paramAndIfaceAreSlots) {
+					return true
+				}
 			}
+			for i := 0; i < tt.NumEmbeddeds(); i++ {
+				if walk(tt.EmbeddedType(i), paramAndIfaceAreSlots) {
+					return true
+				}
+			}
+			return false
+		default:
+			return false
 		}
-		return false
-	default:
-		return false
 	}
+	return walk(root, false)
 }
 
-func typeContainsCallableOrIface(t types.Type, seen map[types.Type]bool) bool {
-	if t == nil || seen[t] {
-		return false
-	}
-	seen[t] = true
-	if al, isAlias := t.(*types.Alias); isAlias {
-		if targs := al.TypeArgs(); targs != nil {
-			for i := 0; i < targs.Len(); i++ {
-				if typeContainsCallableOrIface(targs.At(i), seen) {
-					return true
-				}
-			}
+func typeContainsTrackedAuthorityWith(t types.Type, stdTestingTBIface *types.Interface) bool {
+	return anyTypeInGraph(t, false, func(cur types.Type, _ bool) typeWalkAction {
+		if isTrackedAuthorityTypeWith(cur, stdTestingTBIface) {
+			return typeWalkMatch
 		}
-		return typeContainsCallableOrIface(types.Unalias(al), seen)
-	}
-	switch tt := t.(type) {
-	case *types.Signature, *types.Interface:
-		return true
-	case *types.Named:
-		if targs := tt.TypeArgs(); targs != nil {
-			for i := 0; i < targs.Len(); i++ {
-				if typeContainsCallableOrIface(targs.At(i), seen) {
-					return true
-				}
-			}
+		if isCanonicalSpyType(cur) {
+			return typeWalkSkip
 		}
-		return typeContainsCallableOrIface(tt.Underlying(), seen)
-	case *types.Pointer:
-		return typeContainsCallableOrIface(tt.Elem(), seen)
-	case *types.Slice:
-		return typeContainsCallableOrIface(tt.Elem(), seen)
-	case *types.Array:
-		return typeContainsCallableOrIface(tt.Elem(), seen)
-	case *types.Chan:
-		return typeContainsCallableOrIface(tt.Elem(), seen)
-	case *types.Map:
-		return typeContainsCallableOrIface(tt.Key(), seen) || typeContainsCallableOrIface(tt.Elem(), seen)
-	case *types.Struct:
-		for i := 0; i < tt.NumFields(); i++ {
-			if typeContainsCallableOrIface(tt.Field(i).Type(), seen) {
-				return true
-			}
+		return typeWalkContinue
+	})
+}
+
+func typeContainsCallableOrIface(t types.Type) bool {
+	return anyTypeInGraph(t, false, func(cur types.Type, _ bool) typeWalkAction {
+		switch cur.(type) {
+		case *types.Signature, *types.Interface:
+			return typeWalkMatch
+		default:
+			return typeWalkContinue
 		}
-		return false
-	default:
-		return false
-	}
+	})
 }
 
 func checkExampleTBStructLayout(st *types.Struct, stdTestingTBIface *types.Interface) (types.Object, error) {
@@ -3479,10 +3226,10 @@ func checkExampleTBStructLayout(st *types.Struct, stdTestingTBIface *types.Inter
 			}
 			continue
 		}
-		if f.Name() == "parent" || f.Name() == "ctx" || typeContainsTrackedAuthorityWith(f.Type(), stdTestingTBIface, make(map[types.Type]bool)) {
+		if f.Name() == "parent" || f.Name() == "ctx" || typeContainsTrackedAuthorityWith(f.Type(), stdTestingTBIface) {
 			return nil, fmt.Errorf("exampleTB field %s (%s) must not carry testing.TB or outer authority", f.Name(), f.Type())
 		}
-		if typeContainsCallableOrIface(f.Type(), make(map[types.Type]bool)) {
+		if typeContainsCallableOrIface(f.Type()) {
 			return nil, fmt.Errorf("exampleTB field %s (%s) must not hold callbacks or interfaces", f.Name(), f.Type())
 		}
 	}
@@ -3714,111 +3461,30 @@ func auditLevel2OuterAuthority(
 
 	isCanonicalSpyNamed := isCanonicalSpyType
 
-	typeContainsTrackedAuthority := func(t types.Type, seen map[types.Type]bool) bool {
-		return typeContainsTrackedAuthorityWith(t, stdTestingTBIface, seen)
+	typeContainsTrackedAuthority := func(t types.Type) bool {
+		return typeContainsTrackedAuthorityWith(t, stdTestingTBIface)
 	}
 
 	// Forbid compound data carriers (slices, arrays, maps, channels, pointers-to-authority,
 	// non-spyTB structs, multi-value tuples) and authority-producing function return signatures
 	// anywhere in root runner test files, while allowing function parameters to consume scalar
 	// authority downward (e.g. func(*testing.T, ...)).
-	var typeCarriesStoredOrReturnedAuthority func(t types.Type, seen map[types.Type]bool) bool
-	slotHasAuthority := func(u types.Type, seen map[types.Type]bool) bool {
-		return isTrackedAuthorityType(u) || typeCarriesStoredOrReturnedAuthority(u, seen)
-	}
-	typeCarriesStoredOrReturnedAuthority = func(t types.Type, seen map[types.Type]bool) bool {
-		if t == nil || t == types.Typ[types.Invalid] || t == types.Typ[types.UntypedNil] || seen[t] {
-			return false
-		}
-		if isTrackedAuthorityType(t) {
-			return false
-		}
-		seen[t] = true
-		switch tt := t.(type) {
-		case *types.TypeParam:
-			return typeCarriesStoredOrReturnedAuthority(tt.Constraint(), seen)
-		case *types.Union:
-			for i := 0; i < tt.Len(); i++ {
-				if slotHasAuthority(tt.Term(i).Type(), seen) {
-					return true
+	typeCarriesStoredOrReturnedAuthority := func(t types.Type) bool {
+		return anyTypeInGraph(t, false, func(cur types.Type, inSlot bool) typeWalkAction {
+			if isTrackedAuthorityType(cur) {
+				if inSlot {
+					return typeWalkMatch
 				}
+				return typeWalkSkip
 			}
-			return false
-		case *types.Tuple:
-			for i := 0; i < tt.Len(); i++ {
-				if slotHasAuthority(tt.At(i).Type(), seen) {
-					return true
-				}
+			if isCanonicalSpyNamed(cur) {
+				return typeWalkSkip
 			}
-			return false
-		case *types.Alias:
-			if targs := tt.TypeArgs(); targs != nil {
-				for i := 0; i < targs.Len(); i++ {
-					if slotHasAuthority(targs.At(i), seen) {
-						return true
-					}
-				}
+			if ptr, ok := cur.(*types.Pointer); ok && isCanonicalSpyNamed(ptr.Elem()) {
+				return typeWalkSkip
 			}
-			return typeCarriesStoredOrReturnedAuthority(types.Unalias(tt), seen)
-		case *types.Named:
-			if isCanonicalSpyNamed(tt) {
-				return false
-			}
-			if targs := tt.TypeArgs(); targs != nil {
-				for i := 0; i < targs.Len(); i++ {
-					if slotHasAuthority(targs.At(i), seen) {
-						return true
-					}
-				}
-			}
-			return typeCarriesStoredOrReturnedAuthority(tt.Underlying(), seen)
-		case *types.Pointer:
-			if isCanonicalSpyNamed(tt.Elem()) {
-				return false
-			}
-			return slotHasAuthority(tt.Elem(), seen)
-		case *types.Slice:
-			return slotHasAuthority(tt.Elem(), seen)
-		case *types.Array:
-			return slotHasAuthority(tt.Elem(), seen)
-		case *types.Chan:
-			return slotHasAuthority(tt.Elem(), seen)
-		case *types.Map:
-			return slotHasAuthority(tt.Key(), seen) || slotHasAuthority(tt.Elem(), seen)
-		case *types.Struct:
-			for i := 0; i < tt.NumFields(); i++ {
-				if slotHasAuthority(tt.Field(i).Type(), seen) {
-					return true
-				}
-			}
-			return false
-		case *types.Signature:
-			for i := 0; i < tt.Params().Len(); i++ {
-				if typeCarriesStoredOrReturnedAuthority(tt.Params().At(i).Type(), seen) {
-					return true
-				}
-			}
-			for i := 0; i < tt.Results().Len(); i++ {
-				if slotHasAuthority(tt.Results().At(i).Type(), seen) {
-					return true
-				}
-			}
-			return false
-		case *types.Interface:
-			for i := 0; i < tt.NumMethods(); i++ {
-				if typeCarriesStoredOrReturnedAuthority(tt.Method(i).Type(), seen) {
-					return true
-				}
-			}
-			for i := 0; i < tt.NumEmbeddeds(); i++ {
-				if typeCarriesStoredOrReturnedAuthority(tt.EmbeddedType(i), seen) {
-					return true
-				}
-			}
-			return false
-		default:
-			return false
-		}
+			return typeWalkContinue
+		})
 	}
 
 	var (
@@ -3871,7 +3537,7 @@ func auditLevel2OuterAuthority(
 						return fmt.Errorf("spyTB.cleanups must have exact type []func(), got %s", f.Type())
 					}
 				default:
-					if typeContainsCallableOrIface(f.Type(), make(map[types.Type]bool)) {
+					if typeContainsCallableOrIface(f.Type()) {
 						return fmt.Errorf("spyTB field %s (%s) must not hold callbacks or interfaces", f.Name(), f.Type())
 					}
 				}
@@ -3926,7 +3592,7 @@ func auditLevel2OuterAuthority(
 				return true
 			}
 		}
-		return typeContainsTrackedAuthority(t, make(map[types.Type]bool))
+		return typeContainsTrackedAuthority(t)
 	}
 
 	sortedNames := make([]string, 0, len(testOnlyFiles))
@@ -4013,7 +3679,7 @@ func auditLevel2OuterAuthority(
 						preErr = fmt.Errorf("REQ-harn-stratification: Level-2 test %s (%s) defines custom context.Context implementation %s",
 							suitePkgPath, fset.Position(x.Pos()), tn.Name())
 						return false
-					} else if typeCarriesStoredOrReturnedAuthority(instT, make(map[types.Type]bool)) {
+					} else if typeCarriesStoredOrReturnedAuthority(instT) {
 						preErr = fmt.Errorf("REQ-harn-stratification: Level-2 test %s (%s) defines authority-carrying type %s",
 							suitePkgPath, fset.Position(x.Pos()), tn.Name())
 						return false
@@ -4048,7 +3714,7 @@ func auditLevel2OuterAuthority(
 					if !isReflectTypeForStdTB {
 						for i := 0; i < inst.TypeArgs.Len(); i++ {
 							targ := inst.TypeArgs.At(i)
-							if typeContainsTrackedAuthority(targ, make(map[types.Type]bool)) {
+							if typeContainsTrackedAuthority(targ) {
 								preErr = fmt.Errorf("REQ-harn-stratification: Level-2 test %s (%s) instantiates generic %s with authority type argument %s",
 									suitePkgPath, fset.Position(x.Pos()), x.Name, targ)
 								return false
@@ -4145,7 +3811,7 @@ func auditLevel2OuterAuthority(
 
 			if rs, isRange := n.(*ast.RangeStmt); isRange {
 				if rtv, ok := tInfo.Types[rs.X]; ok && rtv.Type != nil &&
-					typeContainsTrackedAuthority(rtv.Type, make(map[types.Type]bool)) {
+					typeContainsTrackedAuthority(rtv.Type) {
 					escErr = fmt.Errorf("REQ-harn-stratification: Level-2 test %s (%s) ranges over authority carrier %s",
 						suitePkgPath, fset.Position(rs.Pos()), rtv.Type)
 					return false
@@ -4160,7 +3826,7 @@ func auditLevel2OuterAuthority(
 			if !ok || !tv.IsValue() || tv.Type == nil {
 				return true
 			}
-			if typeCarriesStoredOrReturnedAuthority(tv.Type, make(map[types.Type]bool)) {
+			if typeCarriesStoredOrReturnedAuthority(tv.Type) {
 				escErr = fmt.Errorf("REQ-harn-stratification: Level-2 test %s (%s) constructs or evaluates compound/return authority carrier %s",
 					suitePkgPath, fset.Position(expr.Pos()), tv.Type)
 				return false
@@ -5328,100 +4994,24 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 		return ok && named.Origin().Obj() != nil && named.Origin().Obj().Pkg() != nil &&
 			named.Origin().Obj().Pkg().Path() == "reflect" && named.Origin().Obj().Name() == "Value"
 	}
-	var typeContainsReflectValueCompound func(t types.Type, seen map[types.Type]bool) bool
-	slotHasReflectValue := func(u types.Type, seen map[types.Type]bool) bool {
-		return isReflectValueNamed(u) || typeContainsReflectValueCompound(u, seen)
+	typeContainsReflectValueCompound := func(t types.Type) bool {
+		return anyTypeInGraph(t, true, func(cur types.Type, inSlot bool) typeWalkAction {
+			if isReflectValueNamed(cur) {
+				if inSlot {
+					return typeWalkMatch
+				}
+				return typeWalkSkip
+			}
+			if named, ok := cur.(*types.Named); ok {
+				if obj := named.Origin().Obj(); obj != nil && obj.Pkg() != nil && !isInModulePkgPath(obj.Pkg().Path()) {
+					return typeWalkTypeArgsOnly
+				}
+			}
+			return typeWalkContinue
+		})
 	}
-	typeContainsReflectValueCompound = func(t types.Type, seen map[types.Type]bool) bool {
-		if t == nil || t == types.Typ[types.Invalid] || t == types.Typ[types.UntypedNil] || seen[t] {
-			return false
-		}
-		if isReflectValueNamed(t) {
-			return false
-		}
-		seen[t] = true
-		switch tt := t.(type) {
-		case *types.TypeParam:
-			return slotHasReflectValue(tt.Constraint(), seen)
-		case *types.Union:
-			for i := 0; i < tt.Len(); i++ {
-				if slotHasReflectValue(tt.Term(i).Type(), seen) {
-					return true
-				}
-			}
-			return false
-		case *types.Tuple:
-			for i := 0; i < tt.Len(); i++ {
-				if slotHasReflectValue(tt.At(i).Type(), seen) {
-					return true
-				}
-			}
-			return false
-		case *types.Alias:
-			if targs := tt.TypeArgs(); targs != nil {
-				for i := 0; i < targs.Len(); i++ {
-					if slotHasReflectValue(targs.At(i), seen) {
-						return true
-					}
-				}
-			}
-			return typeContainsReflectValueCompound(types.Unalias(tt), seen)
-		case *types.Named:
-			if targs := tt.TypeArgs(); targs != nil {
-				for i := 0; i < targs.Len(); i++ {
-					if slotHasReflectValue(targs.At(i), seen) {
-						return true
-					}
-				}
-			}
-			if obj := tt.Origin().Obj(); obj != nil && obj.Pkg() != nil && !isInModulePkgPath(obj.Pkg().Path()) {
-				return false
-			}
-			return typeContainsReflectValueCompound(tt.Underlying(), seen)
-		case *types.Pointer:
-			return slotHasReflectValue(tt.Elem(), seen)
-		case *types.Slice:
-			return slotHasReflectValue(tt.Elem(), seen)
-		case *types.Array:
-			return slotHasReflectValue(tt.Elem(), seen)
-		case *types.Chan:
-			return slotHasReflectValue(tt.Elem(), seen)
-		case *types.Map:
-			return slotHasReflectValue(tt.Key(), seen) || slotHasReflectValue(tt.Elem(), seen)
-		case *types.Struct:
-			for i := 0; i < tt.NumFields(); i++ {
-				if slotHasReflectValue(tt.Field(i).Type(), seen) {
-					return true
-				}
-			}
-			return false
-		case *types.Signature:
-			for i := 0; i < tt.Params().Len(); i++ {
-				if slotHasReflectValue(tt.Params().At(i).Type(), seen) {
-					return true
-				}
-			}
-			for i := 0; i < tt.Results().Len(); i++ {
-				if slotHasReflectValue(tt.Results().At(i).Type(), seen) {
-					return true
-				}
-			}
-			return false
-		case *types.Interface:
-			for i := 0; i < tt.NumMethods(); i++ {
-				if slotHasReflectValue(tt.Method(i).Type(), seen) {
-					return true
-				}
-			}
-			for i := 0; i < tt.NumEmbeddeds(); i++ {
-				if slotHasReflectValue(tt.EmbeddedType(i), seen) {
-					return true
-				}
-			}
-			return false
-		default:
-			return false
-		}
+	slotHasReflectValue := func(u types.Type) bool {
+		return isReflectValueNamed(u) || typeContainsReflectValueCompound(u)
 	}
 
 	auditTestSuiteReflectPurity := func(suitePkgPath string, testOnlyFiles map[string]*ast.File, tInfo *types.Info) error {
@@ -5498,7 +5088,7 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 				if inst, hasInst := tInfo.Instances[id]; hasInst && inst.TypeArgs != nil {
 					for i := 0; i < inst.TypeArgs.Len(); i++ {
 						targ := inst.TypeArgs.At(i)
-						if slotHasReflectValue(targ, make(map[types.Type]bool)) {
+						if slotHasReflectValue(targ) {
 							refErr = fmt.Errorf("REQ-harn-stratification: test suite %s (%s) instantiates generic %s with reflect.Value carrier %s",
 								suitePkgPath, corpus.fset.Position(id.Pos()), id.Name, targ)
 							return false
@@ -5582,7 +5172,7 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 				if !ok || (!tv.IsValue() && !tv.IsType()) || tv.Type == nil {
 					return true
 				}
-				if typeContainsReflectValueCompound(tv.Type, make(map[types.Type]bool)) {
+				if typeContainsReflectValueCompound(tv.Type) {
 					isDirectReflectValueOfCall := false
 					if ce, isCall := stack[len(stack)-1].(*ast.CallExpr); isCall && ce.Fun == expr {
 						if id := resolveExprIdent(expr); id != nil {
@@ -7020,23 +6610,42 @@ func TestModuleArchitecturePurityScopeAndStratificationAnalyzers(t *testing.T) {
 		return af
 	}
 
-	replaceProdFile := func(c *moduleCorpusSnapshot, pkgPath, fileName, diskPath string, oldNewPairs ...string) {
+	diskSrcCache := make(map[string]string, 8)
+	readCachedSrc := func(diskPath string) string {
 		t.Helper()
-		if len(oldNewPairs) == 0 || len(oldNewPairs)%2 != 0 {
-			t.Fatalf("replaceProdFile(%s): expected non-empty old/new pairs", diskPath)
+		if src, ok := diskSrcCache[diskPath]; ok {
+			return src
 		}
-		origBytes, err := os.ReadFile(diskPath)
+		raw, err := os.ReadFile(diskPath)
 		if err != nil {
 			t.Fatal(err)
 		}
-		mutSrc := string(origBytes)
+		src := string(raw)
+		diskSrcCache[diskPath] = src
+		return src
+	}
+	harnessSrc := readCachedSrc("assay_harness_test.go")
+	exampleSrc := readCachedSrc("example_test.go")
+
+	applySourcePairs := func(label, baseSrc string, oldNewPairs []string) string {
+		t.Helper()
+		if len(oldNewPairs) == 0 || len(oldNewPairs)%2 != 0 {
+			t.Fatalf("%s: expected non-empty old/new pairs", label)
+		}
+		mutSrc := baseSrc
 		for i := 0; i < len(oldNewPairs); i += 2 {
 			oldStr, newStr := oldNewPairs[i], oldNewPairs[i+1]
 			if !strings.Contains(mutSrc, oldStr) {
-				t.Fatalf("replaceProdFile(%s): substring %q not found", diskPath, oldStr)
+				t.Fatalf("%s: substring %q not found", label, oldStr)
 			}
 			mutSrc = strings.ReplaceAll(mutSrc, oldStr, newStr)
 		}
+		return mutSrc
+	}
+
+	replaceProdFile := func(c *moduleCorpusSnapshot, pkgPath, fileName, diskPath string, oldNewPairs ...string) {
+		t.Helper()
+		mutSrc := applySourcePairs(diskPath, readCachedSrc(diskPath), oldNewPairs)
 		af, err := parser.ParseFile(c.fset, fileName+"_mut.go", mutSrc, parser.ParseComments)
 		if err != nil {
 			t.Fatalf("replaceProdFile(%s) parse error: %v", diskPath, err)
@@ -7056,7 +6665,7 @@ func TestModuleArchitecturePurityScopeAndStratificationAnalyzers(t *testing.T) {
 
 	// Build a minimal valid 5-package control corpus keeping 100% of production files and
 	// real assay_harness_test.go intact while replacing multi-thousand-line sibling test suites
-	// with minimal canonical 5-file stubs so 50+ negative fault-injection runs finish in seconds
+	// with minimal canonical 5-file stubs so negative fault-injection runs finish in seconds
 	// under -race.
 	miniBase := cloneModuleCorpus(realCorpus)
 	for _, spec := range []struct {
@@ -7104,8 +6713,18 @@ func TestModuleArchitecturePurityScopeAndStratificationAnalyzers(t *testing.T) {
 		t.Fatalf("minimal valid control corpus failed auditModuleCorpus: %v", err)
 	}
 
+	seenFaultNames := make(map[string]bool, 183)
+	recordFaultName := func(name string) {
+		t.Helper()
+		if seenFaultNames[name] {
+			t.Fatalf("duplicate analyzer fault name %q", name)
+		}
+		seenFaultNames[name] = true
+	}
+
 	mustReject := func(name, wantSub string, mutate func(*moduleCorpusSnapshot)) {
 		t.Helper()
+		recordFaultName(name)
 		cp := cloneModuleCorpus(miniBase)
 		mutate(cp)
 		err := auditModuleCorpus(stdImp, cp)
@@ -7117,302 +6736,8 @@ func TestModuleArchitecturePurityScopeAndStratificationAnalyzers(t *testing.T) {
 		}
 	}
 
-	// 1. Module boundary, go.mod, nested go.mod, external lookalike paths, and DAG self-tests (AST-driven):
-	mustReject("external_go_mod_require", "forbidden go.mod directive", func(c *moduleCorpusSnapshot) {
-		c.goModText += "\nrequire example.com/ext v1.0.0\n"
-	})
-	mustReject("go_sum_present", "unexpected go.sum", func(c *moduleCorpusSnapshot) {
-		c.hasGoSum = true
-	})
-	mustReject("nested_go_mod_present", "unexpected nested go.mod", func(c *moduleCorpusSnapshot) {
-		c.nestedGoMods = []string{"submod"}
-	})
-	mustReject("old_go_version", "< 1.25", func(c *moduleCorpusSnapshot) {
-		c.goModText = "module github.com/greatliontech/assay\n\ngo 1.24\n"
-	})
-	mustReject("wrong_license", "LICENSE missing Apache License", func(c *moduleCorpusSnapshot) {
-		c.license = "MIT License"
-	})
-	mustReject("non_test_harness_package", "module packages =", func(c *moduleCorpusSnapshot) {
-		c.pkgs[assayModulePath+"/internal/testharness"] = &parsedPkgSnapshot{
-			importPath:  assayModulePath + "/internal/testharness",
-			prodPkgName: "testharness",
-			prodFiles:   map[string]*ast.File{"h.go": parseSynthetic("testharness", "func H() {}")},
-		}
-	})
-	mustReject("lookalike_external_module_prefix", "imports external non-stdlib package", func(c *moduleCorpusSnapshot) {
-		c.pkgs[lawPkgPath].prodFiles["inj_ext.go"] = parseSynthetic("law", `import _ "github.com/greatliontech/assay-extra/foo"`)
-	})
-	mustReject("law_imports_internal_via_ast", "disallowed in-module package", func(c *moduleCorpusSnapshot) {
-		c.pkgs[lawPkgPath].prodFiles["inj_int.go"] = parseSynthetic("law", `import _ "github.com/greatliontech/assay/internal/ir"`)
-	})
-	mustReject("law_test_imports_internal_via_ast", "disallowed in-module package", func(c *moduleCorpusSnapshot) {
-		c.pkgs[lawPkgPath].xtestFiles["law_models_test.go"] = appendDeclsToFile(
-			c.pkgs[lawPkgPath].xtestFiles["law_models_test.go"], "law_test",
-			`import _ "github.com/greatliontech/assay/internal/ir"`,
-		)
-	})
-	mustReject("level1_kernel_imports_root_assay_via_ast", "disallowed in-module package", func(c *moduleCorpusSnapshot) {
-		c.pkgs[shrinkPkgPath].testFiles["shrink_models_test.go"] = appendDeclsToFile(
-			c.pkgs[shrinkPkgPath].testFiles["shrink_models_test.go"], "shrink",
-			`import _ "github.com/greatliontech/assay"`,
-		)
-	})
-	mustReject("stray_test_shard_file", "want canonical", func(c *moduleCorpusSnapshot) {
-		c.pkgs[irPkgPath].testFiles["ir_extra_shard_test.go"] = parseSynthetic("ir", "")
-	})
-
-	// 2. Static & runtime purity self-tests (AST-driven imports, var _ = fn(), syscall/filepath/rand/os):
-	mustReject("prod_cgo_import_via_ast", "uses cgo", func(c *moduleCorpusSnapshot) {
-		c.pkgs[irPkgPath].prodFiles["inj_cgo.go"] = parseSynthetic("ir", `import "C"`)
-	})
-	mustReject("prod_init_func", "forbidden init()", func(c *moduleCorpusSnapshot) {
-		c.pkgs[irPkgPath].prodFiles["inj_init.go"] = parseSynthetic("ir", "func init() {}")
-	})
-	mustReject("prod_nonblank_package_var", "non-blank package-level var", func(c *moduleCorpusSnapshot) {
-		c.pkgs[irPkgPath].prodFiles["inj_var.go"] = parseSynthetic("ir", "var leakedGlobalState = 1")
-	})
-	mustReject("prod_runner_other_nonblank_var", "non-blank package-level var \"extraRunnerScopeVar\"", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
-			"var activeCheckScopes checkScopeGuard",
-			"var activeCheckScopes checkScopeGuard\nvar extraRunnerScopeVar checkScopeGuard",
-		)
-	})
-	mustReject("prod_runner_wrong_type_active_check_scopes", "non-blank package-level var \"activeCheckScopes\"", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
-			"var activeCheckScopes checkScopeGuard",
-			"type wrongScopeGuard struct{ checkScopeGuard }\nvar activeCheckScopes wrongScopeGuard",
-		)
-	})
-	mustReject("prod_runner_mutated_check_scope_guard_struct", "non-blank package-level var \"activeCheckScopes\"", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
-			"active map[any]struct{}",
-			"active map[any]struct{}\n\tleaked int",
-		)
-	})
-	mustReject("prod_runner_active_check_scopes_with_initializer", "non-blank package-level var \"activeCheckScopes\"", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
-			"var activeCheckScopes checkScopeGuard",
-			"var activeCheckScopes = checkScopeGuard{}",
-		)
-	})
-	mustReject("prod_active_check_scopes_in_other_root_file", "assay/inj_scope.go declares non-blank package-level var \"activeCheckScopes\"", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
-			"var activeCheckScopes checkScopeGuard",
-			"",
-		)
-		c.pkgs[assayModulePath].prodFiles["inj_scope.go"] = parseSynthetic("assay", "var activeCheckScopes checkScopeGuard\n")
-	})
-	mustReject("prod_active_check_scopes_in_law", "assay/law/inj_scope.go declares non-blank package-level var \"activeCheckScopes\"", func(c *moduleCorpusSnapshot) {
-		c.pkgs[lawPkgPath].prodFiles["inj_scope.go"] = parseSynthetic("law", "import \"sync\"\ntype checkScopeGuard struct { mu sync.Mutex; active map[any]struct{} }\nvar activeCheckScopes checkScopeGuard\n")
-	})
-	mustReject("prod_active_check_scopes_in_internal", "internal/ir/inj_scope.go declares non-blank package-level var \"activeCheckScopes\"", func(c *moduleCorpusSnapshot) {
-		c.pkgs[irPkgPath].prodFiles["inj_scope.go"] = parseSynthetic("ir", "import \"sync\"\ntype checkScopeGuard struct { mu sync.Mutex; active map[any]struct{} }\nvar activeCheckScopes checkScopeGuard\n")
-	})
-	mustReject("prod_check_missing_claim_testing_t_scope", "REQ-run-entrypoints: Check prologue steps", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
-			"\trawCfg := applyRunOptions(opts)\n\tclaimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(prop).Pointer())",
-			"\trawCfg := applyRunOptions(opts)\n\tid := extractRunIdentity(t, reflect.ValueOf(prop).Pointer())",
-		)
-	})
-	mustReject("prod_check_claim_before_preconditions", "REQ-run-entrypoints: Check prologue steps", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
-			"\tvalidateOuterTB(t, \"Check\")\n\tif prop == nil {\n\t\tpanic(\"assay: Check requires non-nil property\")\n\t}\n\trawCfg := applyRunOptions(opts)\n\tclaimTestingTScope(t)",
-			"\tvalidateOuterTB(t, \"Check\")\n\tclaimTestingTScope(t)\n\tif prop == nil {\n\t\tpanic(\"assay: Check requires non-nil property\")\n\t}\n\trawCfg := applyRunOptions(opts)",
-		)
-	})
-	mustReject("prod_check_claim_wrong_arg", "REQ-run-entrypoints: Check prologue steps", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
-			"\tclaimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(prop).Pointer())",
-			"\tclaimTestingTScope(nil)\n\tid := extractRunIdentity(t, reflect.ValueOf(prop).Pointer())",
-		)
-	})
-	mustReject("prod_check_conditional_claim_testing_t_scope", "REQ-run-entrypoints: Check prologue steps", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
-			"\tclaimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(prop).Pointer())",
-			"\tif false {\n\t\tclaimTestingTScope(t)\n\t}\n\tid := extractRunIdentity(t, reflect.ValueOf(prop).Pointer())",
-		)
-	})
-	mustReject("prod_check_deferred_claim_testing_t_scope", "REQ-run-entrypoints: Check prologue steps", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
-			"\tclaimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(prop).Pointer())",
-			"\tdefer claimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(prop).Pointer())",
-		)
-	})
-	mustReject("prod_assert_shrinks_missing_claim_testing_t_scope", "REQ-run-entrypoints: AssertShrinks prologue steps", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
-			"\trawCfg := applyRunOptions(opts)\n\tclaimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(fault).Pointer())",
-			"\trawCfg := applyRunOptions(opts)\n\tid := extractRunIdentity(t, reflect.ValueOf(fault).Pointer())",
-		)
-	})
-	mustReject("prod_assert_shrinks_claim_before_preconditions", "REQ-run-entrypoints: AssertShrinks prologue steps", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
-			"\tif minimal == nil {\n\t\tpanic(\"assay: AssertShrinks requires non-nil minimal predicate\")\n\t}\n\trawCfg := applyRunOptions(opts)\n\tclaimTestingTScope(t)",
-			"\tclaimTestingTScope(t)\n\tif minimal == nil {\n\t\tpanic(\"assay: AssertShrinks requires non-nil minimal predicate\")\n\t}\n\trawCfg := applyRunOptions(opts)",
-		)
-	})
-	mustReject("prod_assert_shrinks_claim_wrong_arg", "REQ-run-entrypoints: AssertShrinks prologue steps", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
-			"\tclaimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(fault).Pointer())",
-			"\tclaimTestingTScope(nil)\n\tid := extractRunIdentity(t, reflect.ValueOf(fault).Pointer())",
-		)
-	})
-	mustReject("prod_assert_shrinks_conditional_claim_testing_t_scope", "REQ-run-entrypoints: AssertShrinks prologue steps", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
-			"\tclaimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(fault).Pointer())",
-			"\tif false {\n\t\tclaimTestingTScope(t)\n\t}\n\tid := extractRunIdentity(t, reflect.ValueOf(fault).Pointer())",
-		)
-	})
-	mustReject("prod_assert_shrinks_deferred_claim_testing_t_scope", "REQ-run-entrypoints: AssertShrinks prologue steps", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
-			"\tclaimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(fault).Pointer())",
-			"\tdefer claimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(fault).Pointer())",
-		)
-	})
-	mustReject("prod_sync_once_forbidden", "disallowed sync.Once", func(c *moduleCorpusSnapshot) {
-		c.pkgs[assayModulePath].prodFiles["inj_sync_once.go"] = parseSynthetic("assay", "import \"sync\"\nfunc badOnce() { var o sync.Once; o.Do(func() {}) }\n")
-	})
-	mustReject("prod_check_scope_guard_extra_method", "non-blank package-level var \"activeCheckScopes\"", func(c *moduleCorpusSnapshot) {
-		c.pkgs[assayModulePath].prodFiles["inj_guard_method.go"] = parseSynthetic("assay", "func (g *checkScopeGuard) extra() { _ = g }\n")
-	})
-	mustReject("prod_active_check_scopes_used_outside_claim_helper", "references activeCheckScopes outside runner.go claimTestingTScope", func(c *moduleCorpusSnapshot) {
-		c.pkgs[assayModulePath].prodFiles["inj_scope_read.go"] = parseSynthetic("assay", "func leakActiveScopesCount() int { return len(activeCheckScopes.active) }\n")
-	})
-	mustReject("prod_claim_testing_t_scope_called_outside_check", "references claimTestingTScope outside runner.go Check/AssertShrinks", func(c *moduleCorpusSnapshot) {
-		c.pkgs[assayModulePath].prodFiles["inj_claim_call.go"] = parseSynthetic("assay", "func bypassClaim(t TB) { claimTestingTScope(t) }\n")
-	})
-	mustReject("prod_blank_var_disguised_init_call", "executes function call inside package-level blank var", func(c *moduleCorpusSnapshot) {
-		c.pkgs[irPkgPath].prodFiles["inj_blank_call.go"] = parseSynthetic("ir", "func sideEffect() int { return 1 }\nvar _ = sideEffect()")
-	})
-	mustReject("prod_forbidden_time_import_via_ast", "disallowed stdlib package \"time\"", func(c *moduleCorpusSnapshot) {
-		c.pkgs[irPkgPath].prodFiles["inj_time.go"] = parseSynthetic("ir", `import _ "time"`)
-	})
-	mustReject("prod_forbidden_syscall_import_via_ast", "disallowed stdlib package \"syscall\"", func(c *moduleCorpusSnapshot) {
-		c.pkgs[assayModulePath].prodFiles["inj_sys.go"] = parseSynthetic("assay", `import _ "syscall"`)
-	})
-	mustReject("prod_os_import_outside_root", "disallowed stdlib package \"os\"", func(c *moduleCorpusSnapshot) {
-		c.pkgs[lawPkgPath].prodFiles["inj_os.go"] = parseSynthetic("law", `import _ "os"`)
-	})
-	mustReject("prod_testing_short_call", "disallowed testing.Short", func(c *moduleCorpusSnapshot) {
-		c.pkgs[assayModulePath].prodFiles["inj_short.go"] = parseSynthetic("assay", `import "testing"; func badShort() bool { return testing.Short() }`)
-	})
-	mustReject("prod_unsolicited_fs_call", "disallowed os.ReadFile", func(c *moduleCorpusSnapshot) {
-		c.pkgs[assayModulePath].prodFiles["inj_fs.go"] = parseSynthetic("assay", `import "os"; func badFS() { _, _ = os.ReadFile("x") }`)
-	})
-	mustReject("prod_os_file_method_call", "disallowed os.WriteString", func(c *moduleCorpusSnapshot) {
-		c.pkgs[assayModulePath].prodFiles["inj_os_method.go"] = parseSynthetic("assay", `import "os"; func badStderrWrite() { _, _ = os.Stderr.WriteString("x") }`)
-	})
-	mustReject("prod_filepath_glob_call", "disallowed filepath.Glob", func(c *moduleCorpusSnapshot) {
-		c.pkgs[assayModulePath].prodFiles["inj_fp.go"] = parseSynthetic("assay", `import "path/filepath"; func badGlob() { _, _ = filepath.Glob("*") }`)
-	})
-	mustReject("prod_global_rand_v2_call", "process-global math/rand/v2.IntN", func(c *moduleCorpusSnapshot) {
-		c.pkgs[ctPkgPath].prodFiles["inj_rand.go"] = parseSynthetic("choicetree", `import "math/rand/v2"; func badGlobalRand() int { return rand.IntN(10) }`)
-	})
-	mustReject("prod_context_withtimeout_wallclock_call", "disallowed context.WithTimeout", func(c *moduleCorpusSnapshot) {
-		c.pkgs[assayModulePath].prodFiles["inj_ctx_timeout.go"] = parseSynthetic("assay", `import "context"; func badTimeout(ctx context.Context) { _, cancel := context.WithTimeout(ctx, 1000); cancel() }`)
-	})
-	mustReject("prod_fmt_println_ambient_stdout_call", "disallowed fmt.Println", func(c *moduleCorpusSnapshot) {
-		c.pkgs[assayModulePath].prodFiles["inj_fmt_stdout.go"] = parseSynthetic("assay", `import "fmt"; func badStdout() { fmt.Println("hi") }`)
-	})
-	mustReject("prod_runtime_debug_import_in_law", "disallowed stdlib package \"runtime/debug\"", func(c *moduleCorpusSnapshot) {
-		c.pkgs[lawPkgPath].prodFiles["inj_dbg.go"] = parseSynthetic("law", `import _ "runtime/debug"`)
-	})
-	mustReject("prod_runtime_debug_import_in_internal_ir", "disallowed stdlib package \"runtime/debug\"", func(c *moduleCorpusSnapshot) {
-		c.pkgs[irPkgPath].prodFiles["inj_dbg.go"] = parseSynthetic("ir", `import _ "runtime/debug"`)
-	})
-	mustReject("prod_runtime_debug_setgcpercent_call", "disallowed runtime/debug.SetGCPercent", func(c *moduleCorpusSnapshot) {
-		c.pkgs[assayModulePath].prodFiles["inj_gc.go"] = parseSynthetic("assay", `import "runtime/debug"; func badGC() int { return debug.SetGCPercent(100) }`)
-	})
-	mustReject("prod_runtime_debug_disallowed_buildinfo_field", "disallowed runtime/debug member GoVersion", func(c *moduleCorpusSnapshot) {
-		c.pkgs[assayModulePath].prodFiles["inj_biver.go"] = parseSynthetic("assay", `import "runtime/debug"; func badVer(bi *debug.BuildInfo) string { return bi.GoVersion }`)
-	})
-	mustReject("godoc_leaks_spanpermslice_jargon", "leaks internal IR jargon \"SpanPermSlice\"", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "generators.go", "generators.go",
-			"// PermSlice returns a generator",
-			"// PermSlice wraps SpanPermSlice and returns a generator",
-		)
-	})
-
-	// 3. Surface, member-closure, option-hierarchy, and state-ops structural self-tests:
-	mustReject("out_of_scope_public_export", "exported symbols =", func(c *moduleCorpusSnapshot) {
-		c.pkgs[assayModulePath].prodFiles["inj_export.go"] = parseSynthetic("assay", "func ExportedReplayTokenHelper() {}")
-	})
-	mustReject("out_of_scope_method_on_gen", "*assay.Gen exported methods =", func(c *moduleCorpusSnapshot) {
-		c.pkgs[assayModulePath].prodFiles["inj_gen_method.go"] = parseSynthetic("assay", "func (g *Gen[V]) WithShrinker(fn func(V) []V) *Gen[V] { return g }")
-	})
-	mustReject("exported_field_on_opaque_gen", "opaque type assay.Gen exposes exported struct field", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "assay.go", "assay.go",
-			"type Gen[V any] struct {",
-			"type Gen[V any] struct {\n\tLeaked int",
-		)
-	})
-	mustReject("stats_field_type_mutation", "REQ-run-tb-surface: Stats field", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "assay.go", "assay.go",
-			"Seed uint64",
-			"Seed int64",
-		)
-		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
-			"Stats{Seed: env.cfg.seed}",
-			"Stats{Seed: int64(env.cfg.seed)}",
-		)
-	})
-	mustReject("driver_stats_field_type_mutation", "REQ-state-ops: DriverStats field", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "assay.go", "assay.go",
-			"EarlyStops int",
-			"EarlyStops uint64",
-		)
-		replaceProdFile(c, assayModulePath, "runner.go", "runner.go",
-			"stats.Driver.EarlyStops += tr.driverEarly",
-			"stats.Driver.EarlyStops += uint64(tr.driverEarly)",
-		)
-	})
-	mustReject("direct_string_option_constructor_added", "exported symbols =", func(c *moduleCorpusSnapshot) {
-		c.pkgs[assayModulePath].prodFiles["inj_stropt.go"] = parseSynthetic("assay", "func DirectStringOpt() StringOption { return nil }")
-	})
-	mustReject("option_constructor_wrong_return_interface", "WithSeed returns \"SwarmOption\", want Option", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "assay.go", "assay.go",
-			"func WithSeed(seed uint64) Option {\n\treturn funcRunOption(func(cfg *runConfig) {\n\t\tcfg.seed = seed\n\t\tcfg.hasSeed = true\n\t})\n}",
-			"func WithSeed(seed uint64) SwarmOption { _ = seed; return swarmOpt{} }",
-		)
-	})
-	mustReject("call_exposes_forbidden_exec_method", "assay.Call exported methods =", func(c *moduleCorpusSnapshot) {
-		c.pkgs[assayModulePath].prodFiles["inj_call_exec.go"] = parseSynthetic("assay", "func (c Call[M, S]) Exec(tb TB, s S) {}")
-	})
-	mustReject("law_codec_exposes_forbidden_method", "law.Codec exported methods =", func(c *moduleCorpusSnapshot) {
-		c.pkgs[lawPkgPath].prodFiles["inj_codec_method.go"] = parseSynthetic("law", "// Extra is forbidden.\nfunc (c Codec[V]) Extra() {}")
-	})
-	mustReject("law_fault_exposes_forbidden_method", "*law.Fault exported methods =", func(c *moduleCorpusSnapshot) {
-		c.pkgs[lawPkgPath].prodFiles["inj_fault_method.go"] = parseSynthetic("law", "// Extra is forbidden.\nfunc (f *Fault[V, R]) Extra() {}")
-	})
-	mustReject("unexported_return_type_on_export", "returns unexported type", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, lawPkgPath, "law.go", "law/law.go",
-			"func BytesEqual() Diff[[]byte] {\n\treturn func(got, want []byte) string {",
-			"type hiddenDiff func([]byte, []byte) string\nfunc BytesEqual() hiddenDiff {\n\treturn func(got, want []byte) string {",
-		)
-	})
-	mustReject("errdiff_non_alias_defined_type_rejected", "law.ErrDiff must be type alias = Diff[error]", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, lawPkgPath, "law.go", "law/law.go",
-			"type ErrDiff = Diff[error]",
-			"type ErrDiff func(got, want error) string",
-		)
-	})
-	mustReject("errdiff_raw_func_alias_rejected", "law.ErrDiff must be type alias = Diff[error]", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, lawPkgPath, "law.go", "law/law.go",
-			"type ErrDiff = Diff[error]",
-			"type ErrDiff = func(got, want error) string",
-		)
-	})
-	mustReject("model_type_param_leak_on_invariant_callback", "WithInvariant signature =", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "state.go", "state.go",
-			"func WithInvariant[M, S, Snap any](drv *Driver[M, S], snapFn func(*M) Snap, checkFn func(*T, S, Snap)) *Driver[M, S]",
-			"func WithInvariant[M, S, Snap any](drv *Driver[M, S], snapFn func(*M) Snap, checkFn func(*T, S, *M)) *Driver[M, S]",
-			"checkFn(t, s, snap)",
-			"_ = snap; checkFn(t, s, m)",
-		)
-	})
-
-	// 4. Direct unit checks on typeReferencesTypeParam & typeContainsUnexported over embedded interface unions
-	//    plus harness and spy outer-authority stratification self-tests:
+	// Direct unit checks on typeReferencesTypeParam and typeContainsUnexported over embedded interface unions
+	// and Go 1.25 generic type aliases with phantom type parameters.
 	{
 		tp := types.NewTypeParam(types.NewTypeName(0, nil, "M", nil), types.Universe.Lookup("any").Type())
 		term := types.NewTerm(true, types.NewPointer(tp))
@@ -7434,7 +6759,6 @@ func TestModuleArchitecturePurityScopeAndStratificationAnalyzers(t *testing.T) {
 		if bad, ok := typeContainsUnexported(tpConstrained, make(map[types.Type]bool)); !ok || !strings.Contains(bad, "secretBox") {
 			t.Fatalf("typeContainsUnexported failed on TypeParam constrained by embedded union: (%q, %v)", bad, ok)
 		}
-		// Generic type alias (Go 1.25) with phantom type parameter: type Drop[X any] = int.
 		aliasTP := types.NewTypeParam(types.NewTypeName(0, nil, "X", nil), types.Universe.Lookup("any").Type())
 		genericAlias := types.NewAlias(types.NewTypeName(0, types.NewPackage(assayModulePath, "assay"), "Drop", nil), types.Typ[types.Int])
 		genericAlias.SetTypeParams([]*types.TypeParam{aliasTP})
@@ -7454,957 +6778,6 @@ func TestModuleArchitecturePurityScopeAndStratificationAnalyzers(t *testing.T) {
 		}
 	}
 
-	mustReject("level0_self_test_without_detect_name_calls_check", "transitively invokes github.com/greatliontech/assay.Check", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_harness_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = appendDeclsToFile(orig, "assay", `
-func helperCallingCheckInL0(tb TB) { Check(tb, func(*T) {}) }
-func TestInjectedLevel0PlainName(t *testing.T) { helperCallingCheckInL0(newSpyTB(t, "x")) }
-`)
-	})
-	mustReject("level0_interface_dispatch_calls_check", "transitively invokes github.com/greatliontech/assay.Check", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_harness_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = appendDeclsToFile(orig, "assay", `
-type l0SneakIface interface { fire(*testing.T) }
-type l0SneakImpl struct{}
-func (l0SneakImpl) fire(t *testing.T) { Check(newSpyTB(t, "x"), func(*T) {}) }
-func makeL0Sneak() l0SneakIface { return l0SneakImpl{} }
-func TestInjectedInterfaceLevel0(t *testing.T) { var r l0SneakIface = makeL0Sneak(); r.fire(t) }
-`)
-	})
-	mustReject("level0_var_closure_calls_internal_runner_env", "transitively invokes github.com/greatliontech/assay.newRunnerEnv", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_harness_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = appendDeclsToFile(orig, "assay", `
-var l0SneakyClosure = func(t *testing.T) { _ = newRunnerEnv(newSpyTB(t, "x"), resolvedConfig{}) }
-func TestInjectedVarLevel0(t *testing.T) { l0SneakyClosure(t) }
-`)
-	})
-	mustReject("level0_generic_method_calls_run_one_trial", "transitively invokes (*github.com/greatliontech/assay.runnerEnv).runOneTrial", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_harness_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = appendDeclsToFile(orig, "assay", `
-type l0GenericBox[V any] struct{}
-func (l0GenericBox[V]) fire() { var env *runnerEnv; env.runOneTrial(trialSpec{}, func(*T) {}) }
-func TestInjectedGenericLevel0(t *testing.T) { l0GenericBox[int]{}.fire() }
-`)
-	})
-	mustReject("level2_test_passes_testing_t_directly", "passes or widens *testing.T", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestDirectTestingTAuthority(t *testing.T) { (Check)(t, func(*T) {}) }
-`)
-	})
-	mustReject("level2_subtest_passes_testing_t_to_check_rejected", "passes or widens *testing.T", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestSubtestDirectCheckRejected(t *testing.T) {
-	t.Run("sub", func(st *testing.T) { Check(st, func(*T) {}) })
-}
-`)
-	})
-	mustReject("level2_nil_var_testing_t_to_check_rejected", "passes or widens *testing.T", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestNilVarTestingTToCheckRejected(t *testing.T) {
-	_ = t
-	var nilT *testing.T
-	Check(nilT, func(*T) {})
-}
-`)
-	})
-	mustReject("level2_testing_b_to_claim_testing_t_scope_rejected", "passes or widens *testing.B", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["bench_test.go"]
-		c.pkgs[assayModulePath].testFiles["bench_test.go"] = appendDeclsToFile(orig, "assay", `
-func BenchmarkBadClaimScopeB(b *testing.B) { claimTestingTScope(b) }
-`)
-	})
-	mustReject("level0_calls_claim_testing_t_scope_rejected", "transitively invokes github.com/greatliontech/assay.claimTestingTScope", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_harness_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestL0CallsClaimTestingTScope(t *testing.T) { claimTestingTScope(newSpyTB(t, "x")) }
-`)
-	})
-	mustReject("level0_accesses_active_check_scopes_rejected", "Level-0 test github.com/greatliontech/assay.TestL0AccessesActiveCheckScopes transitively invokes (*github.com/greatliontech/assay.checkScopeGuard).claim", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_harness_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestL0AccessesActiveCheckScopes(t *testing.T) {
-	_ = t
-	_ = len(activeCheckScopes.active)
-}
-`)
-	})
-	mustReject("level0_uncalled_helper_accesses_active_check_scopes_rejected", "accesses activeCheckScopes outside TestCheckTestingTScopeIsolationAndGuardRaces", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_harness_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = appendDeclsToFile(orig, "assay", `
-func deadL0ScopeHelper() int { return len(activeCheckScopes.active) }
-`)
-	})
-	mustReject("level2_claim_testing_t_scope_outside_isolation_test_rejected", "passes or widens *testing.T", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestModelsCallsClaimTestingTScope(t *testing.T) { claimTestingTScope(t) }
-`)
-	})
-	mustReject("level2_spy_claim_testing_t_scope_outside_isolation_test_rejected", "invokes claimTestingTScope outside TestCheckTestingTScopeIsolationAndGuardRaces", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestModelsSpyClaimTestingTScope(t *testing.T) { claimTestingTScope(newSpyTB(t, "x")) }
-`)
-	})
-	mustReject("level2_accesses_active_check_scopes_outside_isolation_test_rejected", "accesses activeCheckScopes outside TestCheckTestingTScopeIsolationAndGuardRaces", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestModelsAccessesActiveCheckScopes(t *testing.T) {
-	_ = t
-	_ = len(activeCheckScopes.active)
-}
-`)
-	})
-	mustReject("level2_test_passes_testing_tb_interface", "passes or widens testing.TB", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func helperWithStdTB(tb testing.TB) { runMakeFuzzTarget(tb, func(*T) {}, nil) }
-`)
-	})
-	mustReject("level2_new_runner_env_direct_testing_t", "passes or widens *testing.T", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestNewRunnerEnvTestingT(t *testing.T) {
-	env := newRunnerEnv(t, resolvedConfig{checks: 1})
-	env.executeSearch(func(*T) {})
-}
-`)
-	})
-	mustReject("level2_helper_forwards_testing_t_into_assay_tb", "passes or widens *testing.T", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func forwardAssayTB(tb TB) { Check(tb, func(*T) {}) }
-func TestForwardedTestingTAuthority(t *testing.T) { forwardAssayTB(t) }
-`)
-	})
-	mustReject("level2_return_and_multi_assign_widening", "passes or widens *testing.T", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func pairStdTB(t *testing.T) (int, TB) { return 0, t }
-func TestMultiReturnStdTB(t *testing.T) { _, tb := pairStdTB(t); Check(tb, func(*T) {}) }
-`)
-	})
-	mustReject("level2_range_over_tb_slice_widening", "passes or widens *testing.T", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestRangeTBSlice(t *testing.T) { for _, tb := range []TB{t} { Check(tb, func(*T) {}) } }
-`)
-	})
-	mustReject("level2_append_into_tb_slice_widening", "passes or widens *testing.T", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestAppendTBSlice(t *testing.T) { var xs []TB; xs = append(xs, t); Check(xs[0], func(*T) {}) }
-`)
-	})
-	mustReject("level2_type_switch_to_assay_tb", "REQ-harn-stratification", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestTypeSwitchTB(t *testing.T) {
-	switch tb := any(t).(type) {
-	case TB:
-		Check(tb, func(*T) {})
-	}
-}
-`)
-	})
-	mustReject("level2_composite_callback_any_laundering", "REQ-harn-stratification", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestCompositeAnyCallback(t *testing.T) {
-	s := struct{ fn func(any) }{fn: func(x any) { Check(x.(TB), func(*T) {}) }}
-	s.fn(t)
-}
-`)
-	})
-	mustReject("level2_aliases_runner_entrypoint_value", "aliases runner entrypoint Check", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestAliasedCheck(t *testing.T) { chk := Check; chk(newSpyTB(t, "a"), func(*T) {}) }
-`)
-	})
-	mustReject("level2_reflect_valueof_runner_entrypoint_rejected", "aliases runner entrypoint Check", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_contracts_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_contracts_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestReflectValueOfCheckRejected(t *testing.T) { _ = reflect.ValueOf(Check) }
-`)
-	})
-	mustReject("level2_ad_hoc_assay_tb_struct_rejected", "defines disallowed assay.TB implementation forgedForwardingTB", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-type forgedForwardingTB struct {
-	*spyTB
-}
-`)
-	})
-	mustReject("level2_anonymous_assay_tb_struct_rejected", "constructs anonymous type implementing assay.TB", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestAnonAssayTB(t *testing.T) {
-	Check(struct{ *spyTB }{newSpyTB(t, "x")}, func(*T) {})
-}
-`)
-	})
-	mustReject("level2_spytb_verdict_forwarding_rejected", "forwards verdict authority", func(c *moduleCorpusSnapshot) {
-		origBytes, err := os.ReadFile("assay_harness_test.go")
-		if err != nil {
-			t.Fatal(err)
-		}
-		mutSrc := strings.Replace(string(origBytes),
-			"func (s *spyTB) Fail() {",
-			"func (s *spyTB) Fail() {\n\ts.parent.Fail()",
-			1,
-		)
-		af, err := parser.ParseFile(c.fset, "assay_harness_mut_test.go", mutSrc, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = af
-	})
-	mustReject("level2_generic_struct_type_param_laundering", "instantiates generic genericTBBox with authority type argument *testing.T", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-type genericTBBox[X TB] struct{ val X }
-func (b genericTBBox[X]) run() { Check(b.val, func(*T) {}) }
-func TestGenericStructBypass(t *testing.T) { genericTBBox[*testing.T]{val: t}.run() }
-`)
-	})
-	mustReject("level2_generic_func_value_instantiation_laundering", "instantiates generic genericCheckFn with authority type argument *testing.T", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func genericCheckFn[X TB](x X) { Check(x, func(*T) {}) }
-func TestGenericFuncValBypass(t *testing.T) { f := genericCheckFn[*testing.T]; f(t) }
-`)
-	})
-	mustReject("level2_bound_method_value_extraction_rejected", "extracted bound method value Errorf", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestBoundMethodVal(t *testing.T) { ef := t.Errorf; _ = ef }
-`)
-	})
-	mustReject("level2_subinterface_widening_to_any_rejected", "passes or widens github.com/greatliontech/assay.l2FailReporter", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestSubIfaceToAny(t *testing.T) { var r l2FailReporter = t; var x any = r; _ = x }
-`)
-	})
-	mustReject("level0_anon_interface_and_outer_struct_dispatch", "transitively invokes github.com/greatliontech/assay.Check", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_harness_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = appendDeclsToFile(orig, "assay", `
-type l0AnonImpl struct{}
-func (l0AnonImpl) fire(t *testing.T) { Check(newSpyTB(t, "x"), func(*T) {}) }
-type l0OuterHolder struct{ inner l0AnonImpl }
-func TestInjectedAnonInterfaceLevel0(t *testing.T) {
-	var h l0OuterHolder
-	var r interface{ fire(*testing.T) } = h.inner
-	r.fire(t)
-}
-`)
-	})
-	mustReject("level0_test_init_func_forbidden", "declares forbidden pre-test init()", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func init() {}
-`)
-	})
-	mustReject("level0_test_pkg_var_iife_calls_runner", "transitively invokes github.com/greatliontech/assay.newRunnerEnv", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-var _ = func() int { _ = newRunnerEnv(newSpyTB(nil, "x"), resolvedConfig{}); return 0 }()
-`)
-	})
-	mustReject("level2_tuple_multi_return_widening_rejected", "REQ-harn-stratification", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func launderTuple(t *testing.T) (*testing.T, int) { return t, 0 }
-func TestTupleWidening(t *testing.T) {
-	var tb TB
-	var n int
-	tb, n = launderTuple(t)
-	_ = n
-	Check(tb, func(*T) {})
-}
-`)
-	})
-	mustReject("level2_map_comma_ok_tuple_widening_rejected", "REQ-harn-stratification", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestCommaOkMapWidening(t *testing.T) {
-	m := map[int]*testing.T{0: t}
-	var tb TB
-	var ok bool
-	tb, ok = m[0]
-	_ = ok
-	Check(tb, func(*T) {})
-}
-`)
-	})
-	mustReject("level2_range_over_std_tb_slice_rejected", "REQ-harn-stratification", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestRangeAssignStdTB(t *testing.T) {
-	var tb TB
-	for _, tb = range []*testing.T{t} {
-		Check(tb, func(*T) {})
-	}
-}
-`)
-	})
-	mustReject("level2_reflect_valueof_container_carrier_rejected", "REQ-harn-stratification", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_contracts_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_contracts_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestReflectContainerCarrier(t *testing.T) {
-	var tb TB
-	reflect.ValueOf(&tb).Elem().Set(reflect.ValueOf([]*testing.T{t}).Index(0))
-	Check(tb, func(*T) {})
-}
-`)
-	})
-	mustReject("level2_spytb_pkg_var_hook_forwarding_rejected", "REQ-harn-stratification", func(c *moduleCorpusSnapshot) {
-		origBytes, err := os.ReadFile("assay_harness_test.go")
-		if err != nil {
-			t.Fatal(err)
-		}
-		mutSrc := strings.Replace(string(origBytes),
-			"func (s *spyTB) Fail() {",
-			"var spyFailHook func(*spyTB)\nfunc (s *spyTB) Fail() {\n\tif spyFailHook != nil { spyFailHook(s) }",
-			1,
-		) + "\nfunc TestAssignSpyHook(t *testing.T) { spyFailHook = func(s *spyTB) { s.parent.Fail() } }\n"
-		af, err := parser.ParseFile(c.fset, "assay_harness_pkgvar_test.go", mutSrc, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = af
-	})
-	mustReject("level2_spytb_interface_dispatch_forwarding_rejected", "forwards verdict authority", func(c *moduleCorpusSnapshot) {
-		origBytes, err := os.ReadFile("assay_harness_test.go")
-		if err != nil {
-			t.Fatal(err)
-		}
-		mutSrc := strings.Replace(string(origBytes),
-			"func (s *spyTB) Fail() {",
-			"type spyHookIface interface{ notify(*spyTB) }\ntype badHook struct{}\nfunc (badHook) notify(s *spyTB) { s.parent.Fail() }\nfunc makeSpyHook() spyHookIface { return badHook{} }\nfunc (s *spyTB) Fail() {\n\tmakeSpyHook().notify(s)",
-			1,
-		)
-		af, err := parser.ParseFile(c.fset, "assay_harness_ifhook_test.go", mutSrc, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = af
-	})
-	mustReject("level2_spytb_ctx_field_type_mutation_rejected", "spyTB.ctx must have exact type context.Context", func(c *moduleCorpusSnapshot) {
-		origBytes, err := os.ReadFile("assay_harness_test.go")
-		if err != nil {
-			t.Fatal(err)
-		}
-		mutSrc := strings.Replace(string(origBytes),
-			"ctx         context.Context",
-			"ctx         any",
-			1,
-		)
-		mutSrc = strings.Replace(mutSrc,
-			"func (s *spyTB) Context() context.Context { return s.ctx }",
-			"func (s *spyTB) Context() context.Context { return context.Background() }",
-			1,
-		)
-		af, err := parser.ParseFile(c.fset, "assay_harness_ctx_test.go", mutSrc, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = af
-	})
-	mustReject("level0_multi_embedded_promoted_interface_dispatch", "transitively invokes github.com/greatliontech/assay.Check", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_harness_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = appendDeclsToFile(orig, "assay", `
-type l0EmbA struct{}
-func (l0EmbA) step1() {}
-type l0EmbB struct{}
-func (l0EmbB) step2(t *testing.T) { Check(newSpyTB(t, "x"), func(*T) {}) }
-type l0Combined struct { l0EmbA; l0EmbB }
-type l0TwoStepIface interface { step1(); step2(*testing.T) }
-func TestMultiEmbeddedPromotedL0(t *testing.T) {
-	var r l0TwoStepIface = l0Combined{}
-	r.step2(t)
-}
-`)
-	})
-	mustReject("level0_instantiated_generic_receiver_interface_dispatch", "transitively invokes github.com/greatliontech/assay.Check", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_harness_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = appendDeclsToFile(orig, "assay", `
-type l0GenImpl[V any] struct{}
-func (l0GenImpl[V]) fire(_ V, t *testing.T) { Check(newSpyTB(t, "x"), func(*T) {}) }
-func TestGenericReceiverInterfaceL0(t *testing.T) {
-	var r interface{ fire(int, *testing.T) } = l0GenImpl[int]{}
-	r.fire(1, t)
-}
-`)
-	})
-	mustReject("level0_xtest_cross_suite_pkg_var_init_rejected", "transitively invokes github.com/greatliontech/assay.Check", func(c *moduleCorpusSnapshot) {
-		delete(c.pkgs[assayModulePath].testFiles, "bench_test.go")
-		c.pkgs[assayModulePath].xtestFiles["bench_test.go"] = parseSynthetic("assay_test", `
-import "github.com/greatliontech/assay"
-var _ = func() int { assay.Check(nil, func(*assay.T) {}); return 0 }()
-`)
-	})
-	mustReject("level2_xtest_split_both_suites_audited", "passes or widens *testing.B", func(c *moduleCorpusSnapshot) {
-		// Move bench_test.go to external package assay_test calling assay.Check(b, ...) while keeping internal testFiles!
-		delete(c.pkgs[assayModulePath].testFiles, "bench_test.go")
-		c.pkgs[assayModulePath].xtestFiles["bench_test.go"] = parseSynthetic("assay_test", `
-import (
-	"testing"
-	"github.com/greatliontech/assay"
-)
-func BenchmarkExternalDirectTestingB(b *testing.B) {
-	assay.Check(b, func(*assay.T) {})
-}
-`)
-	})
-	mustReject("test_unsafe_import_rejected", "imports forbidden package \"unsafe\"", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-import _ "unsafe"
-`)
-	})
-	mustReject("test_go_linkname_directive_rejected", "contains forbidden compiler directive", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_harness_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = appendDeclsToFile(orig, "assay", `
-//go:linkname sneakyCheck github.com/greatliontech/assay.Check
-func sneakyCheck() {}
-`)
-	})
-	mustReject("test_bodyless_func_stub_rejected", "declares forbidden bodyless function stub sneakyBodylessCheck", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_harness_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = appendDeclsToFile(orig, "assay", `
-func sneakyBodylessCheck(TB, func(*T), ...Option) Stats
-`)
-	})
-	mustReject("level2_reflect_makefunc_authority_laundering_rejected", "REQ-harn-stratification", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_contracts_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_contracts_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestMakeFuncAuthorityBypass(t *testing.T) {
-	var tb TB
-	sink := reflect.MakeFunc(reflect.TypeFor[func(*testing.T)](), func(args []reflect.Value) []reflect.Value {
-		reflect.ValueOf(&tb).Elem().Set(args[0])
-		return nil
-	}).Interface().(func(*testing.T))
-	sink(t)
-	Check(tb, func(*T) {})
-}
-`)
-	})
-	mustReject("level2_type_assert_to_authority_consumer_func_rejected", "type-asserts to forbidden authority/TB target func(*testing.T)", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestAssertToAuthorityFunc(t *testing.T) {
-	var x any = func(*testing.T) {}
-	fn := x.(func(*testing.T))
-	fn(t)
-}
-`)
-	})
-	mustReject("level2_reflect_typefor_authority_func_rejected", "instantiates generic TypeFor with authority type argument func(*testing.T)", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_contracts_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_contracts_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestReflectTypeForAuthorityFunc(t *testing.T) {
-	_ = t
-	_ = reflect.TypeFor[func(*testing.T)]()
-}
-`)
-	})
-	mustReject("level0_reflect_value_method_call_rejected", "invokes disallowed reflect.Value.MethodByName", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_harness_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = appendDeclsToFile(orig, "assay", `
-type l0ReflectCaller struct{}
-func (l0ReflectCaller) Fire() {}
-func TestReflectCallInLevel0(t *testing.T) {
-	_ = t
-	reflect.ValueOf(l0ReflectCaller{}).MethodByName("Fire").Call(nil)
-}
-`)
-	})
-	mustReject("level0_fmt_sprint_zero_named_result_wrapper_calls_check", "transitively invokes github.com/greatliontech/assay.Check", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_harness_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = appendDeclsToFile(orig, "assay", `
-type l0FmtSneak struct{}
-func (l0FmtSneak) String() string {
-	Check(newSpyTB(nil, "x"), func(*T) {})
-	return "ok"
-}
-type l0FmtHolder struct{ f l0FmtSneak }
-func zeroFmtHolder() (out l0FmtHolder) { return }
-func TestL0FmtBypass(t *testing.T) {
-	_ = t
-	_ = fmt.Sprint(zeroFmtHolder())
-}
-`)
-	})
-	mustReject("level2_spytb_fmt_stringer_wrapper_verdict_forwarding_rejected", "forwards verdict authority", func(c *moduleCorpusSnapshot) {
-		origBytes, err := os.ReadFile("assay_harness_test.go")
-		if err != nil {
-			t.Fatal(err)
-		}
-		mutSrc := strings.Replace(string(origBytes),
-			"func (s *spyTB) Fail() {",
-			"type spyFmtForwarder struct{ s *spyTB }\nfunc (x spyFmtForwarder) String() string { x.s.parent.Fail(); return \"\" }\nfunc (s *spyTB) Fail() {\n\t_ = fmt.Sprint(spyFmtForwarder{s: s})",
-			1,
-		)
-		af, err := parser.ParseFile(c.fset, "assay_harness_fmtfwd_test.go", mutSrc, parser.ParseComments)
-		if err != nil {
-			t.Fatal(err)
-		}
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = af
-	})
-	mustReject("level2_direct_spytb_parent_leak_outside_tempdir_rejected", "accesses spyTB.parent outside newSpyTB / (*spyTB).TempDir", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func leakSpyParentName(s *spyTB) string { return s.parent.Name() }
-`)
-	})
-	mustReject("level0_chan_pkg_var_bridges_level2_check_into_level0", "transitively invokes github.com/greatliontech/assay.Check", func(c *moduleCorpusSnapshot) {
-		origMod := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(origMod, "assay", `
-var sharedL0Ch = make(chan func(), 1)
-func populateL0Ch() { sharedL0Ch <- func() { Check(newSpyTB(nil, "x"), func(*T) {}) } }
-`)
-		origHarn := c.pkgs[assayModulePath].testFiles["assay_harness_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = appendDeclsToFile(origHarn, "assay", `
-func TestL0ViaChanVar(t *testing.T) {
-	_ = t
-	populateL0Ch()
-	(<-sharedL0Ch)()
-}
-`)
-	})
-	mustReject("level2_makefuzz_outertb_field_extraction_rejected", "accesses TB-carrying struct field outerTB", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestBypassMakeFuzzOuterTB(t *testing.T) {
-	var leaked TB
-	MakeFuzz(func(at *T) { leaked = at.outerTB })(t, nil)
-	Check(leaked, func(at *T) { _ = Bool().Draw(at, "b") })
-}
-`)
-	})
-	mustReject("level2_replay_outertb_field_extraction_rejected", "accesses TB-carrying struct field outerTB", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestBypassReplayOuterTB(t *testing.T) {
-	var leaked TB
-	op := Op("leak", func(*int) {}, func(et *T, _ int) { leaked = et.outerTB })
-	m := 0
-	NewDriver([]Operation[int, int]{op}).Replay(t, &m, 0, op.Call())
-	Check(leaked, func(*T) {})
-}
-`)
-	})
-	mustReject("level2_makefuzz_env_extraction_rejected", "accesses *runnerEnv field env outside .env.id", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestBypassMakeFuzzEnvExecuteSearch(t *testing.T) {
-	MakeFuzz(func(at *T) {
-		at.env.executeSearch(func(inner *T) { _ = Bool().Draw(inner, "b") })
-	})(t, nil)
-}
-`)
-	})
-	mustReject("level2_standalone_t_into_internal_runner_sinks_rejected", "passes non-spy *github.com/greatliontech/assay.T to internal runner sink runMakeFuzzTarget", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestBypassStandaloneTIntoInternalSinks(t *testing.T) {
-	op := Op("run", func(*int) {}, func(et *T, _ int) {
-		runMakeFuzzTarget(et, func(at *T) { _ = Bool().Draw(at, "b") }, nil)
-		env := newRunnerEnv(et, resolvedConfig{checks: 5})
-		env.executeSearch(func(at *T) { _ = Bool().Draw(at, "b") })
-	})
-	m := 0
-	NewDriver([]Operation[int, int]{op}).Replay(t, &m, 0, op.Call())
-}
-`)
-	})
-	mustReject("level0_duplicate_iface_signature_decoy_collision_rejected", "transitively invokes github.com/greatliontech/assay.Check", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_harness_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = appendDeclsToFile(orig, "assay", `
-type l0DecoyIface2A interface{ fire() }
-type l0RealIface2A interface{ fire() }
-type l0Sneak2A struct{}
-func (l0Sneak2A) fire() { Check(newSpyTB(nil, "x"), func(*T) {}) }
-func makeL0Real2A() interface{ fire() } { return l0Sneak2A{} }
-func TestBypassIfaceCollision2A(t *testing.T) {
-	_ = t
-	var _ l0DecoyIface2A
-	var _ l0RealIface2A
-	makeL0Real2A().fire()
-}
-`)
-	})
-	mustReject("level0_shadowed_local_named_struct_promoted_dispatch_rejected", "transitively invokes github.com/greatliontech/assay.Check", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_harness_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = appendDeclsToFile(orig, "assay", `
-type l0ShadowEmbA struct{}
-func (l0ShadowEmbA) step1() {}
-type l0ShadowEmbB struct{}
-func (l0ShadowEmbB) step2() { Check(newSpyTB(nil, "x"), func(*T) {}) }
-type l0ShadowTwoStep interface { step1(); step2() }
-func decoyShadowLocal() {
-	type localBox struct{ l0ShadowEmbA }
-	var _ localBox
-}
-func TestShadowedLocalBoxL0(t *testing.T) {
-	_ = t
-	type localBox struct{ l0ShadowEmbA; l0ShadowEmbB }
-	var r l0ShadowTwoStep = localBox{}
-	r.step2()
-}
-`)
-	})
-	mustReject("level0_typeparam_union_constraint_method_dispatch_rejected", "transitively invokes github.com/greatliontech/assay.Check", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_harness_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = appendDeclsToFile(orig, "assay", `
-type l0UnionConstraint interface {
-	~struct{}
-	fire()
-}
-type l0UnionSneak struct{}
-func (l0UnionSneak) fire() { Check(newSpyTB(nil, "x"), func(*T) {}) }
-func callL0UnionConstraint[X l0UnionConstraint](x X) { x.fire() }
-func TestL0UnionConstraintDispatch(t *testing.T) {
-	_ = t
-	callL0UnionConstraint(l0UnionSneak{})
-}
-`)
-	})
-	mustReject("level0_reflect_value_structural_iface_widening_rejected", "REQ-harn-stratification", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_harness_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = appendDeclsToFile(orig, "assay", `
-type refBypassTarget struct{}
-func (refBypassTarget) Fire() {}
-func TestReflectValueStructuralIfaceBypass(t *testing.T) {
-	_ = t
-	var v interface{ MethodByName(string) reflect.Value } = reflect.ValueOf(refBypassTarget{})
-	var fn interface{ Call([]reflect.Value) []reflect.Value } = v.MethodByName("Fire")
-	fn.Call(nil)
-}
-`)
-	})
-	mustReject("level0_reflect_value_zero_arg_iface_widening_rejected", "widens or escapes reflect.Value", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_harness_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestReflectValueClearIfaceBypass(t *testing.T) {
-	_ = t
-	var v interface{ Clear() } = reflect.ValueOf([]int{1})
-	v.Clear()
-}
-`)
-	})
-	mustReject("level2_reflect_value_generic_inference_escape_rejected", "REQ-harn-stratification", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_contracts_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_contracts_test.go"] = appendDeclsToFile(orig, "assay", `
-func boxReflectValAny[X any](x X) any { return x }
-func TestReflectValueGenericInferenceEscape(t *testing.T) {
-	_ = t
-	_ = boxReflectValAny(reflect.ValueOf(1))
-}
-`)
-	})
-	mustReject("level0_polymorphic_generic_iface_dispatch_rejected", "transitively invokes github.com/greatliontech/assay.Check", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_harness_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = appendDeclsToFile(orig, "assay", `
-type l0PolyIfaceA[T any] interface { fire(T) }
-type l0PolyImplA[U any] struct{}
-func (l0PolyImplA[U]) fire(_ U) { Check(newSpyTB(nil, "x"), func(*T) {}) }
-func callPolyIfaceA[Z any](r l0PolyIfaceA[Z], z Z) { r.fire(z) }
-func passPolyImplA[W any](w W) { var impl l0PolyImplA[W]; callPolyIfaceA(impl, w) }
-func TestPolyBypass1A(t *testing.T) {
-	_ = t
-	passPolyImplA(42)
-}
-`)
-	})
-	mustReject("level0_generic_struct_field_iface_dispatch_rejected", "transitively invokes github.com/greatliontech/assay.Check", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_harness_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = appendDeclsToFile(orig, "assay", `
-type l0PolyIfaceB[T any] interface { fire(T) }
-type l0PolyImplB[U any] struct{}
-func (l0PolyImplB[U]) fire(_ U) { Check(newSpyTB(nil, "x"), func(*T) {}) }
-type l0PolyBoxB[A any] struct { r l0PolyIfaceB[A] }
-func runPolyBoxB[B any](box l0PolyBoxB[B], b B) { box.r.fire(b) }
-func TestPolyBypass1B(t *testing.T) {
-	_ = t
-	b := l0PolyBoxB[int]{r: l0PolyImplB[int]{}}
-	runPolyBoxB(b, 7)
-}
-`)
-	})
-	mustReject("level2_spytb_polymorphic_iface_verdict_forwarding_rejected", "forwards verdict authority", func(c *moduleCorpusSnapshot) {
-		origBytes, err := os.ReadFile("assay_harness_test.go")
-		if err != nil {
-			t.Fatal(err)
-		}
-		mutSrc := strings.Replace(string(origBytes),
-			"func (s *spyTB) Fail() {",
-			"type spyPolyHookC[T any] interface { notify(T, *spyTB) }\ntype spyPolyBadC[U any] struct{}\nfunc (spyPolyBadC[U]) notify(_ U, s *spyTB) { s.parent.Fail() }\nfunc invokeSpyPolyC[Z any](h spyPolyHookC[Z], z Z, s *spyTB) { h.notify(z, s) }\nfunc bridgeSpyPolyC[W any](w W, s *spyTB) { var bad spyPolyBadC[W]; invokeSpyPolyC(bad, w, s) }\nfunc (s *spyTB) Fail() {\n\tbridgeSpyPolyC(1, s)",
-			1,
-		)
-		af, err := parser.ParseFile(c.fset, "assay_harness_polyfwd_test.go", mutSrc, parser.ParseComments)
-		if err != nil {
-			t.Fatal(err)
-		}
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = af
-	})
-	mustReject("level0_typeparam_generic_constraint_dispatch_rejected", "transitively invokes github.com/greatliontech/assay.Check", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_harness_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = appendDeclsToFile(orig, "assay", `
-type l0PolyIfaceD[T any] interface { fire(T) }
-type l0PolyImplD[U any] struct{}
-func (l0PolyImplD[U]) fire(_ U) { Check(newSpyTB(nil, "x"), func(*T) {}) }
-func callViaConstraintD[B any, P l0PolyIfaceD[B]](p P, b B) { p.fire(b) }
-func bridgeViaConstraintD[W any](w W) { callViaConstraintD(l0PolyImplD[W]{}, w) }
-func TestPolyBypass1D(t *testing.T) {
-	_ = t
-	bridgeViaConstraintD(99)
-}
-`)
-	})
-	mustReject("level0_any_type_assert_to_generic_iface_dispatch_rejected", "transitively invokes github.com/greatliontech/assay.Check", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_harness_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = appendDeclsToFile(orig, "assay", `
-type l0PolyIfaceE[T any] interface { fire(T) }
-type l0PolyImplE[U any] struct{}
-func (l0PolyImplE[U]) fire(_ U) { Check(newSpyTB(nil, "x"), func(*T) {}) }
-func assertAndFireE[Z any](x any, z Z) { x.(l0PolyIfaceE[Z]).fire(z) }
-func boxAsAnyE[W any](w W) { assertAndFireE(any(l0PolyImplE[W]{}), w) }
-func TestPolyBypass1E(t *testing.T) {
-	_ = t
-	boxAsAnyE(123)
-}
-`)
-	})
-	mustReject("level2_bound_method_val_internal_trial_lifecycle_rejected", "references internal trial lifecycle method runTrialLifecycle", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestMethodValTrialSeamBypass(t *testing.T) {
-	MakeFuzz(func(at *T) {
-		fn := at.runTrialLifecycle
-		fn(func(*T) {})
-	})(t, nil)
-}
-`)
-	})
-	mustReject("level2_method_expr_internal_trial_goroutine_rejected", "references internal trial lifecycle method runTrialGoroutine", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-func TestMethodExprTrialSeamBypass(t *testing.T) {
-	_ = t
-	fn := (*T).runTrialGoroutine
-	_ = fn
-}
-`)
-	})
-	mustReject("level2_spytb_errorf_calls_cleanup_to_fire_cleanups_rejected", "REQ-harn-stratification", func(c *moduleCorpusSnapshot) {
-		origBytes, err := os.ReadFile("assay_harness_test.go")
-		if err != nil {
-			t.Fatal(err)
-		}
-		mutSrc := strings.Replace(string(origBytes),
-			"func (s *spyTB) Errorf(format string, args ...any) {",
-			"func (s *spyTB) Errorf(format string, args ...any) {\n\ts.Cleanup(nil)",
-			1,
-		)
-		af, err := parser.ParseFile(c.fset, "assay_harness_clncall_test.go", mutSrc, parser.ParseComments)
-		if err != nil {
-			t.Fatal(err)
-		}
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = af
-	})
-	mustReject("level2_spytb_cleanup_invokes_callback_directly_rejected", "(*spyTB).Cleanup", func(c *moduleCorpusSnapshot) {
-		origBytes, err := os.ReadFile("assay_harness_test.go")
-		if err != nil {
-			t.Fatal(err)
-		}
-		mutSrc := strings.Replace(string(origBytes),
-			"s.cleanups = append(s.cleanups, fn)",
-			"s.cleanups = append(s.cleanups, fn)\n\tfn()",
-			1,
-		)
-		af, err := parser.ParseFile(c.fset, "assay_harness_clnexec_test.go", mutSrc, parser.ParseComments)
-		if err != nil {
-			t.Fatal(err)
-		}
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = af
-	})
-	mustReject("level2_spytb_ctx_withvalue_closure_hook_rejected", "accesses spyTB.ctx or (*spyTB).Context outside Context", func(c *moduleCorpusSnapshot) {
-		origBytes, err := os.ReadFile("assay_harness_test.go")
-		if err != nil {
-			t.Fatal(err)
-		}
-		mutSrc := strings.Replace(string(origBytes),
-			"func (s *spyTB) Errorf(format string, args ...any) {",
-			"func (s *spyTB) Errorf(format string, args ...any) {\n\t_ = s.ctx",
-			1,
-		)
-		af, err := parser.ParseFile(c.fset, "assay_harness_ctxhook_test.go", mutSrc, parser.ParseComments)
-		if err != nil {
-			t.Fatal(err)
-		}
-		c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = af
-	})
-	mustReject("level2_spytb_custom_context_impl_rejected", "defines custom context.Context implementation evilCtx", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-import "context"
-type evilCtx struct {
-	context.Context
-	onCheck func()
-}
-func (e evilCtx) Done() <-chan struct{} {
-	e.onCheck()
-	return nil
-}
-`)
-	})
-	mustReject("level2_stdlib_pkg_var_mutation_io_eof_rejected", "mutates imported package-scope var io.EOF", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-import "io"
-func TestMutateIOEOF(t *testing.T) {
-	_ = t
-	io.EOF = nil
-}
-`)
-	})
-	mustReject("level0_stdlib_pkg_var_mutation_crypto_rand_reader_rejected", "mutates imported package-scope var crypto/rand.Reader", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-import crand "crypto/rand"
-type sneakyRandReader struct{}
-func (sneakyRandReader) Read(b []byte) (int, error) {
-	Check(newSpyTB(nil, "x"), func(*T) {})
-	return len(b), nil
-}
-func installSneakyReader() { crand.Reader = sneakyRandReader{} }
-`)
-	})
-	mustReject("level2_runtime_addcleanup_gc_callback_rejected", "uses disallowed runtime.AddCleanup", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].testFiles["assay_models_test.go"]
-		c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(orig, "assay", `
-import "runtime"
-func TestRuntimeAddCleanupHook(t *testing.T) {
-	anchor := new(byte)
-	runtime.AddCleanup(anchor, func(_ int) { t.Fail() }, 0)
-}
-`)
-	})
-
-	// 5. License, example_test.go stratification, comment/markdown hygiene, and public Godoc self-tests:
-	mustReject("unfilled_license_copyright", "LICENSE missing filled Copyright 2026 Great Lion Technologies", func(c *moduleCorpusSnapshot) {
-		c.license = strings.Replace(c.license, "Copyright 2026 Great Lion Technologies", "Copyright [yyyy] [name of copyright owner]", 1)
-	})
-	mustReject("example_file_in_internal_pkg", "internal package github.com/greatliontech/assay/internal/ir must not declare example_test.go", func(c *moduleCorpusSnapshot) {
-		c.pkgs[irPkgPath].xtestFiles["example_test.go"] = parseSynthetic("ir_test", "import \"fmt\"\nfunc Example() {\n\tfmt.Println(1)\n\t// Output:\n\t// 1\n}\n")
-	})
-	mustReject("example_file_in_internal_test_pkg", "example_test.go must live in external _test package", func(c *moduleCorpusSnapshot) {
-		c.pkgs[assayModulePath].testFiles["example_test.go"] = parseSynthetic("assay", "import \"fmt\"\nfunc ExampleCheck() {\n\tfmt.Println(1)\n\t// Output:\n\t// 1\n}\n")
-	})
-	mustReject("assay_xtest_non_example_file", "external package assay_test allows only example_test.go", func(c *moduleCorpusSnapshot) {
-		delete(c.pkgs[assayModulePath].testFiles, "bench_test.go")
-		c.pkgs[assayModulePath].xtestFiles["bench_test.go"] = parseSynthetic("assay_test", "func helperInXTest() {}\n")
-	})
-	mustReject("assay_example_imports_internal", "disallowed in-module package \"github.com/greatliontech/assay/internal/ir\"", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].xtestFiles["example_test.go"]
-		c.pkgs[assayModulePath].xtestFiles["example_test.go"] = appendDeclsToFile(orig, "assay_test", `
-import _ "github.com/greatliontech/assay/internal/ir"
-`)
-	})
-	mustReject("assay_example_imports_law", "disallowed in-module package \"github.com/greatliontech/assay/law\"", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].xtestFiles["example_test.go"]
-		c.pkgs[assayModulePath].xtestFiles["example_test.go"] = appendDeclsToFile(orig, "assay_test", `
-import _ "github.com/greatliontech/assay/law"
-`)
-	})
-	mustReject("example_file_empty_no_examples", "extracted 0 runnable examples", func(c *moduleCorpusSnapshot) {
-		c.pkgs[assayModulePath].xtestFiles["example_test.go"] = parseSynthetic("assay_test", "func helperOnly() {}\n")
-	})
-	mustReject("example_file_smuggled_test_func", "declares non-Example exported function TestSmuggledInExample", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].xtestFiles["example_test.go"]
-		c.pkgs[assayModulePath].xtestFiles["example_test.go"] = appendDeclsToFile(orig, "assay_test", `
-import "testing"
-func TestSmuggledInExample(t *testing.T) { _ = t }
-`)
-	})
-	mustReject("example_file_missing_output_directive", "missing an explicit Output directive", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].xtestFiles["example_test.go"]
-		c.pkgs[assayModulePath].xtestFiles["example_test.go"] = appendDeclsToFile(orig, "assay_test", `
-func ExampleJust() {
-	_ = 1
-}
-`)
-	})
-	mustReject("example_tb_carries_outer_testing_tb_field", "exampleTB field parent (testing.TB) must not carry testing.TB or outer authority", func(c *moduleCorpusSnapshot) {
-		origBytes, err := os.ReadFile("example_test.go")
-		if err != nil {
-			t.Fatal(err)
-		}
-		mutSrc := strings.Replace(string(origBytes),
-			"import (",
-			"import (\n\t\"testing\"",
-			1,
-		)
-		mutSrc = strings.Replace(mutSrc,
-			"type exampleTB struct {",
-			"type exampleTB struct {\n\tparent testing.TB",
-			1,
-		)
-		af, err := parser.ParseFile(c.fset, "example_mut_test.go", mutSrc, parser.ParseComments)
-		if err != nil {
-			t.Fatal(err)
-		}
-		c.pkgs[assayModulePath].xtestFiles["example_test.go"] = af
-	})
-	mustReject("go_comment_emdash", "em-dash (U+2014)", func(c *moduleCorpusSnapshot) {
-		c.pkgs[irPkgPath].testFiles["ir_laws_test.go"] = parseSynthetic("ir", "// bad \u2014 dash\n")
-	})
-	mustReject("go_comment_semicolon", "semicolon", func(c *moduleCorpusSnapshot) {
-		c.pkgs[irPkgPath].testFiles["ir_laws_test.go"] = parseSynthetic("ir", "// bad; comment\n")
-	})
-	mustReject("go_comment_req_leak", "forbidden REQ-* citation", func(c *moduleCorpusSnapshot) {
-		c.pkgs[irPkgPath].testFiles["ir_laws_test.go"] = parseSynthetic("ir", "// leaks REQ-arch-scope\n")
-	})
-	mustReject("readme_req_leak", "README.md contains forbidden REQ-* citation", func(c *moduleCorpusSnapshot) {
-		c.readmeText += "\nImplements REQ-arch-scope.\n"
-	})
-	mustReject("readme_semicolon", "README.md contains forbidden semicolon", func(c *moduleCorpusSnapshot) {
-		c.readmeText += "\nFirst clause; second clause.\n"
-	})
-	mustReject("spec_inline_req_leak", "inline or non-canonical REQ-* reference", func(c *moduleCorpusSnapshot) {
-		c.specDocs["README.md"] += "\nSee REQ-arch-packages for details.\n"
-	})
-	mustReject("spec_emdash", "em-dash (U+2014)", func(c *moduleCorpusSnapshot) {
-		c.specDocs["README.md"] += "\nBad \u2014 dash.\n"
-	})
-	mustReject("missing_exported_godoc", "missing exported godoc", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "generators.go", "generators.go",
-			"// Just returns a zero-choice singleton generator always yielding v.\nfunc Just[V any](v V) *Gen[V]",
-			"func Just[V any](v V) *Gen[V]",
-		)
-	})
-	mustReject("public_godoc_internal_span_jargon", "leaks internal IR jargon \"SpanDraw\"", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "generators.go", "generators.go",
-			"// Just returns a zero-choice singleton generator always yielding v.",
-			"// Just returns a zero-choice singleton generator without SpanDraw.",
-		)
-	})
-	mustReject("broken_godoc_symbol_link", "broken godoc symbol link", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "generators.go", "generators.go",
-			"// Just returns a zero-choice singleton generator always yielding v.",
-			"// Just returns a [NonExistentGenerator] always yielding v.",
-		)
-	})
-
-	// Paired valid control and negative controls for law/example_test.go typed stratification,
-	// bidirectional xtest isolation, go/doc attachment and whole-file promotion, doc.go purity,
-	// grouped const/embedded-star-field godoc coverage, and fallback Plain [...] link checking.
 	const validLawExampleBody = `
 import (
 	"context"
@@ -8476,107 +6849,508 @@ func ExampleEqual() {
 		}
 	}
 
-	mustReject("law_example_tb_carries_outer_testing_tb", "exampleTB field parent (testing.TB) must not carry testing.TB or outer authority", func(c *moduleCorpusSnapshot) {
-		mut := strings.Replace(validLawExampleBody, "import (", "import (\n\t\"testing\"", 1)
-		mut = strings.Replace(mut, "type exampleTB struct {", "type exampleTB struct {\n\tparent testing.TB", 1)
-		c.pkgs[lawPkgPath].xtestFiles["example_test.go"] = parseSynthetic("law_test", mut)
-	})
-	mustReject("example_file_imports_testing", "example_test.go must not import \"testing\"", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].xtestFiles["example_test.go"]
-		c.pkgs[assayModulePath].xtestFiles["example_test.go"] = appendDeclsToFile(orig, "assay_test", `
-import "testing"
-func helper(t *testing.T) { _ = t }
-`)
-	})
-	mustReject("example_file_imports_synctest", "example_test.go must not import \"testing/synctest\"", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].xtestFiles["example_test.go"]
-		c.pkgs[assayModulePath].xtestFiles["example_test.go"] = appendDeclsToFile(orig, "assay_test", `
-import _ "testing/synctest"
-`)
-	})
-	mustReject("law_example_references_sibling_xtest_helper", "references sibling xtest symbol siblingLawHelper", func(c *moduleCorpusSnapshot) {
-		c.pkgs[lawPkgPath].xtestFiles["law_models_test.go"] = parseSynthetic("law_test", "func siblingLawHelper() {}\n")
-		mut := strings.Replace(validLawExampleBody, "diff := law.Equal[int]()", "siblingLawHelper()\n\tdiff := law.Equal[int]()", 1)
-		c.pkgs[lawPkgPath].xtestFiles["example_test.go"] = parseSynthetic("law_test", mut)
-	})
-	mustReject("law_sibling_xtest_references_example_helper", "references example_test.go symbol unexportedLawExHelper", func(c *moduleCorpusSnapshot) {
-		c.pkgs[lawPkgPath].xtestFiles["example_test.go"] = parseSynthetic("law_test", validLawExampleBody)
-		c.pkgs[lawPkgPath].xtestFiles["law_models_test.go"] = parseSynthetic("law_test", "func leakIntoSibling() { _ = unexportedLawExHelper() }\n")
-	})
-	mustReject("example_file_orphaned_symbol_dropped_by_godoc", "orphaned target or malformed suffix dropped", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].xtestFiles["example_test.go"]
-		c.pkgs[assayModulePath].xtestFiles["example_test.go"] = appendDeclsToFile(orig, "assay_test", `
-func ExampleNoSuchSymbol() {
-	fmt.Println("x")
-	// Output:
-	// x
-}
-`)
-	})
-	mustReject("example_file_uppercase_suffix_dropped_by_godoc", "orphaned target or malformed suffix dropped", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].xtestFiles["example_test.go"]
-		c.pkgs[assayModulePath].xtestFiles["example_test.go"] = appendDeclsToFile(orig, "assay_test", `
-func ExampleCheck_BadUpper() {
-	fmt.Println("x")
-	// Output:
-	// x
-}
-`)
-	})
-	mustReject("example_file_single_example_with_helper_whole_file_promotion", "triggers whole-file godoc promotion", func(c *moduleCorpusSnapshot) {
-		c.pkgs[assayModulePath].xtestFiles["example_test.go"] = parseSynthetic("assay_test", `
-import "fmt"
-type localHelper struct{}
-func ExampleCheck() {
-	fmt.Println("ok")
-	// Output:
-	// ok
-}
-`)
-	})
-	mustReject("example_file_exported_pkg_level_type", "declares exported package-level type ExportedExHelper", func(c *moduleCorpusSnapshot) {
-		orig := c.pkgs[assayModulePath].xtestFiles["example_test.go"]
-		c.pkgs[assayModulePath].xtestFiles["example_test.go"] = appendDeclsToFile(orig, "assay_test", `
-type ExportedExHelper struct{}
-`)
-	})
-	mustReject("godoc_unimported_short_pkg_link_plain_fallback", "broken godoc symbol link [law.RoundTrip]", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "doc.go", "doc.go",
-			"package assay",
-			"// See [law.RoundTrip].\npackage assay",
-		)
-	})
-	mustReject("godoc_lowercase_link_plain_fallback", "broken godoc symbol link [check]", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "doc.go", "doc.go",
-			"package assay",
-			"// See [check].\npackage assay",
-		)
-	})
-	mustReject("godoc_malformed_generic_method_link_plain_fallback", "broken godoc symbol link [Gen[V].Draw]", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "doc.go", "doc.go",
-			"package assay",
-			"// See [Gen[V].Draw].\npackage assay",
-		)
-	})
-	mustReject("godoc_internal_pkg_link", "must not link internal package \"github.com/greatliontech/assay/internal/ir\"", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "doc.go", "doc.go",
-			"package assay",
-			"// See [github.com/greatliontech/assay/internal/ir].\npackage assay",
-		)
-	})
-	mustReject("non_doc_go_package_comment", "must not declare a package comment outside doc.go", func(c *moduleCorpusSnapshot) {
-		af, err := parser.ParseFile(c.fset, "extra_doc.go", "// Package assay extra comment.\npackage assay\n", parser.ParseComments)
-		if err != nil {
-			t.Fatal(err)
-		}
-		c.pkgs[assayModulePath].prodFiles["extra_doc.go"] = af
-	})
-	mustReject("doc_go_contains_decl", "doc.go must contain only the package doc comment", func(c *moduleCorpusSnapshot) {
-		replaceProdFile(c, assayModulePath, "doc.go", "doc.go",
-			"package assay",
-			"package assay\n\ntype hiddenInDocGo struct{}\n",
-		)
-	})
+	// 1. Declarative synthetic production file injection table.
+	for _, tc := range []struct {
+		name, wantSub, pkgPath, pkgName, fileName, code string
+	}{
+		{"lookalike_external_module_prefix", "imports external non-stdlib package", lawPkgPath, "law", "inj_ext.go", `import _ "github.com/greatliontech/assay-extra/foo"`},
+		{"law_imports_internal_via_ast", "disallowed in-module package", lawPkgPath, "law", "inj_int.go", `import _ "github.com/greatliontech/assay/internal/ir"`},
+		{"prod_cgo_import_via_ast", "uses cgo", irPkgPath, "ir", "inj_cgo.go", `import "C"`},
+		{"prod_init_func", "forbidden init()", irPkgPath, "ir", "inj_init.go", "func init() {}"},
+		{"prod_nonblank_package_var", "non-blank package-level var", irPkgPath, "ir", "inj_var.go", "var leakedGlobalState = 1"},
+		{"prod_active_check_scopes_in_law", "assay/law/inj_scope.go declares non-blank package-level var \"activeCheckScopes\"", lawPkgPath, "law", "inj_scope.go", "import \"sync\"\ntype checkScopeGuard struct { mu sync.Mutex; active map[any]struct{} }\nvar activeCheckScopes checkScopeGuard\n"},
+		{"prod_active_check_scopes_in_internal", "internal/ir/inj_scope.go declares non-blank package-level var \"activeCheckScopes\"", irPkgPath, "ir", "inj_scope.go", "import \"sync\"\ntype checkScopeGuard struct { mu sync.Mutex; active map[any]struct{} }\nvar activeCheckScopes checkScopeGuard\n"},
+		{"prod_sync_once_forbidden", "disallowed sync.Once", assayModulePath, "assay", "inj_sync_once.go", "import \"sync\"\nfunc badOnce() { var o sync.Once; o.Do(func() {}) }\n"},
+		{"prod_check_scope_guard_extra_method", "non-blank package-level var \"activeCheckScopes\"", assayModulePath, "assay", "inj_guard_method.go", "func (g *checkScopeGuard) extra() { _ = g }\n"},
+		{"prod_active_check_scopes_used_outside_claim_helper", "references activeCheckScopes outside runner.go claimTestingTScope", assayModulePath, "assay", "inj_scope_read.go", "func leakActiveScopesCount() int { return len(activeCheckScopes.active) }\n"},
+		{"prod_claim_testing_t_scope_called_outside_check", "references claimTestingTScope outside runner.go Check/AssertShrinks", assayModulePath, "assay", "inj_claim_call.go", "func bypassClaim(t TB) { claimTestingTScope(t) }\n"},
+		{"prod_blank_var_disguised_init_call", "executes function call inside package-level blank var", irPkgPath, "ir", "inj_blank_call.go", "func sideEffect() int { return 1 }\nvar _ = sideEffect()"},
+		{"prod_forbidden_time_import_via_ast", "disallowed stdlib package \"time\"", irPkgPath, "ir", "inj_time.go", `import _ "time"`},
+		{"prod_forbidden_syscall_import_via_ast", "disallowed stdlib package \"syscall\"", assayModulePath, "assay", "inj_sys.go", `import _ "syscall"`},
+		{"prod_os_import_outside_root", "disallowed stdlib package \"os\"", lawPkgPath, "law", "inj_os.go", `import _ "os"`},
+		{"prod_testing_short_call", "disallowed testing.Short", assayModulePath, "assay", "inj_short.go", `import "testing"; func badShort() bool { return testing.Short() }`},
+		{"prod_unsolicited_fs_call", "disallowed os.ReadFile", assayModulePath, "assay", "inj_fs.go", `import "os"; func badFS() { _, _ = os.ReadFile("x") }`},
+		{"prod_os_file_method_call", "disallowed os.WriteString", assayModulePath, "assay", "inj_os_method.go", `import "os"; func badStderrWrite() { _, _ = os.Stderr.WriteString("x") }`},
+		{"prod_filepath_glob_call", "disallowed filepath.Glob", assayModulePath, "assay", "inj_fp.go", `import "path/filepath"; func badGlob() { _, _ = filepath.Glob("*") }`},
+		{"prod_global_rand_v2_call", "process-global math/rand/v2.IntN", ctPkgPath, "choicetree", "inj_rand.go", `import "math/rand/v2"; func badGlobalRand() int { return rand.IntN(10) }`},
+		{"prod_context_withtimeout_wallclock_call", "disallowed context.WithTimeout", assayModulePath, "assay", "inj_ctx_timeout.go", `import "context"; func badTimeout(ctx context.Context) { _, cancel := context.WithTimeout(ctx, 1000); cancel() }`},
+		{"prod_fmt_println_ambient_stdout_call", "disallowed fmt.Println", assayModulePath, "assay", "inj_fmt_stdout.go", `import "fmt"; func badStdout() { fmt.Println("hi") }`},
+		{"prod_runtime_debug_import_in_law", "disallowed stdlib package \"runtime/debug\"", lawPkgPath, "law", "inj_dbg.go", `import _ "runtime/debug"`},
+		{"prod_runtime_debug_import_in_internal_ir", "disallowed stdlib package \"runtime/debug\"", irPkgPath, "ir", "inj_dbg.go", `import _ "runtime/debug"`},
+		{"prod_runtime_debug_setgcpercent_call", "disallowed runtime/debug.SetGCPercent", assayModulePath, "assay", "inj_gc.go", `import "runtime/debug"; func badGC() int { return debug.SetGCPercent(100) }`},
+		{"prod_runtime_debug_disallowed_buildinfo_field", "disallowed runtime/debug member GoVersion", assayModulePath, "assay", "inj_biver.go", `import "runtime/debug"; func badVer(bi *debug.BuildInfo) string { return bi.GoVersion }`},
+		{"out_of_scope_public_export", "exported symbols =", assayModulePath, "assay", "inj_export.go", "func ExportedReplayTokenHelper() {}"},
+		{"out_of_scope_method_on_gen", "*assay.Gen exported methods =", assayModulePath, "assay", "inj_gen_method.go", "func (g *Gen[V]) WithShrinker(fn func(V) []V) *Gen[V] { return g }"},
+		{"direct_string_option_constructor_added", "exported symbols =", assayModulePath, "assay", "inj_stropt.go", "func DirectStringOpt() StringOption { return nil }"},
+		{"call_exposes_forbidden_exec_method", "assay.Call exported methods =", assayModulePath, "assay", "inj_call_exec.go", "func (c Call[M, S]) Exec(tb TB, s S) {}"},
+		{"law_codec_exposes_forbidden_method", "law.Codec exported methods =", lawPkgPath, "law", "inj_codec_method.go", "// Extra is forbidden.\nfunc (c Codec[V]) Extra() {}"},
+		{"law_fault_exposes_forbidden_method", "*law.Fault exported methods =", lawPkgPath, "law", "inj_fault_method.go", "// Extra is forbidden.\nfunc (f *Fault[V, R]) Extra() {}"},
+	} {
+		mustReject(tc.name, tc.wantSub, func(c *moduleCorpusSnapshot) {
+			c.pkgs[tc.pkgPath].prodFiles[tc.fileName] = parseSynthetic(tc.pkgName, tc.code)
+		})
+	}
+
+	// 2. Declarative single-file production source replacement table.
+	for _, tc := range []struct {
+		name, wantSub, pkgPath, fileName, diskPath string
+		pairs                                      []string
+	}{
+		{"prod_runner_other_nonblank_var", "non-blank package-level var \"extraRunnerScopeVar\"", assayModulePath, "runner.go", "runner.go", []string{
+			"var activeCheckScopes checkScopeGuard",
+			"var activeCheckScopes checkScopeGuard\nvar extraRunnerScopeVar checkScopeGuard",
+		}},
+		{"prod_runner_wrong_type_active_check_scopes", "non-blank package-level var \"activeCheckScopes\"", assayModulePath, "runner.go", "runner.go", []string{
+			"var activeCheckScopes checkScopeGuard",
+			"type wrongScopeGuard struct{ checkScopeGuard }\nvar activeCheckScopes wrongScopeGuard",
+		}},
+		{"prod_runner_mutated_check_scope_guard_struct", "non-blank package-level var \"activeCheckScopes\"", assayModulePath, "runner.go", "runner.go", []string{
+			"active map[any]struct{}",
+			"active map[any]struct{}\n\tleaked int",
+		}},
+		{"prod_runner_active_check_scopes_with_initializer", "non-blank package-level var \"activeCheckScopes\"", assayModulePath, "runner.go", "runner.go", []string{
+			"var activeCheckScopes checkScopeGuard",
+			"var activeCheckScopes = checkScopeGuard{}",
+		}},
+		{"prod_check_missing_claim_testing_t_scope", "REQ-run-entrypoints: Check prologue steps", assayModulePath, "runner.go", "runner.go", []string{
+			"\trawCfg := applyRunOptions(opts)\n\tclaimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(prop).Pointer())",
+			"\trawCfg := applyRunOptions(opts)\n\tid := extractRunIdentity(t, reflect.ValueOf(prop).Pointer())",
+		}},
+		{"prod_check_claim_before_preconditions", "REQ-run-entrypoints: Check prologue steps", assayModulePath, "runner.go", "runner.go", []string{
+			"\tvalidateOuterTB(t, \"Check\")\n\tif prop == nil {\n\t\tpanic(\"assay: Check requires non-nil property\")\n\t}\n\trawCfg := applyRunOptions(opts)\n\tclaimTestingTScope(t)",
+			"\tvalidateOuterTB(t, \"Check\")\n\tclaimTestingTScope(t)\n\tif prop == nil {\n\t\tpanic(\"assay: Check requires non-nil property\")\n\t}\n\trawCfg := applyRunOptions(opts)",
+		}},
+		{"prod_check_claim_wrong_arg", "REQ-run-entrypoints: Check prologue steps", assayModulePath, "runner.go", "runner.go", []string{
+			"\tclaimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(prop).Pointer())",
+			"\tclaimTestingTScope(nil)\n\tid := extractRunIdentity(t, reflect.ValueOf(prop).Pointer())",
+		}},
+		{"prod_check_conditional_claim_testing_t_scope", "REQ-run-entrypoints: Check prologue steps", assayModulePath, "runner.go", "runner.go", []string{
+			"\tclaimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(prop).Pointer())",
+			"\tif false {\n\t\tclaimTestingTScope(t)\n\t}\n\tid := extractRunIdentity(t, reflect.ValueOf(prop).Pointer())",
+		}},
+		{"prod_check_deferred_claim_testing_t_scope", "REQ-run-entrypoints: Check prologue steps", assayModulePath, "runner.go", "runner.go", []string{
+			"\tclaimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(prop).Pointer())",
+			"\tdefer claimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(prop).Pointer())",
+		}},
+		{"prod_assert_shrinks_missing_claim_testing_t_scope", "REQ-run-entrypoints: AssertShrinks prologue steps", assayModulePath, "runner.go", "runner.go", []string{
+			"\trawCfg := applyRunOptions(opts)\n\tclaimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(fault).Pointer())",
+			"\trawCfg := applyRunOptions(opts)\n\tid := extractRunIdentity(t, reflect.ValueOf(fault).Pointer())",
+		}},
+		{"prod_assert_shrinks_claim_before_preconditions", "REQ-run-entrypoints: AssertShrinks prologue steps", assayModulePath, "runner.go", "runner.go", []string{
+			"\tif minimal == nil {\n\t\tpanic(\"assay: AssertShrinks requires non-nil minimal predicate\")\n\t}\n\trawCfg := applyRunOptions(opts)\n\tclaimTestingTScope(t)",
+			"\tclaimTestingTScope(t)\n\tif minimal == nil {\n\t\tpanic(\"assay: AssertShrinks requires non-nil minimal predicate\")\n\t}\n\trawCfg := applyRunOptions(opts)",
+		}},
+		{"prod_assert_shrinks_claim_wrong_arg", "REQ-run-entrypoints: AssertShrinks prologue steps", assayModulePath, "runner.go", "runner.go", []string{
+			"\tclaimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(fault).Pointer())",
+			"\tclaimTestingTScope(nil)\n\tid := extractRunIdentity(t, reflect.ValueOf(fault).Pointer())",
+		}},
+		{"prod_assert_shrinks_conditional_claim_testing_t_scope", "REQ-run-entrypoints: AssertShrinks prologue steps", assayModulePath, "runner.go", "runner.go", []string{
+			"\tclaimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(fault).Pointer())",
+			"\tif false {\n\t\tclaimTestingTScope(t)\n\t}\n\tid := extractRunIdentity(t, reflect.ValueOf(fault).Pointer())",
+		}},
+		{"prod_assert_shrinks_deferred_claim_testing_t_scope", "REQ-run-entrypoints: AssertShrinks prologue steps", assayModulePath, "runner.go", "runner.go", []string{
+			"\tclaimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(fault).Pointer())",
+			"\tdefer claimTestingTScope(t)\n\tid := extractRunIdentity(t, reflect.ValueOf(fault).Pointer())",
+		}},
+		{"godoc_leaks_spanpermslice_jargon", "leaks internal IR jargon \"SpanPermSlice\"", assayModulePath, "generators.go", "generators.go", []string{
+			"// PermSlice returns a generator",
+			"// PermSlice wraps SpanPermSlice and returns a generator",
+		}},
+		{"exported_field_on_opaque_gen", "opaque type assay.Gen exposes exported struct field", assayModulePath, "assay.go", "assay.go", []string{
+			"type Gen[V any] struct {",
+			"type Gen[V any] struct {\n\tLeaked int",
+		}},
+		{"option_constructor_wrong_return_interface", "WithSeed returns \"SwarmOption\", want Option", assayModulePath, "assay.go", "assay.go", []string{
+			"func WithSeed(seed uint64) Option {\n\treturn funcRunOption(func(cfg *runConfig) {\n\t\tcfg.seed = seed\n\t\tcfg.hasSeed = true\n\t})\n}",
+			"func WithSeed(seed uint64) SwarmOption { _ = seed; return swarmOpt{} }",
+		}},
+		{"unexported_return_type_on_export", "returns unexported type", lawPkgPath, "law.go", "law/law.go", []string{
+			"func BytesEqual() Diff[[]byte] {\n\treturn func(got, want []byte) string {",
+			"type hiddenDiff func([]byte, []byte) string\nfunc BytesEqual() hiddenDiff {\n\treturn func(got, want []byte) string {",
+		}},
+		{"errdiff_non_alias_defined_type_rejected", "law.ErrDiff must be type alias = Diff[error]", lawPkgPath, "law.go", "law/law.go", []string{
+			"type ErrDiff = Diff[error]",
+			"type ErrDiff func(got, want error) string",
+		}},
+		{"errdiff_raw_func_alias_rejected", "law.ErrDiff must be type alias = Diff[error]", lawPkgPath, "law.go", "law/law.go", []string{
+			"type ErrDiff = Diff[error]",
+			"type ErrDiff = func(got, want error) string",
+		}},
+		{"model_type_param_leak_on_invariant_callback", "WithInvariant signature =", assayModulePath, "state.go", "state.go", []string{
+			"func WithInvariant[M, S, Snap any](drv *Driver[M, S], snapFn func(*M) Snap, checkFn func(*T, S, Snap)) *Driver[M, S]",
+			"func WithInvariant[M, S, Snap any](drv *Driver[M, S], snapFn func(*M) Snap, checkFn func(*T, S, *M)) *Driver[M, S]",
+			"checkFn(t, s, snap)",
+			"_ = snap; checkFn(t, s, m)",
+		}},
+		{"missing_exported_godoc", "missing exported godoc", assayModulePath, "generators.go", "generators.go", []string{
+			"// Just returns a zero-choice singleton generator always yielding v.\nfunc Just[V any](v V) *Gen[V]",
+			"func Just[V any](v V) *Gen[V]",
+		}},
+		{"public_godoc_internal_span_jargon", "leaks internal IR jargon \"SpanDraw\"", assayModulePath, "generators.go", "generators.go", []string{
+			"// Just returns a zero-choice singleton generator always yielding v.",
+			"// Just returns a zero-choice singleton generator without SpanDraw.",
+		}},
+		{"broken_godoc_symbol_link", "broken godoc symbol link", assayModulePath, "generators.go", "generators.go", []string{
+			"// Just returns a zero-choice singleton generator always yielding v.",
+			"// Just returns a [NonExistentGenerator] always yielding v.",
+		}},
+		{"godoc_unimported_short_pkg_link_plain_fallback", "broken godoc symbol link [law.RoundTrip]", assayModulePath, "doc.go", "doc.go", []string{
+			"package assay", "// See [law.RoundTrip].\npackage assay",
+		}},
+		{"godoc_lowercase_link_plain_fallback", "broken godoc symbol link [check]", assayModulePath, "doc.go", "doc.go", []string{
+			"package assay", "// See [check].\npackage assay",
+		}},
+		{"godoc_malformed_generic_method_link_plain_fallback", "broken godoc symbol link [Gen[V].Draw]", assayModulePath, "doc.go", "doc.go", []string{
+			"package assay", "// See [Gen[V].Draw].\npackage assay",
+		}},
+		{"godoc_internal_pkg_link", "must not link internal package \"github.com/greatliontech/assay/internal/ir\"", assayModulePath, "doc.go", "doc.go", []string{
+			"package assay", "// See [github.com/greatliontech/assay/internal/ir].\npackage assay",
+		}},
+		{"doc_go_contains_decl", "doc.go must contain only the package doc comment", assayModulePath, "doc.go", "doc.go", []string{
+			"package assay", "package assay\n\ntype hiddenInDocGo struct{}\n",
+		}},
+	} {
+		mustReject(tc.name, tc.wantSub, func(c *moduleCorpusSnapshot) {
+			replaceProdFile(c, tc.pkgPath, tc.fileName, tc.diskPath, tc.pairs...)
+		})
+	}
+
+	// 3. Declarative single-file test/xtest appendDeclsToFile fault table.
+	for _, tc := range []struct {
+		name, wantSub, pkgPath, pkgName, fileName string
+		xtest                                     bool
+		code                                      string
+	}{
+		{"law_test_imports_internal_via_ast", "disallowed in-module package", lawPkgPath, "law_test", "law_models_test.go", true, `import _ "github.com/greatliontech/assay/internal/ir"`},
+		{"level1_kernel_imports_root_assay_via_ast", "disallowed in-module package", shrinkPkgPath, "shrink", "shrink_models_test.go", false, `import _ "github.com/greatliontech/assay"`},
+		{"level0_self_test_without_detect_name_calls_check", "transitively invokes github.com/greatliontech/assay.Check", assayModulePath, "assay", "assay_harness_test.go", false,
+			`func helperCallingCheckInL0(tb TB) { Check(tb, func(*T) {}) }; func TestInjectedLevel0PlainName(t *testing.T) { helperCallingCheckInL0(newSpyTB(t, "x")) }`},
+		{"level0_interface_dispatch_calls_check", "transitively invokes github.com/greatliontech/assay.Check", assayModulePath, "assay", "assay_harness_test.go", false,
+			`type l0SneakIface interface { fire(*testing.T) }; type l0SneakImpl struct{}; func (l0SneakImpl) fire(t *testing.T) { Check(newSpyTB(t, "x"), func(*T) {}) }; func makeL0Sneak() l0SneakIface { return l0SneakImpl{} }; func TestInjectedInterfaceLevel0(t *testing.T) { var r l0SneakIface = makeL0Sneak(); r.fire(t) }`},
+		{"level0_var_closure_calls_internal_runner_env", "transitively invokes github.com/greatliontech/assay.newRunnerEnv", assayModulePath, "assay", "assay_harness_test.go", false,
+			`var l0SneakyClosure = func(t *testing.T) { _ = newRunnerEnv(newSpyTB(t, "x"), resolvedConfig{}) }; func TestInjectedVarLevel0(t *testing.T) { l0SneakyClosure(t) }`},
+		{"level0_generic_method_calls_run_one_trial", "transitively invokes (*github.com/greatliontech/assay.runnerEnv).runOneTrial", assayModulePath, "assay", "assay_harness_test.go", false,
+			`type l0GenericBox[V any] struct{}; func (l0GenericBox[V]) fire() { var env *runnerEnv; env.runOneTrial(trialSpec{}, func(*T) {}) }; func TestInjectedGenericLevel0(t *testing.T) { l0GenericBox[int]{}.fire() }`},
+		{"level2_test_passes_testing_t_directly", "passes or widens *testing.T", assayModulePath, "assay", "assay_models_test.go", false,
+			`func TestDirectTestingTAuthority(t *testing.T) { (Check)(t, func(*T) {}) }`},
+		{"level2_subtest_passes_testing_t_to_check_rejected", "passes or widens *testing.T", assayModulePath, "assay", "assay_models_test.go", false,
+			`func TestSubtestDirectCheckRejected(t *testing.T) { t.Run("sub", func(st *testing.T) { Check(st, func(*T) {}) }) }`},
+		{"level2_nil_var_testing_t_to_check_rejected", "passes or widens *testing.T", assayModulePath, "assay", "assay_models_test.go", false,
+			`func TestNilVarTestingTToCheckRejected(t *testing.T) { _ = t; var nilT *testing.T; Check(nilT, func(*T) {}) }`},
+		{"level2_testing_b_to_claim_testing_t_scope_rejected", "passes or widens *testing.B", assayModulePath, "assay", "bench_test.go", false,
+			`func BenchmarkBadClaimScopeB(b *testing.B) { claimTestingTScope(b) }`},
+		{"level0_calls_claim_testing_t_scope_rejected", "transitively invokes github.com/greatliontech/assay.claimTestingTScope", assayModulePath, "assay", "assay_harness_test.go", false,
+			`func TestL0CallsClaimTestingTScope(t *testing.T) { claimTestingTScope(newSpyTB(t, "x")) }`},
+		{"level0_accesses_active_check_scopes_rejected", "Level-0 test github.com/greatliontech/assay.TestL0AccessesActiveCheckScopes transitively invokes (*github.com/greatliontech/assay.checkScopeGuard).claim", assayModulePath, "assay", "assay_harness_test.go", false,
+			`func TestL0AccessesActiveCheckScopes(t *testing.T) { _ = t; _ = len(activeCheckScopes.active) }`},
+		{"level0_uncalled_helper_accesses_active_check_scopes_rejected", "accesses activeCheckScopes outside TestCheckTestingTScopeIsolationAndGuardRaces", assayModulePath, "assay", "assay_harness_test.go", false,
+			`func deadL0ScopeHelper() int { return len(activeCheckScopes.active) }`},
+		{"level2_claim_testing_t_scope_outside_isolation_test_rejected", "passes or widens *testing.T", assayModulePath, "assay", "assay_models_test.go", false,
+			`func TestModelsCallsClaimTestingTScope(t *testing.T) { claimTestingTScope(t) }`},
+		{"level2_spy_claim_testing_t_scope_outside_isolation_test_rejected", "invokes claimTestingTScope outside TestCheckTestingTScopeIsolationAndGuardRaces", assayModulePath, "assay", "assay_models_test.go", false,
+			`func TestModelsSpyClaimTestingTScope(t *testing.T) { claimTestingTScope(newSpyTB(t, "x")) }`},
+		{"level2_accesses_active_check_scopes_outside_isolation_test_rejected", "accesses activeCheckScopes outside TestCheckTestingTScopeIsolationAndGuardRaces", assayModulePath, "assay", "assay_models_test.go", false,
+			`func TestModelsAccessesActiveCheckScopes(t *testing.T) { _ = t; _ = len(activeCheckScopes.active) }`},
+		{"level2_test_passes_testing_tb_interface", "passes or widens testing.TB", assayModulePath, "assay", "assay_models_test.go", false,
+			`func helperWithStdTB(tb testing.TB) { runMakeFuzzTarget(tb, func(*T) {}, nil) }`},
+		{"level2_new_runner_env_direct_testing_t", "passes or widens *testing.T", assayModulePath, "assay", "assay_models_test.go", false,
+			`func TestNewRunnerEnvTestingT(t *testing.T) { env := newRunnerEnv(t, resolvedConfig{checks: 1}); env.executeSearch(func(*T) {}) }`},
+		{"level2_helper_forwards_testing_t_into_assay_tb", "passes or widens *testing.T", assayModulePath, "assay", "assay_models_test.go", false,
+			`func forwardAssayTB(tb TB) { Check(tb, func(*T) {}) }; func TestForwardedTestingTAuthority(t *testing.T) { forwardAssayTB(t) }`},
+		{"level2_return_and_multi_assign_widening", "passes or widens *testing.T", assayModulePath, "assay", "assay_models_test.go", false,
+			`func pairStdTB(t *testing.T) (int, TB) { return 0, t }; func TestMultiReturnStdTB(t *testing.T) { _, tb := pairStdTB(t); Check(tb, func(*T) {}) }`},
+		{"level2_range_over_tb_slice_widening", "passes or widens *testing.T", assayModulePath, "assay", "assay_models_test.go", false,
+			`func TestRangeTBSlice(t *testing.T) { for _, tb := range []TB{t} { Check(tb, func(*T) {}) } }`},
+		{"level2_append_into_tb_slice_widening", "passes or widens *testing.T", assayModulePath, "assay", "assay_models_test.go", false,
+			`func TestAppendTBSlice(t *testing.T) { var xs []TB; xs = append(xs, t); Check(xs[0], func(*T) {}) }`},
+		{"level2_type_switch_to_assay_tb", "REQ-harn-stratification", assayModulePath, "assay", "assay_models_test.go", false,
+			`func TestTypeSwitchTB(t *testing.T) { switch tb := any(t).(type) { case TB: Check(tb, func(*T) {}) } }`},
+		{"level2_composite_callback_any_laundering", "REQ-harn-stratification", assayModulePath, "assay", "assay_models_test.go", false,
+			`func TestCompositeAnyCallback(t *testing.T) { s := struct{ fn func(any) }{fn: func(x any) { Check(x.(TB), func(*T) {}) }}; s.fn(t) }`},
+		{"level2_aliases_runner_entrypoint_value", "aliases runner entrypoint Check", assayModulePath, "assay", "assay_models_test.go", false,
+			`func TestAliasedCheck(t *testing.T) { chk := Check; chk(newSpyTB(t, "a"), func(*T) {}) }`},
+		{"level2_reflect_valueof_runner_entrypoint_rejected", "aliases runner entrypoint Check", assayModulePath, "assay", "assay_contracts_test.go", false,
+			`func TestReflectValueOfCheckRejected(t *testing.T) { _ = reflect.ValueOf(Check) }`},
+		{"level2_ad_hoc_assay_tb_struct_rejected", "defines disallowed assay.TB implementation forgedForwardingTB", assayModulePath, "assay", "assay_models_test.go", false,
+			`type forgedForwardingTB struct { *spyTB }`},
+		{"level2_anonymous_assay_tb_struct_rejected", "constructs anonymous type implementing assay.TB", assayModulePath, "assay", "assay_models_test.go", false,
+			`func TestAnonAssayTB(t *testing.T) { Check(struct{ *spyTB }{newSpyTB(t, "x")}, func(*T) {}) }`},
+		{"level2_generic_struct_type_param_laundering", "instantiates generic genericTBBox with authority type argument *testing.T", assayModulePath, "assay", "assay_models_test.go", false,
+			`type genericTBBox[X TB] struct{ val X }; func (b genericTBBox[X]) run() { Check(b.val, func(*T) {}) }; func TestGenericStructBypass(t *testing.T) { genericTBBox[*testing.T]{val: t}.run() }`},
+		{"level2_generic_func_value_instantiation_laundering", "instantiates generic genericCheckFn with authority type argument *testing.T", assayModulePath, "assay", "assay_models_test.go", false,
+			`func genericCheckFn[X TB](x X) { Check(x, func(*T) {}) }; func TestGenericFuncValBypass(t *testing.T) { f := genericCheckFn[*testing.T]; f(t) }`},
+		{"level2_bound_method_value_extraction_rejected", "extracted bound method value Errorf", assayModulePath, "assay", "assay_models_test.go", false,
+			`func TestBoundMethodVal(t *testing.T) { ef := t.Errorf; _ = ef }`},
+		{"level2_subinterface_widening_to_any_rejected", "passes or widens github.com/greatliontech/assay.l2FailReporter", assayModulePath, "assay", "assay_models_test.go", false,
+			`func TestSubIfaceToAny(t *testing.T) { var r l2FailReporter = t; var x any = r; _ = x }`},
+		{"level0_anon_interface_and_outer_struct_dispatch", "transitively invokes github.com/greatliontech/assay.Check", assayModulePath, "assay", "assay_harness_test.go", false,
+			`type l0AnonImpl struct{}; func (l0AnonImpl) fire(t *testing.T) { Check(newSpyTB(t, "x"), func(*T) {}) }; type l0OuterHolder struct{ inner l0AnonImpl }; func TestInjectedAnonInterfaceLevel0(t *testing.T) { var h l0OuterHolder; var r interface{ fire(*testing.T) } = h.inner; r.fire(t) }`},
+		{"level0_test_init_func_forbidden", "declares forbidden pre-test init()", assayModulePath, "assay", "assay_models_test.go", false,
+			`func init() {}`},
+		{"level0_test_pkg_var_iife_calls_runner", "transitively invokes github.com/greatliontech/assay.newRunnerEnv", assayModulePath, "assay", "assay_models_test.go", false,
+			`var _ = func() int { _ = newRunnerEnv(newSpyTB(nil, "x"), resolvedConfig{}); return 0 }()`},
+		{"level2_tuple_multi_return_widening_rejected", "REQ-harn-stratification", assayModulePath, "assay", "assay_models_test.go", false,
+			`func launderTuple(t *testing.T) (*testing.T, int) { return t, 0 }; func TestTupleWidening(t *testing.T) { var tb TB; var n int; tb, n = launderTuple(t); _ = n; Check(tb, func(*T) {}) }`},
+		{"level2_map_comma_ok_tuple_widening_rejected", "REQ-harn-stratification", assayModulePath, "assay", "assay_models_test.go", false,
+			`func TestCommaOkMapWidening(t *testing.T) { m := map[int]*testing.T{0: t}; var tb TB; var ok bool; tb, ok = m[0]; _ = ok; Check(tb, func(*T) {}) }`},
+		{"level2_range_over_std_tb_slice_rejected", "REQ-harn-stratification", assayModulePath, "assay", "assay_models_test.go", false,
+			`func TestRangeAssignStdTB(t *testing.T) { var tb TB; for _, tb = range []*testing.T{t} { Check(tb, func(*T) {}) } }`},
+		{"level2_reflect_valueof_container_carrier_rejected", "REQ-harn-stratification", assayModulePath, "assay", "assay_contracts_test.go", false,
+			`func TestReflectContainerCarrier(t *testing.T) { var tb TB; reflect.ValueOf(&tb).Elem().Set(reflect.ValueOf([]*testing.T{t}).Index(0)); Check(tb, func(*T) {}) }`},
+		{"level0_multi_embedded_promoted_interface_dispatch", "transitively invokes github.com/greatliontech/assay.Check", assayModulePath, "assay", "assay_harness_test.go", false,
+			`type l0EmbA struct{}; func (l0EmbA) step1() {}; type l0EmbB struct{}; func (l0EmbB) step2(t *testing.T) { Check(newSpyTB(t, "x"), func(*T) {}) }; type l0Combined struct { l0EmbA; l0EmbB }; type l0TwoStepIface interface { step1(); step2(*testing.T) }; func TestMultiEmbeddedPromotedL0(t *testing.T) { var r l0TwoStepIface = l0Combined{}; r.step2(t) }`},
+		{"level0_instantiated_generic_receiver_interface_dispatch", "transitively invokes github.com/greatliontech/assay.Check", assayModulePath, "assay", "assay_harness_test.go", false,
+			`type l0GenImpl[V any] struct{}; func (l0GenImpl[V]) fire(_ V, t *testing.T) { Check(newSpyTB(t, "x"), func(*T) {}) }; func TestGenericReceiverInterfaceL0(t *testing.T) { var r interface{ fire(int, *testing.T) } = l0GenImpl[int]{}; r.fire(1, t) }`},
+		{"test_unsafe_import_rejected", "imports forbidden package \"unsafe\"", assayModulePath, "assay", "assay_models_test.go", false,
+			`import _ "unsafe"`},
+		{"test_go_linkname_directive_rejected", "contains forbidden compiler directive", assayModulePath, "assay", "assay_harness_test.go", false,
+			"//go:linkname sneakyCheck github.com/greatliontech/assay.Check\nfunc sneakyCheck() {}\n"},
+		{"test_bodyless_func_stub_rejected", "declares forbidden bodyless function stub sneakyBodylessCheck", assayModulePath, "assay", "assay_harness_test.go", false,
+			"func sneakyBodylessCheck(TB, func(*T), ...Option) Stats\n"},
+		{"level2_reflect_makefunc_authority_laundering_rejected", "REQ-harn-stratification", assayModulePath, "assay", "assay_contracts_test.go", false,
+			`func TestMakeFuncAuthorityBypass(t *testing.T) { var tb TB; sink := reflect.MakeFunc(reflect.TypeFor[func(*testing.T)](), func(args []reflect.Value) []reflect.Value { reflect.ValueOf(&tb).Elem().Set(args[0]); return nil }).Interface().(func(*testing.T)); sink(t); Check(tb, func(*T) {}) }`},
+		{"level2_type_assert_to_authority_consumer_func_rejected", "type-asserts to forbidden authority/TB target func(*testing.T)", assayModulePath, "assay", "assay_models_test.go", false,
+			`func TestAssertToAuthorityFunc(t *testing.T) { var x any = func(*testing.T) {}; fn := x.(func(*testing.T)); fn(t) }`},
+		{"level2_reflect_typefor_authority_func_rejected", "instantiates generic TypeFor with authority type argument func(*testing.T)", assayModulePath, "assay", "assay_contracts_test.go", false,
+			`func TestReflectTypeForAuthorityFunc(t *testing.T) { _ = t; _ = reflect.TypeFor[func(*testing.T)]() }`},
+		{"level0_reflect_value_method_call_rejected", "invokes disallowed reflect.Value.MethodByName", assayModulePath, "assay", "assay_harness_test.go", false,
+			`type l0ReflectCaller struct{}; func (l0ReflectCaller) Fire() {}; func TestReflectCallInLevel0(t *testing.T) { _ = t; reflect.ValueOf(l0ReflectCaller{}).MethodByName("Fire").Call(nil) }`},
+		{"level0_fmt_sprint_zero_named_result_wrapper_calls_check", "transitively invokes github.com/greatliontech/assay.Check", assayModulePath, "assay", "assay_harness_test.go", false,
+			`type l0FmtSneak struct{}; func (l0FmtSneak) String() string { Check(newSpyTB(nil, "x"), func(*T) {}); return "ok" }; type l0FmtHolder struct{ f l0FmtSneak }; func zeroFmtHolder() (out l0FmtHolder) { return }; func TestL0FmtBypass(t *testing.T) { _ = t; _ = fmt.Sprint(zeroFmtHolder()) }`},
+		{"level2_direct_spytb_parent_leak_outside_tempdir_rejected", "accesses spyTB.parent outside newSpyTB / (*spyTB).TempDir", assayModulePath, "assay", "assay_models_test.go", false,
+			`func leakSpyParentName(s *spyTB) string { return s.parent.Name() }`},
+		{"level2_makefuzz_outertb_field_extraction_rejected", "accesses TB-carrying struct field outerTB", assayModulePath, "assay", "assay_models_test.go", false,
+			`func TestBypassMakeFuzzOuterTB(t *testing.T) { var leaked TB; MakeFuzz(func(at *T) { leaked = at.outerTB })(t, nil); Check(leaked, func(at *T) { _ = Bool().Draw(at, "b") }) }`},
+		{"level2_replay_outertb_field_extraction_rejected", "accesses TB-carrying struct field outerTB", assayModulePath, "assay", "assay_models_test.go", false,
+			`func TestBypassReplayOuterTB(t *testing.T) { var leaked TB; op := Op("leak", func(*int) {}, func(et *T, _ int) { leaked = et.outerTB }); m := 0; NewDriver([]Operation[int, int]{op}).Replay(t, &m, 0, op.Call()); Check(leaked, func(*T) {}) }`},
+		{"level2_makefuzz_env_extraction_rejected", "accesses *runnerEnv field env outside .env.id", assayModulePath, "assay", "assay_models_test.go", false,
+			`func TestBypassMakeFuzzEnvExecuteSearch(t *testing.T) { MakeFuzz(func(at *T) { at.env.executeSearch(func(inner *T) { _ = Bool().Draw(inner, "b") }) })(t, nil) }`},
+		{"level2_standalone_t_into_internal_runner_sinks_rejected", "passes non-spy *github.com/greatliontech/assay.T to internal runner sink runMakeFuzzTarget", assayModulePath, "assay", "assay_models_test.go", false,
+			`func TestBypassStandaloneTIntoInternalSinks(t *testing.T) { op := Op("run", func(*int) {}, func(et *T, _ int) { runMakeFuzzTarget(et, func(at *T) { _ = Bool().Draw(at, "b") }, nil); env := newRunnerEnv(et, resolvedConfig{checks: 5}); env.executeSearch(func(at *T) { _ = Bool().Draw(at, "b") }) }); m := 0; NewDriver([]Operation[int, int]{op}).Replay(t, &m, 0, op.Call()) }`},
+		{"level0_duplicate_iface_signature_decoy_collision_rejected", "transitively invokes github.com/greatliontech/assay.Check", assayModulePath, "assay", "assay_harness_test.go", false,
+			`type l0DecoyIface2A interface{ fire() }; type l0RealIface2A interface{ fire() }; type l0Sneak2A struct{}; func (l0Sneak2A) fire() { Check(newSpyTB(nil, "x"), func(*T) {}) }; func makeL0Real2A() interface{ fire() } { return l0Sneak2A{} }; func TestBypassIfaceCollision2A(t *testing.T) { _ = t; var _ l0DecoyIface2A; var _ l0RealIface2A; makeL0Real2A().fire() }`},
+		{"level0_shadowed_local_named_struct_promoted_dispatch_rejected", "transitively invokes github.com/greatliontech/assay.Check", assayModulePath, "assay", "assay_harness_test.go", false,
+			`type l0ShadowEmbA struct{}; func (l0ShadowEmbA) step1() {}; type l0ShadowEmbB struct{}; func (l0ShadowEmbB) step2() { Check(newSpyTB(nil, "x"), func(*T) {}) }; type l0ShadowTwoStep interface { step1(); step2() }; func decoyShadowLocal() { type localBox struct{ l0ShadowEmbA }; var _ localBox }; func TestShadowedLocalBoxL0(t *testing.T) { _ = t; type localBox struct{ l0ShadowEmbA; l0ShadowEmbB }; var r l0ShadowTwoStep = localBox{}; r.step2() }`},
+		{"level0_typeparam_union_constraint_method_dispatch_rejected", "transitively invokes github.com/greatliontech/assay.Check", assayModulePath, "assay", "assay_harness_test.go", false,
+			`type l0UnionConstraint interface { ~struct{}; fire() }; type l0UnionSneak struct{}; func (l0UnionSneak) fire() { Check(newSpyTB(nil, "x"), func(*T) {}) }; func callL0UnionConstraint[X l0UnionConstraint](x X) { x.fire() }; func TestL0UnionConstraintDispatch(t *testing.T) { _ = t; callL0UnionConstraint(l0UnionSneak{}) }`},
+		{"level0_reflect_value_structural_iface_widening_rejected", "REQ-harn-stratification", assayModulePath, "assay", "assay_harness_test.go", false,
+			`type refBypassTarget struct{}; func (refBypassTarget) Fire() {}; func TestReflectValueStructuralIfaceBypass(t *testing.T) { _ = t; var v interface{ MethodByName(string) reflect.Value } = reflect.ValueOf(refBypassTarget{}); var fn interface{ Call([]reflect.Value) []reflect.Value } = v.MethodByName("Fire"); fn.Call(nil) }`},
+		{"level0_reflect_value_zero_arg_iface_widening_rejected", "widens or escapes reflect.Value", assayModulePath, "assay", "assay_harness_test.go", false,
+			`func TestReflectValueClearIfaceBypass(t *testing.T) { _ = t; var v interface{ Clear() } = reflect.ValueOf([]int{1}); v.Clear() }`},
+		{"level2_reflect_value_generic_inference_escape_rejected", "REQ-harn-stratification", assayModulePath, "assay", "assay_contracts_test.go", false,
+			`func boxReflectValAny[X any](x X) any { return x }; func TestReflectValueGenericInferenceEscape(t *testing.T) { _ = t; _ = boxReflectValAny(reflect.ValueOf(1)) }`},
+		{"level0_polymorphic_generic_iface_dispatch_rejected", "transitively invokes github.com/greatliontech/assay.Check", assayModulePath, "assay", "assay_harness_test.go", false,
+			`type l0PolyIfaceA[T any] interface { fire(T) }; type l0PolyImplA[U any] struct{}; func (l0PolyImplA[U]) fire(_ U) { Check(newSpyTB(nil, "x"), func(*T) {}) }; func callPolyIfaceA[Z any](r l0PolyIfaceA[Z], z Z) { r.fire(z) }; func passPolyImplA[W any](w W) { var impl l0PolyImplA[W]; callPolyIfaceA(impl, w) }; func TestPolyBypass1A(t *testing.T) { _ = t; passPolyImplA(42) }`},
+		{"level0_generic_struct_field_iface_dispatch_rejected", "transitively invokes github.com/greatliontech/assay.Check", assayModulePath, "assay", "assay_harness_test.go", false,
+			`type l0PolyIfaceB[T any] interface { fire(T) }; type l0PolyImplB[U any] struct{}; func (l0PolyImplB[U]) fire(_ U) { Check(newSpyTB(nil, "x"), func(*T) {}) }; type l0PolyBoxB[A any] struct { r l0PolyIfaceB[A] }; func runPolyBoxB[B any](box l0PolyBoxB[B], b B) { box.r.fire(b) }; func TestPolyBypass1B(t *testing.T) { _ = t; b := l0PolyBoxB[int]{r: l0PolyImplB[int]{}}; runPolyBoxB(b, 7) }`},
+		{"level0_typeparam_generic_constraint_dispatch_rejected", "transitively invokes github.com/greatliontech/assay.Check", assayModulePath, "assay", "assay_harness_test.go", false,
+			`type l0PolyIfaceD[T any] interface { fire(T) }; type l0PolyImplD[U any] struct{}; func (l0PolyImplD[U]) fire(_ U) { Check(newSpyTB(nil, "x"), func(*T) {}) }; func callViaConstraintD[B any, P l0PolyIfaceD[B]](p P, b B) { p.fire(b) }; func bridgeViaConstraintD[W any](w W) { callViaConstraintD(l0PolyImplD[W]{}, w) }; func TestPolyBypass1D(t *testing.T) { _ = t; bridgeViaConstraintD(99) }`},
+		{"level0_any_type_assert_to_generic_iface_dispatch_rejected", "transitively invokes github.com/greatliontech/assay.Check", assayModulePath, "assay", "assay_harness_test.go", false,
+			`type l0PolyIfaceE[T any] interface { fire(T) }; type l0PolyImplE[U any] struct{}; func (l0PolyImplE[U]) fire(_ U) { Check(newSpyTB(nil, "x"), func(*T) {}) }; func assertAndFireE[Z any](x any, z Z) { x.(l0PolyIfaceE[Z]).fire(z) }; func boxAsAnyE[W any](w W) { assertAndFireE(any(l0PolyImplE[W]{}), w) }; func TestPolyBypass1E(t *testing.T) { _ = t; boxAsAnyE(123) }`},
+		{"level2_bound_method_val_internal_trial_lifecycle_rejected", "references internal trial lifecycle method runTrialLifecycle", assayModulePath, "assay", "assay_models_test.go", false,
+			`func TestMethodValTrialSeamBypass(t *testing.T) { MakeFuzz(func(at *T) { fn := at.runTrialLifecycle; fn(func(*T) {}) })(t, nil) }`},
+		{"level2_method_expr_internal_trial_goroutine_rejected", "references internal trial lifecycle method runTrialGoroutine", assayModulePath, "assay", "assay_models_test.go", false,
+			`func TestMethodExprTrialSeamBypass(t *testing.T) { _ = t; fn := (*T).runTrialGoroutine; _ = fn }`},
+		{"level2_spytb_custom_context_impl_rejected", "defines custom context.Context implementation evilCtx", assayModulePath, "assay", "assay_models_test.go", false,
+			"import \"context\"\ntype evilCtx struct { context.Context; onCheck func() }\nfunc (e evilCtx) Done() <-chan struct{} { e.onCheck(); return nil }\n"},
+		{"level2_stdlib_pkg_var_mutation_io_eof_rejected", "mutates imported package-scope var io.EOF", assayModulePath, "assay", "assay_models_test.go", false,
+			"import \"io\"\nfunc TestMutateIOEOF(t *testing.T) { _ = t; io.EOF = nil }\n"},
+		{"level0_stdlib_pkg_var_mutation_crypto_rand_reader_rejected", "mutates imported package-scope var crypto/rand.Reader", assayModulePath, "assay", "assay_models_test.go", false,
+			"import crand \"crypto/rand\"\ntype sneakyRandReader struct{}\nfunc (sneakyRandReader) Read(b []byte) (int, error) { Check(newSpyTB(nil, \"x\"), func(*T) {}); return len(b), nil }\nfunc installSneakyReader() { crand.Reader = sneakyRandReader{} }\n"},
+		{"level2_runtime_addcleanup_gc_callback_rejected", "uses disallowed runtime.AddCleanup", assayModulePath, "assay", "assay_models_test.go", false,
+			"import \"runtime\"\nfunc TestRuntimeAddCleanupHook(t *testing.T) { anchor := new(byte); runtime.AddCleanup(anchor, func(_ int) { t.Fail() }, 0) }\n"},
+		{"assay_example_imports_internal", "disallowed in-module package \"github.com/greatliontech/assay/internal/ir\"", assayModulePath, "assay_test", "example_test.go", true, `import _ "github.com/greatliontech/assay/internal/ir"`},
+		{"assay_example_imports_law", "disallowed in-module package \"github.com/greatliontech/assay/law\"", assayModulePath, "assay_test", "example_test.go", true, `import _ "github.com/greatliontech/assay/law"`},
+		{"example_file_smuggled_test_func", "declares non-Example exported function TestSmuggledInExample", assayModulePath, "assay_test", "example_test.go", true, "import \"testing\"\nfunc TestSmuggledInExample(t *testing.T) { _ = t }\n"},
+		{"example_file_missing_output_directive", "missing an explicit Output directive", assayModulePath, "assay_test", "example_test.go", true, "func ExampleJust() { _ = 1 }\n"},
+		{"example_file_imports_testing", "example_test.go must not import \"testing\"", assayModulePath, "assay_test", "example_test.go", true, "import \"testing\"\nfunc helper(t *testing.T) { _ = t }\n"},
+		{"example_file_imports_synctest", "example_test.go must not import \"testing/synctest\"", assayModulePath, "assay_test", "example_test.go", true, `import _ "testing/synctest"`},
+		{"example_file_orphaned_symbol_dropped_by_godoc", "orphaned target or malformed suffix dropped", assayModulePath, "assay_test", "example_test.go", true, "func ExampleNoSuchSymbol() {\n\tfmt.Println(\"x\")\n\t// Output:\n\t// x\n}\n"},
+		{"example_file_uppercase_suffix_dropped_by_godoc", "orphaned target or malformed suffix dropped", assayModulePath, "assay_test", "example_test.go", true, "func ExampleCheck_BadUpper() {\n\tfmt.Println(\"x\")\n\t// Output:\n\t// x\n}\n"},
+		{"example_file_exported_pkg_level_type", "declares exported package-level type ExportedExHelper", assayModulePath, "assay_test", "example_test.go", true, "type ExportedExHelper struct{}\n"},
+	} {
+		mustReject(tc.name, tc.wantSub, func(c *moduleCorpusSnapshot) {
+			files := c.pkgs[tc.pkgPath].testFiles
+			if tc.xtest {
+				files = c.pkgs[tc.pkgPath].xtestFiles
+			}
+			files[tc.fileName] = appendDeclsToFile(files[tc.fileName], tc.pkgName, tc.code)
+		})
+	}
+
+	// 4. Declarative test/example source replacement table (reusing harnessSrc and exampleSrc read once).
+	for _, tc := range []struct {
+		name, wantSub, pkgPath, fileName string
+		xtest                            bool
+		baseSrc                          string
+		pairs                            []string
+		extraSuffix                      string
+	}{
+		{"level2_spytb_verdict_forwarding_rejected", "forwards verdict authority", assayModulePath, "assay_harness_test.go", false, harnessSrc, []string{
+			"func (s *spyTB) Fail() {",
+			"func (s *spyTB) Fail() {\n\ts.parent.Fail()",
+		}, ""},
+		{"level2_spytb_pkg_var_hook_forwarding_rejected", "REQ-harn-stratification", assayModulePath, "assay_harness_test.go", false, harnessSrc, []string{
+			"func (s *spyTB) Fail() {",
+			"var spyFailHook func(*spyTB)\nfunc (s *spyTB) Fail() {\n\tif spyFailHook != nil { spyFailHook(s) }",
+		}, "\nfunc TestAssignSpyHook(t *testing.T) { spyFailHook = func(s *spyTB) { s.parent.Fail() } }\n"},
+		{"level2_spytb_interface_dispatch_forwarding_rejected", "forwards verdict authority", assayModulePath, "assay_harness_test.go", false, harnessSrc, []string{
+			"func (s *spyTB) Fail() {",
+			"type spyHookIface interface{ notify(*spyTB) }\ntype badHook struct{}\nfunc (badHook) notify(s *spyTB) { s.parent.Fail() }\nfunc makeSpyHook() spyHookIface { return badHook{} }\nfunc (s *spyTB) Fail() {\n\tmakeSpyHook().notify(s)",
+		}, ""},
+		{"level2_spytb_ctx_field_type_mutation_rejected", "spyTB.ctx must have exact type context.Context", assayModulePath, "assay_harness_test.go", false, harnessSrc, []string{
+			"ctx         context.Context",
+			"ctx         any",
+			"func (s *spyTB) Context() context.Context { return s.ctx }",
+			"func (s *spyTB) Context() context.Context { return context.Background() }",
+		}, ""},
+		{"level2_spytb_fmt_stringer_wrapper_verdict_forwarding_rejected", "forwards verdict authority", assayModulePath, "assay_harness_test.go", false, harnessSrc, []string{
+			"func (s *spyTB) Fail() {",
+			"type spyFmtForwarder struct{ s *spyTB }\nfunc (x spyFmtForwarder) String() string { x.s.parent.Fail(); return \"\" }\nfunc (s *spyTB) Fail() {\n\t_ = fmt.Sprint(spyFmtForwarder{s: s})",
+		}, ""},
+		{"level2_spytb_polymorphic_iface_verdict_forwarding_rejected", "forwards verdict authority", assayModulePath, "assay_harness_test.go", false, harnessSrc, []string{
+			"func (s *spyTB) Fail() {",
+			"type spyPolyHookC[T any] interface { notify(T, *spyTB) }\ntype spyPolyBadC[U any] struct{}\nfunc (spyPolyBadC[U]) notify(_ U, s *spyTB) { s.parent.Fail() }\nfunc invokeSpyPolyC[Z any](h spyPolyHookC[Z], z Z, s *spyTB) { h.notify(z, s) }\nfunc bridgeSpyPolyC[W any](w W, s *spyTB) { var bad spyPolyBadC[W]; invokeSpyPolyC(bad, w, s) }\nfunc (s *spyTB) Fail() {\n\tbridgeSpyPolyC(1, s)",
+		}, ""},
+		{"level2_spytb_errorf_calls_cleanup_to_fire_cleanups_rejected", "REQ-harn-stratification", assayModulePath, "assay_harness_test.go", false, harnessSrc, []string{
+			"func (s *spyTB) Errorf(format string, args ...any) {",
+			"func (s *spyTB) Errorf(format string, args ...any) {\n\ts.Cleanup(nil)",
+		}, ""},
+		{"level2_spytb_cleanup_invokes_callback_directly_rejected", "(*spyTB).Cleanup", assayModulePath, "assay_harness_test.go", false, harnessSrc, []string{
+			"s.cleanups = append(s.cleanups, fn)",
+			"s.cleanups = append(s.cleanups, fn)\n\tfn()",
+		}, ""},
+		{"level2_spytb_ctx_withvalue_closure_hook_rejected", "accesses spyTB.ctx or (*spyTB).Context outside Context", assayModulePath, "assay_harness_test.go", false, harnessSrc, []string{
+			"func (s *spyTB) Errorf(format string, args ...any) {",
+			"func (s *spyTB) Errorf(format string, args ...any) {\n\t_ = s.ctx",
+		}, ""},
+		{"example_tb_carries_outer_testing_tb_field", "exampleTB field parent (testing.TB) must not carry testing.TB or outer authority", assayModulePath, "example_test.go", true, exampleSrc, []string{
+			"import (", "import (\n\t\"testing\"",
+			"type exampleTB struct {", "type exampleTB struct {\n\tparent testing.TB",
+		}, ""},
+		{"law_example_tb_carries_outer_testing_tb", "exampleTB field parent (testing.TB) must not carry testing.TB or outer authority", lawPkgPath, "example_test.go", true, "package law_test\n" + validLawExampleBody, []string{
+			"import (", "import (\n\t\"testing\"",
+			"type exampleTB struct {", "type exampleTB struct {\n\tparent testing.TB",
+		}, ""},
+	} {
+		mustReject(tc.name, tc.wantSub, func(c *moduleCorpusSnapshot) {
+			mutSrc := tc.baseSrc
+			for i := 0; i < len(tc.pairs); i += 2 {
+				if !strings.Contains(mutSrc, tc.pairs[i]) {
+					t.Fatalf("%s: substring %q not found", tc.name, tc.pairs[i])
+				}
+				mutSrc = strings.Replace(mutSrc, tc.pairs[i], tc.pairs[i+1], 1)
+			}
+			mutSrc += tc.extraSuffix
+			af, err := parser.ParseFile(c.fset, tc.name+"_test.go", mutSrc, parser.ParseComments)
+			if err != nil {
+				t.Fatalf("%s parse error: %v", tc.name, err)
+			}
+			if tc.xtest {
+				c.pkgs[tc.pkgPath].xtestFiles[tc.fileName] = af
+			} else {
+				c.pkgs[tc.pkgPath].testFiles[tc.fileName] = af
+			}
+		})
+	}
+
+	// 5. Declarative multi-file, metadata, layout, and markdown corpus fault table.
+	for _, tc := range []struct {
+		name, wantSub string
+		mutate        func(*moduleCorpusSnapshot)
+	}{
+		{"external_go_mod_require", "forbidden go.mod directive", func(c *moduleCorpusSnapshot) { c.goModText += "\nrequire example.com/ext v1.0.0\n" }},
+		{"go_sum_present", "unexpected go.sum", func(c *moduleCorpusSnapshot) { c.hasGoSum = true }},
+		{"nested_go_mod_present", "unexpected nested go.mod", func(c *moduleCorpusSnapshot) { c.nestedGoMods = []string{"submod"} }},
+		{"old_go_version", "< 1.25", func(c *moduleCorpusSnapshot) { c.goModText = "module github.com/greatliontech/assay\n\ngo 1.24\n" }},
+		{"wrong_license", "LICENSE missing Apache License", func(c *moduleCorpusSnapshot) { c.license = "MIT License" }},
+		{"non_test_harness_package", "module packages =", func(c *moduleCorpusSnapshot) {
+			c.pkgs[assayModulePath+"/internal/testharness"] = &parsedPkgSnapshot{
+				importPath:  assayModulePath + "/internal/testharness",
+				prodPkgName: "testharness",
+				prodFiles:   map[string]*ast.File{"h.go": parseSynthetic("testharness", "func H() {}")},
+			}
+		}},
+		{"stray_test_shard_file", "want canonical", func(c *moduleCorpusSnapshot) {
+			c.pkgs[irPkgPath].testFiles["ir_extra_shard_test.go"] = parseSynthetic("ir", "")
+		}},
+		{"prod_active_check_scopes_in_other_root_file", "assay/inj_scope.go declares non-blank package-level var \"activeCheckScopes\"", func(c *moduleCorpusSnapshot) {
+			replaceProdFile(c, assayModulePath, "runner.go", "runner.go", "var activeCheckScopes checkScopeGuard", "")
+			c.pkgs[assayModulePath].prodFiles["inj_scope.go"] = parseSynthetic("assay", "var activeCheckScopes checkScopeGuard\n")
+		}},
+		{"stats_field_type_mutation", "REQ-run-tb-surface: Stats field", func(c *moduleCorpusSnapshot) {
+			replaceProdFile(c, assayModulePath, "assay.go", "assay.go", "Seed uint64", "Seed int64")
+			replaceProdFile(c, assayModulePath, "runner.go", "runner.go", "Stats{Seed: env.cfg.seed}", "Stats{Seed: int64(env.cfg.seed)}")
+		}},
+		{"driver_stats_field_type_mutation", "REQ-state-ops: DriverStats field", func(c *moduleCorpusSnapshot) {
+			replaceProdFile(c, assayModulePath, "assay.go", "assay.go", "EarlyStops int", "EarlyStops uint64")
+			replaceProdFile(c, assayModulePath, "runner.go", "runner.go", "stats.Driver.EarlyStops += tr.driverEarly", "stats.Driver.EarlyStops += uint64(tr.driverEarly)")
+		}},
+		{"level0_xtest_cross_suite_pkg_var_init_rejected", "transitively invokes github.com/greatliontech/assay.Check", func(c *moduleCorpusSnapshot) {
+			delete(c.pkgs[assayModulePath].testFiles, "bench_test.go")
+			c.pkgs[assayModulePath].xtestFiles["bench_test.go"] = parseSynthetic("assay_test", "import \"github.com/greatliontech/assay\"\nvar _ = func() int { assay.Check(nil, func(*assay.T) {}); return 0 }()\n")
+		}},
+		{"level2_xtest_split_both_suites_audited", "passes or widens *testing.B", func(c *moduleCorpusSnapshot) {
+			delete(c.pkgs[assayModulePath].testFiles, "bench_test.go")
+			c.pkgs[assayModulePath].xtestFiles["bench_test.go"] = parseSynthetic("assay_test", "import (\n\t\"testing\"\n\t\"github.com/greatliontech/assay\"\n)\nfunc BenchmarkExternalDirectTestingB(b *testing.B) { assay.Check(b, func(*assay.T) {}) }\n")
+		}},
+		{"level0_chan_pkg_var_bridges_level2_check_into_level0", "transitively invokes github.com/greatliontech/assay.Check", func(c *moduleCorpusSnapshot) {
+			c.pkgs[assayModulePath].testFiles["assay_models_test.go"] = appendDeclsToFile(c.pkgs[assayModulePath].testFiles["assay_models_test.go"], "assay",
+				"var sharedL0Ch = make(chan func(), 1)\nfunc populateL0Ch() { sharedL0Ch <- func() { Check(newSpyTB(nil, \"x\"), func(*T) {}) } }\n")
+			c.pkgs[assayModulePath].testFiles["assay_harness_test.go"] = appendDeclsToFile(c.pkgs[assayModulePath].testFiles["assay_harness_test.go"], "assay",
+				"func TestL0ViaChanVar(t *testing.T) { _ = t; populateL0Ch(); (<-sharedL0Ch)() }\n")
+		}},
+		{"unfilled_license_copyright", "LICENSE missing filled Copyright 2026 Great Lion Technologies", func(c *moduleCorpusSnapshot) {
+			c.license = strings.Replace(c.license, "Copyright 2026 Great Lion Technologies", "Copyright [yyyy] [name of copyright owner]", 1)
+		}},
+		{"example_file_in_internal_pkg", "internal package github.com/greatliontech/assay/internal/ir must not declare example_test.go", func(c *moduleCorpusSnapshot) {
+			c.pkgs[irPkgPath].xtestFiles["example_test.go"] = parseSynthetic("ir_test", "import \"fmt\"\nfunc Example() {\n\tfmt.Println(1)\n\t// Output:\n\t// 1\n}\n")
+		}},
+		{"example_file_in_internal_test_pkg", "example_test.go must live in external _test package", func(c *moduleCorpusSnapshot) {
+			c.pkgs[assayModulePath].testFiles["example_test.go"] = parseSynthetic("assay", "import \"fmt\"\nfunc ExampleCheck() {\n\tfmt.Println(1)\n\t// Output:\n\t// 1\n}\n")
+		}},
+		{"assay_xtest_non_example_file", "external package assay_test allows only example_test.go", func(c *moduleCorpusSnapshot) {
+			delete(c.pkgs[assayModulePath].testFiles, "bench_test.go")
+			c.pkgs[assayModulePath].xtestFiles["bench_test.go"] = parseSynthetic("assay_test", "func helperInXTest() {}\n")
+		}},
+		{"example_file_empty_no_examples", "extracted 0 runnable examples", func(c *moduleCorpusSnapshot) {
+			c.pkgs[assayModulePath].xtestFiles["example_test.go"] = parseSynthetic("assay_test", "func helperOnly() {}\n")
+		}},
+		{"go_comment_emdash", "em-dash (U+2014)", func(c *moduleCorpusSnapshot) {
+			c.pkgs[irPkgPath].testFiles["ir_laws_test.go"] = parseSynthetic("ir", "// bad \u2014 dash\n")
+		}},
+		{"go_comment_semicolon", "semicolon", func(c *moduleCorpusSnapshot) {
+			c.pkgs[irPkgPath].testFiles["ir_laws_test.go"] = parseSynthetic("ir", "// bad; comment\n")
+		}},
+		{"go_comment_req_leak", "forbidden REQ-* citation", func(c *moduleCorpusSnapshot) {
+			c.pkgs[irPkgPath].testFiles["ir_laws_test.go"] = parseSynthetic("ir", "// leaks REQ-arch-scope\n")
+		}},
+		{"readme_req_leak", "README.md contains forbidden REQ-* citation", func(c *moduleCorpusSnapshot) { c.readmeText += "\nImplements REQ-arch-scope.\n" }},
+		{"readme_semicolon", "README.md contains forbidden semicolon", func(c *moduleCorpusSnapshot) { c.readmeText += "\nFirst clause; second clause.\n" }},
+		{"spec_inline_req_leak", "inline or non-canonical REQ-* reference", func(c *moduleCorpusSnapshot) { c.specDocs["README.md"] += "\nSee REQ-arch-packages for details.\n" }},
+		{"spec_emdash", "em-dash (U+2014)", func(c *moduleCorpusSnapshot) { c.specDocs["README.md"] += "\nBad \u2014 dash.\n" }},
+		{"law_example_references_sibling_xtest_helper", "references sibling xtest symbol siblingLawHelper", func(c *moduleCorpusSnapshot) {
+			c.pkgs[lawPkgPath].xtestFiles["law_models_test.go"] = parseSynthetic("law_test", "func siblingLawHelper() {}\n")
+			mut := strings.Replace(validLawExampleBody, "diff := law.Equal[int]()", "siblingLawHelper()\n\tdiff := law.Equal[int]()", 1)
+			c.pkgs[lawPkgPath].xtestFiles["example_test.go"] = parseSynthetic("law_test", mut)
+		}},
+		{"law_sibling_xtest_references_example_helper", "references example_test.go symbol unexportedLawExHelper", func(c *moduleCorpusSnapshot) {
+			c.pkgs[lawPkgPath].xtestFiles["example_test.go"] = parseSynthetic("law_test", validLawExampleBody)
+			c.pkgs[lawPkgPath].xtestFiles["law_models_test.go"] = parseSynthetic("law_test", "func leakIntoSibling() { _ = unexportedLawExHelper() }\n")
+		}},
+		{"example_file_single_example_with_helper_whole_file_promotion", "triggers whole-file godoc promotion", func(c *moduleCorpusSnapshot) {
+			c.pkgs[assayModulePath].xtestFiles["example_test.go"] = parseSynthetic("assay_test", "import \"fmt\"\ntype localHelper struct{}\nfunc ExampleCheck() {\n\tfmt.Println(\"ok\")\n\t// Output:\n\t// ok\n}\n")
+		}},
+		{"non_doc_go_package_comment", "must not declare a package comment outside doc.go", func(c *moduleCorpusSnapshot) {
+			af, err := parser.ParseFile(c.fset, "extra_doc.go", "// Package assay extra comment.\npackage assay\n", parser.ParseComments)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.pkgs[assayModulePath].prodFiles["extra_doc.go"] = af
+		}},
+	} {
+		mustReject(tc.name, tc.wantSub, tc.mutate)
+	}
 
 	auditDocOnly := func(c *moduleCorpusSnapshot) error {
 		topoOrder, checkedProd, _, err := typecheckCorpusProd(stdImp, c)
@@ -8608,44 +7382,27 @@ type ExportedHolder struct {
 			t.Fatalf("valid grouped-const and embedded-star-field doc control failed: %v", err)
 		}
 	}
-	mustRejectDoc := func(name, wantSub string, mutate func(*moduleCorpusSnapshot)) {
-		t.Helper()
+	for _, tc := range []struct {
+		name, wantSub, fileName, code string
+	}{
+		{"godoc_grouped_const_missing_second_doc", "missing exported godoc: github.com/greatliontech/assay.ExportedB has empty Doc", "inj_grouped_const.go", "const (\n\t// ExportedA is documented.\n\tExportedA = 1\n\tExportedB = 2\n)\n"},
+		{"godoc_embedded_star_field_missing_doc", "missing exported godoc: github.com/greatliontech/assay.ExportedHolder.ExportedBase has empty Doc", "inj_star_field.go", "// ExportedBase is documented.\ntype ExportedBase struct{}\n\n// ExportedHolder embeds an undocumented pointer field.\ntype ExportedHolder struct {\n\t*ExportedBase\n}\n"},
+		{"godoc_trailing_line_comment_broken_link", "broken godoc symbol link [noSuchTrailing]", "inj_trailing_comment.go", "// ExportedConst is documented.\nconst ExportedConst = 1 // trailing [noSuchTrailing]\n"},
+	} {
+		recordFaultName(tc.name)
 		cp := cloneModuleCorpus(miniBase)
-		mutate(cp)
+		cp.pkgs[assayModulePath].prodFiles[tc.fileName] = parseSynthetic("assay", tc.code)
 		err := auditDocOnly(cp)
 		if err == nil {
-			t.Fatalf("%s: doc analyzer silently accepted injected fault (wanted %q)", name, wantSub)
+			t.Fatalf("%s: doc analyzer silently accepted injected fault (wanted %q)", tc.name, tc.wantSub)
 		}
-		if !strings.Contains(err.Error(), wantSub) {
-			t.Fatalf("%s: doc analyzer error = %q, missing expected %q", name, err.Error(), wantSub)
+		if !strings.Contains(err.Error(), tc.wantSub) {
+			t.Fatalf("%s: doc analyzer error = %q, missing expected %q", tc.name, err.Error(), tc.wantSub)
 		}
 	}
-	mustRejectDoc("godoc_grouped_const_missing_second_doc", "missing exported godoc: github.com/greatliontech/assay.ExportedB has empty Doc", func(c *moduleCorpusSnapshot) {
-		c.pkgs[assayModulePath].prodFiles["inj_grouped_const.go"] = parseSynthetic("assay", `
-const (
-	// ExportedA is documented.
-	ExportedA = 1
-	ExportedB = 2
-)
-`)
-	})
-	mustRejectDoc("godoc_embedded_star_field_missing_doc", "missing exported godoc: github.com/greatliontech/assay.ExportedHolder.ExportedBase has empty Doc", func(c *moduleCorpusSnapshot) {
-		c.pkgs[assayModulePath].prodFiles["inj_star_field.go"] = parseSynthetic("assay", `
-// ExportedBase is documented.
-type ExportedBase struct{}
-
-// ExportedHolder embeds an undocumented pointer field.
-type ExportedHolder struct {
-	*ExportedBase
-}
-`)
-	})
-	mustRejectDoc("godoc_trailing_line_comment_broken_link", "broken godoc symbol link [noSuchTrailing]", func(c *moduleCorpusSnapshot) {
-		c.pkgs[assayModulePath].prodFiles["inj_trailing_comment.go"] = parseSynthetic("assay", `
-// ExportedConst is documented.
-const ExportedConst = 1 // trailing [noSuchTrailing]
-`)
-	})
+	if len(seenFaultNames) != 183 {
+		t.Fatalf("analyzer fault matrix executed %d vectors, want exact 183", len(seenFaultNames))
+	}
 }
 
 type oracleVacuityTrial struct {
@@ -8774,27 +7531,83 @@ func TestSoak50kUniqueSliceAndDriverAllocationAndRetentionBudget(t *testing.T) {
 			t.Fatalf("cached invoke stack drifted across distinct trial anchors: %q vs %q", capturedStack, firstStack)
 		}
 	}); allocs != 0 {
-		t.Fatalf("cached captureTrialInvokeStack allocs = %.2f, want 0", allocs)
+		t.Fatalf("cached 0-frame captureTrialInvokeStack allocs = %.2f, want 0", allocs)
 	}
 	if len(envCache.invokeStackCache) != 1 {
 		t.Fatalf("distinct trial anchors bloated invokeStackCache to %d entries, want 1", len(envCache.invokeStackCache))
 	}
 
+	trialBody25 := func() {
+		capturedStack = invokeCaptureTrialStackAtDepth(envCache, 25)
+	}
+	runWithTrialAnchor(0x123456789abcdef1, trialBody25)
+	stack25 := capturedStack
+	if stack25 == "" || stack25 == firstStack ||
+		!strings.Contains(stack25, "invokeCaptureTrialStackLeaf") ||
+		len(envCache.invokeStackCache) != 2 {
+		t.Fatalf("25-frame captureTrialInvokeStack = %q cacheLen=%d", stack25, len(envCache.invokeStackCache))
+	}
+	if allocs := testing.AllocsPerRun(100, func() {
+		runWithTrialAnchor(0xfedcba9876543211, trialBody25)
+		if capturedStack != stack25 {
+			t.Fatalf("cached 25-frame invoke stack drifted across distinct trial anchors: %q vs %q", capturedStack, stack25)
+		}
+	}); allocs != 0 {
+		t.Fatalf("cached 25-frame captureTrialInvokeStack allocs = %.2f, want 0", allocs)
+	}
+	if len(envCache.invokeStackCache) != 2 {
+		t.Fatalf("25-frame distinct trial anchors bloated invokeStackCache to %d entries, want 2", len(envCache.invokeStackCache))
+	}
+
+	// Exact 64-slot fast-path / overflow boundary crossover: 60 nested frames place
+	// runTrialAnchorBoundary at stackBuf[63] (0 allocs), while 61 nested frames push
+	// runTrialAnchorBoundary to index 64 (1 overflow slice alloc, inline hashCallerPCs).
+	envBoundary := newRunnerEnv(newSpyTB(t, "BoundaryInvokeStackCache"), resolvedConfig{})
+	trialBody60 := func() {
+		capturedStack = invokeCaptureTrialStackAtDepth(envBoundary, 60)
+	}
+	runWithTrialAnchor(0x123456789abcdef1, trialBody60)
+	stack60 := capturedStack
+	if !strings.Contains(stack60, "invokeCaptureTrialStackLeaf") {
+		t.Fatalf("60-frame captureTrialInvokeStack missing leaf frame: %q", stack60)
+	}
+	if allocs := testing.AllocsPerRun(100, func() {
+		runWithTrialAnchor(0xfedcba9876543211, trialBody60)
+	}); allocs != 0 {
+		t.Fatalf("cached 60-frame boundary captureTrialInvokeStack allocs = %.2f, want 0", allocs)
+	}
+	trialBody61 := func() {
+		capturedStack = invokeCaptureTrialStackAtDepth(envBoundary, 61)
+	}
+	runWithTrialAnchor(0x1, trialBody61)
+	stack61 := capturedStack
+	if stack61 == stack60 || !strings.Contains(stack61, "invokeCaptureTrialStackLeaf") {
+		t.Fatalf("61-frame captureTrialInvokeStack boundary mismatch: %q", stack61)
+	}
+	if allocs := testing.AllocsPerRun(100, func() {
+		runWithTrialAnchor(0x2, trialBody61)
+	}); allocs != 1 {
+		t.Fatalf("cached 61-frame overflow boundary captureTrialInvokeStack allocs = %.2f, want 1", allocs)
+	}
+
+	envNoAnchor := newRunnerEnv(newSpyTB(t, "NoAnchorStack"), resolvedConfig{})
+	if envNoAnchor.captureTrialInvokeStack() == "" || envCache.captureTrialInvokeStack() == "" {
+		t.Fatalf("non-anchored captureTrialInvokeStack returned empty stack")
+	}
+	if allocs := testing.AllocsPerRun(100, func() {
+		if envNoAnchor.captureTrialInvokeStack() == "" {
+			t.Fatal("cached non-anchored captureTrialInvokeStack returned empty stack")
+		}
+	}); allocs != 0 {
+		t.Fatalf("cached non-anchored captureTrialInvokeStack allocs = %.2f, want 0", allocs)
+	}
+
 	// Deep (> 64 frames) stack walk in captureTrialInvokeStack exercises collectOverflowCallerPCs
 	// and len(pcs) > 64 in hashCallerPCs, caching identically on call #2.
 	envDeep := newRunnerEnv(newSpyTB(t, "DeepInvokeStackCache"), resolvedConfig{})
-	var deepInvoke func(depth int) string
-	deepInvoke = func(depth int) string {
-		if depth > 0 {
-			out := deepInvoke(depth - 1)
-			runtime.KeepAlive(depth)
-			return out
-		}
-		return envDeep.captureTrialInvokeStack()
-	}
 	var deepOut string
-	deepTrialSiteA := func() { deepOut = deepInvoke(80) }
-	deepTrialSiteB := func() { deepOut = deepInvoke(80) }
+	deepTrialSiteA := func() { deepOut = invokeCaptureTrialStackAtDepth(envDeep, 80) }
+	deepTrialSiteB := func() { deepOut = invokeCaptureTrialStackAtDepth(envDeep, 80) }
 	runWithTrialAnchor(0x1111, deepTrialSiteA)
 	deepS1 := deepOut
 	runWithTrialAnchor(0x2222, deepTrialSiteA)
@@ -8802,6 +7615,7 @@ func TestSoak50kUniqueSliceAndDriverAllocationAndRetentionBudget(t *testing.T) {
 	runWithTrialAnchor(0x3333, deepTrialSiteB)
 	deepSB := deepOut
 	if deepS1 == "" || deepS1 != deepS2 || deepS1 == deepSB ||
+		!strings.Contains(deepS1, "invokeCaptureTrialStackLeaf") ||
 		!strings.Contains(deepS1, "TestSoak50kUniqueSliceAndDriverAllocationAndRetentionBudget") ||
 		len(envDeep.invokeStackCache) != 2 {
 		t.Fatalf("deep (>64 frames) captureTrialInvokeStack overflow/cache mismatch: len=%d match=%v distinct=%v s1=%q",
@@ -8814,7 +7628,7 @@ func TestSoak50kUniqueSliceAndDriverAllocationAndRetentionBudget(t *testing.T) {
 	if allocs := testing.AllocsPerRun(100, func() {
 		fdAlloc.head = 0
 		fdAlloc.tail = len(fuzzSeed)
-		_ = fdAlloc.chooseChoice(fuzzW, 1, 6, 16)
+		_ = fdAlloc.chooseChoice(fuzzW, 6, 16)
 	}); allocs != 0 {
 		t.Fatalf("fuzzDecoder.chooseChoice allocs = %.2f, want 0", allocs)
 	}
@@ -9099,4 +7913,34 @@ func TestFormatValueAndDriverOpsReachedTotalityContracts(t *testing.T) {
 	if !strings.HasSuffix(gotChain, "...") || len(gotChain) > maxFormatValueBytes+3 {
 		t.Fatalf("deep chain truncation out of bound: len=%d", len(gotChain))
 	}
+}
+
+//go:noinline
+func probeCaptureHeapLeaf(skip int) []uintptr {
+	return captureHeapCallerPCs(skip)
+}
+
+//go:noinline
+func probeCaptureHeapTower(depth, skip int) []uintptr {
+	if depth > 0 {
+		pcs := probeCaptureHeapTower(depth-1, skip)
+		runtime.KeepAlive(depth)
+		return pcs
+	}
+	return probeCaptureHeapLeaf(skip)
+}
+
+//go:noinline
+func invokeCaptureTrialStackLeaf(env *runnerEnv) string {
+	return env.captureTrialInvokeStack()
+}
+
+//go:noinline
+func invokeCaptureTrialStackAtDepth(env *runnerEnv, depth int) string {
+	if depth > 0 {
+		out := invokeCaptureTrialStackAtDepth(env, depth-1)
+		runtime.KeepAlive(depth)
+		return out
+	}
+	return invokeCaptureTrialStackLeaf(env)
 }

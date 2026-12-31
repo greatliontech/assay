@@ -386,19 +386,26 @@ func (o *UnitOp[M, S]) valid() bool {
 	return o != nil && o.id != nil
 }
 
+func validateOpCallbacks(caller, name string, checkGen, genNil, modelNil, execNil bool) {
+	if name == "" {
+		panic("assay: " + caller + " requires non-empty name")
+	}
+	if checkGen && genNil {
+		panic("assay: " + caller + " requires non-nil genFn")
+	}
+	if modelNil {
+		panic("assay: " + caller + " requires non-nil modelFn")
+	}
+	if execNil {
+		panic("assay: " + caller + " requires non-nil execFn")
+	}
+}
+
 // Op constructs a zero-input, zero-output operation with strict lexical model
 // isolation and default weight 1. Panics if name == "", modelFn == nil, or
 // execFn == nil.
 func Op[M, S any](name string, modelFn func(*M), execFn func(*T, S)) *UnitOp[M, S] {
-	if name == "" {
-		panic("assay: Op requires non-empty name")
-	}
-	if modelFn == nil {
-		panic("assay: Op requires non-nil modelFn")
-	}
-	if execFn == nil {
-		panic("assay: Op requires non-nil execFn")
-	}
+	validateOpCallbacks("Op", name, false, false, modelFn == nil, execFn == nil)
 	return newUnitOp(name, func(m *M) func(*T, S) {
 		modelFn(m)
 		return execFn
@@ -409,15 +416,7 @@ func Op[M, S any](name string, modelFn func(*M), execFn func(*T, S)) *UnitOp[M, 
 // expectation Out to execFn without exposing *M. Panics if name == "",
 // modelFn == nil, or execFn == nil.
 func OpOut[M, S, Out any](name string, modelFn func(*M) Out, execFn func(*T, S, Out)) *UnitOp[M, S] {
-	if name == "" {
-		panic("assay: OpOut requires non-empty name")
-	}
-	if modelFn == nil {
-		panic("assay: OpOut requires non-nil modelFn")
-	}
-	if execFn == nil {
-		panic("assay: OpOut requires non-nil execFn")
-	}
+	validateOpCallbacks("OpOut", name, false, false, modelFn == nil, execFn == nil)
 	return newUnitOp(name, func(m *M) func(*T, S) {
 		out := modelFn(m)
 		return func(t *T, s S) {
@@ -539,18 +538,7 @@ func (o *InputOp[M, S, In]) valid() bool {
 // genFn == nil, modelFn == nil, or execFn == nil (and at generation time if
 // genFn(&m) returns nil).
 func OpIn[M, S, In any](name string, genFn func(*M) *Gen[In], modelFn func(*M, In), execFn func(*T, S, In)) *InputOp[M, S, In] {
-	if name == "" {
-		panic("assay: OpIn requires non-empty name")
-	}
-	if genFn == nil {
-		panic("assay: OpIn requires non-nil genFn")
-	}
-	if modelFn == nil {
-		panic("assay: OpIn requires non-nil modelFn")
-	}
-	if execFn == nil {
-		panic("assay: OpIn requires non-nil execFn")
-	}
+	validateOpCallbacks("OpIn", name, true, genFn == nil, modelFn == nil, execFn == nil)
 	return newInputOp(name, genFn, func(m *M, in In) func(*T, S) {
 		modelFn(m, in)
 		return func(t *T, s S) {
@@ -567,18 +555,7 @@ func OpIn[M, S, In any](name string, genFn func(*M) *Gen[In], modelFn func(*M, I
 // name == "", genFn == nil, modelFn == nil, or execFn == nil (and at
 // generation time if genFn(&m) returns nil).
 func OpInOut[M, S, In, Out any](name string, genFn func(*M) *Gen[In], modelFn func(*M, In) Out, execFn func(*T, S, In, Out)) *InputOp[M, S, In] {
-	if name == "" {
-		panic("assay: OpInOut requires non-empty name")
-	}
-	if genFn == nil {
-		panic("assay: OpInOut requires non-nil genFn")
-	}
-	if modelFn == nil {
-		panic("assay: OpInOut requires non-nil modelFn")
-	}
-	if execFn == nil {
-		panic("assay: OpInOut requires non-nil execFn")
-	}
+	validateOpCallbacks("OpInOut", name, true, genFn == nil, modelFn == nil, execFn == nil)
 	return newInputOp(name, genFn, func(m *M, in In) func(*T, S) {
 		out := modelFn(m, in)
 		return func(t *T, s S) {
@@ -827,6 +804,18 @@ func NewDriver[M, S any](ops []Operation[M, S], opts ...DriverOption) *Driver[M,
 	}
 }
 
+func appendDriverLayer(base []driverLayerID) (*byte, []driverLayerID) {
+	_, origin := captureLayerOrigin("")
+	instID := newLayerInstID()
+	layers := make([]driverLayerID, len(base)+1)
+	copy(layers, base)
+	layers[len(base)] = driverLayerID{
+		instID: instID,
+		origin: origin,
+	}
+	return instID, layers
+}
+
 // WithInvariant returns a new immutable *Driver[M, S] checking checkFn against
 // snapFn(&m) in registration order before step 0 and after every executed step
 // across all four execution modes without mutating drv. Panics if drv is nil or
@@ -850,14 +839,7 @@ func WithInvariant[M, S, Snap any](drv *Driver[M, S], snapFn func(*M) Snap, chec
 			checkFn(t, s, snap)
 		}
 	}
-	_, origin := captureLayerOrigin("")
-	instID := newLayerInstID()
-	layers := make([]driverLayerID, len(drv.layers)+1)
-	copy(layers, drv.layers)
-	layers[len(drv.layers)] = driverLayerID{
-		instID: instID,
-		origin: origin,
-	}
+	instID, layers := appendDriverLayer(drv.layers)
 	cp := *drv
 	cp.instID = instID
 	cp.layers = layers
@@ -1215,13 +1197,7 @@ func (drv *Driver[M, S]) Property(newModel func() M, newSUT func(*T) S) func(*T)
 	if newSUT == nil {
 		panic("assay: Driver.Property requires non-nil newSUT")
 	}
-	_, origin := captureLayerOrigin("")
-	propLayers := make([]driverLayerID, len(drv.layers)+1)
-	copy(propLayers, drv.layers)
-	propLayers[len(drv.layers)] = driverLayerID{
-		instID: newLayerInstID(),
-		origin: origin,
-	}
+	_, propLayers := appendDriverLayer(drv.layers)
 	return func(t *T) {
 		if t == nil {
 			panic("assay: Driver.Property invoked with nil *T")
@@ -1249,13 +1225,7 @@ func (drv *Driver[M, S]) GenPlan(newModel func() M) *Gen[Plan[M, S]] {
 	if newModel == nil {
 		panic("assay: Driver.GenPlan requires non-nil newModel")
 	}
-	_, origin := captureLayerOrigin("")
-	planLayers := make([]driverLayerID, len(drv.layers)+1)
-	copy(planLayers, drv.layers)
-	planLayers[len(drv.layers)] = driverLayerID{
-		instID: newLayerInstID(),
-		origin: origin,
-	}
+	_, planLayers := appendDriverLayer(drv.layers)
 	return newGen(func(t *T) Plan[M, S] {
 		m := newModel()
 		var zeroS S

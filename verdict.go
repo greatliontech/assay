@@ -183,12 +183,7 @@ func inspectScopeUnwind(unwoundDepths *[]int, scopeFunc string) (topIsPanic, saw
 }
 
 func activePanicStackSig() ([32]byte, bool) {
-	var pcs [64]uintptr
-	n := runtime.Callers(2, pcs[:])
-	if n < len(pcs) {
-		return panicStackSigFromPCs(pcs[:n])
-	}
-	return panicStackSigFromPCs(collectOverflowCallerPCs(3, len(pcs)*2))
+	return panicStackSigFromPCs(captureHeapCallerPCs(2))
 }
 
 func panicStackSigFromPCs(pcs []uintptr) ([32]byte, bool) {
@@ -244,18 +239,9 @@ func observeStep(fn func(), completedNormally, panicked, unexpectedGoexit *bool,
 		if !normal {
 			sawPanic, sawUnexp := inspectScopeUnwind(nil, observeStepFunc)
 			if sawPanic {
-				var pcs [64]uintptr
-				var out []uintptr
-				nPC := runtime.Callers(2, pcs[:])
-				if nPC < len(pcs) {
-					out = make([]uintptr, nPC)
-					copy(out, pcs[:nPC])
-				} else {
-					out = collectOverflowCallerPCs(3, len(pcs)*2)
-				}
 				*panicked = true
 				*panicVal = recover()
-				*panicPCs = out
+				*panicPCs = captureHeapCallerPCs(2)
 				return
 			}
 			*unexpectedGoexit = sawUnexp

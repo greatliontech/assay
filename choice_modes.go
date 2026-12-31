@@ -3,6 +3,7 @@ package assay
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -85,14 +86,17 @@ func (t *T) noteDriverPhaseWithOps(siteHint string, layers []driverLayerID, maxS
 	return idx
 }
 
+func (t *T) recordDriverTelemetry(ev driverTelemetryEvent) {
+	if t.trackTelemetry() {
+		t.driverEvents = append(t.driverEvents, ev)
+	}
+}
+
 func (t *T) noteDriverStepExecuted(phaseIdx int, opName string) {
 	if phaseIdx >= 0 {
 		t.driverPhases[phaseIdx].executed++
 	}
-	if !t.trackTelemetry() {
-		return
-	}
-	t.driverEvents = append(t.driverEvents, driverTelemetryEvent{
+	t.recordDriverTelemetry(driverTelemetryEvent{
 		kind:     driverEvExecuted,
 		phaseIdx: phaseIdx,
 		opName:   opName,
@@ -100,20 +104,14 @@ func (t *T) noteDriverStepExecuted(phaseIdx int, opName string) {
 }
 
 func (t *T) noteDriverOpIneligible(opName string) {
-	if !t.trackTelemetry() {
-		return
-	}
-	t.driverEvents = append(t.driverEvents, driverTelemetryEvent{
+	t.recordDriverTelemetry(driverTelemetryEvent{
 		kind:   driverEvIneligible,
 		opName: opName,
 	})
 }
 
 func (t *T) noteDriverEarlyStop() {
-	if !t.trackTelemetry() {
-		return
-	}
-	t.driverEvents = append(t.driverEvents, driverTelemetryEvent{
+	t.recordDriverTelemetry(driverTelemetryEvent{
 		kind: driverEvEarlyStop,
 	})
 }
@@ -138,19 +136,15 @@ func (t *T) recordChoiceEvent(chosen uint64, weights []uint32) {
 }
 
 func (t *T) recordChoiceEventWithMeta(chosen uint64, weights []uint32, isLeaf bool) {
-	t.mu.Lock()
+	var meta shrink.EventMeta
 	if t.recordMeta {
-		var meta shrink.EventMeta
 		if isLeaf {
 			meta = shrink.LeafChoiceMeta(weights)
 		} else {
 			meta = shrink.ChoiceMeta(weights)
 		}
-		t.tape.Record(ir.ChoiceEvent(chosen), meta)
-	} else {
-		t.tape.RecordBare(ir.ChoiceEvent(chosen))
 	}
-	t.mu.Unlock()
+	t.recordEvent(ir.ChoiceEvent(chosen), meta)
 }
 
 func (t *T) setTapeIntAt(idx int, v int64) {
@@ -793,7 +787,7 @@ func (t *T) chooseChoiceCore(weights, walkWeights, swarmWeights []uint32, swarmI
 		chosen, _ = t.adaptive.Choice(weights)
 	case modeStrictReplay:
 		if t.strict.inContinuation() {
-			chosen, _ = choicetree.SampleWeightedChoice(t.rng, weights, firstPos, effRecDepth, effMaxDepth, nil)
+			chosen, _ = choicetree.SampleWeightedChoice(t.rng, weights, effRecDepth, effMaxDepth, nil)
 		} else {
 			ev := t.consumeStrictEvent(ir.EvChoice)
 			if ev.UintVal >= uint64(len(weights)) || weights[ev.UintVal] == 0 {
@@ -803,29 +797,27 @@ func (t *T) chooseChoiceCore(weights, walkWeights, swarmWeights []uint32, swarmI
 			chosen = ev.UintVal
 		}
 	case modeMakeFuzz:
-		return t.fuzz.chooseChoice(weights, firstPos, effRecDepth, effMaxDepth)
+		return t.fuzz.chooseChoice(weights, effRecDepth, effMaxDepth)
 	}
 	t.recordChoiceEventWithMeta(chosen, weights, isLeaf)
 	return chosen
 }
 
+func resolveRuneAlphabet(alpha *ir.RuneAlphabet) ir.RuneAlphabet {
+	if alpha != nil {
+		return *alpha
+	}
+	return ir.UTF8Alphabet()
+}
+
 func (t *T) chooseBytes(minBytes, maxBytes int, dist choicetree.LenDist, alpha *ir.ByteAlphabet) []byte {
 	t.closePrologue()
-	var a ir.ByteAlphabet
+	a := ir.FullByteAlphabet()
 	if alpha != nil {
 		a = *alpha
-	} else {
-		a = ir.FullByteAlphabet()
 	}
 	if minBytes == maxBytes && (minBytes == 0 || a.Len() == 1) {
-		out := make([]byte, minBytes)
-		if minBytes > 0 {
-			tgt := a.Target()
-			for i := range out {
-				out[i] = tgt
-			}
-		}
-		return out
+		return singletonBytes(minBytes, a.Target())
 	}
 	var out []byte
 	switch t.mode {
@@ -853,8 +845,7 @@ func (t *T) chooseBytes(minBytes, maxBytes int, dist choicetree.LenDist, alpha *
 					t.abortReplayDivergence(fmt.Sprintf("replay Bytes[%d]=0x%02x outside byte alphabet", i, b))
 				}
 			}
-			out = make([]byte, len(ev.BytesVal))
-			copy(out, ev.BytesVal)
+			out = slices.Clone(ev.BytesVal)
 		}
 	case modeMakeFuzz:
 		return t.fuzz.chooseBytes(minBytes, maxBytes, a)
@@ -865,17 +856,9 @@ func (t *T) chooseBytes(minBytes, maxBytes int, dist choicetree.LenDist, alpha *
 
 func (t *T) chooseRunes(minRunes, maxRunes int, dist choicetree.LenDist, alpha *ir.RuneAlphabet) string {
 	t.closePrologue()
-	var a ir.RuneAlphabet
-	if alpha != nil {
-		a = *alpha
-	} else {
-		a = ir.UTF8Alphabet()
-	}
+	a := resolveRuneAlphabet(alpha)
 	if minRunes == maxRunes && (minRunes == 0 || a.Len() == 1) {
-		if minRunes == 0 {
-			return ""
-		}
-		return strings.Repeat(string(a.Target()), minRunes)
+		return singletonRunes(minRunes, a.Target())
 	}
 	var s string
 	switch t.mode {
@@ -916,12 +899,7 @@ func (t *T) chooseRunes(minRunes, maxRunes int, dist choicetree.LenDist, alpha *
 
 func (t *T) chooseRune(alpha *ir.RuneAlphabet) rune {
 	t.closePrologue()
-	var a ir.RuneAlphabet
-	if alpha != nil {
-		a = *alpha
-	} else {
-		a = ir.UTF8Alphabet()
-	}
+	a := resolveRuneAlphabet(alpha)
 	if a.Len() == 1 {
 		return a.Target()
 	}

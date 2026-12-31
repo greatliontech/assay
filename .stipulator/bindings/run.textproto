@@ -1668,7 +1668,7 @@ bindings {
   backend: "go"
   symbol: "github.com/greatliontech/assay.fuzzDecoder.chooseChoice"
   role: BINDING_ROLE_IMPLEMENTS
-  shape_hash: "09cd84800b5f73c642e29afe31a97ac97acf548b40c200b7f2a7bc6958fdf35c"
+  shape_hash: "3c47d7ee82967963ba6636770f7f9ebbdd4eedd5a0c511513abb70465edd0b41"
   clause_label: "split-ends-mapping"
 }
 

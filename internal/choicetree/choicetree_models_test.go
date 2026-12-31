@@ -3334,8 +3334,8 @@ func TestParameterizedMaxRecDepthModels(t *testing.T) {
 				rClamp := rand.New(rand.NewPCG(0x5150, uint64(recD)+1))
 				rRef := rand.New(rand.NewPCG(0x5150, uint64(recD)+1))
 				for range 16 {
-					gotArm, gotOK := SampleWeightedChoice(rClamp, wts, firstPos, recD, overD, nil)
-					wantArm, wantOK := SampleWeightedChoice(rRef, wts, firstPos, recD, MaxRecDepth, nil)
+					gotArm, gotOK := SampleWeightedChoice(rClamp, wts, recD, overD, nil)
+					wantArm, wantOK := SampleWeightedChoice(rRef, wts, recD, MaxRecDepth, nil)
 					if !gotOK || gotOK != wantOK || gotArm != wantArm {
 						t.Fatalf("overD=%d recD=%d SampleWeightedChoice(%v) = (%d,%v), want (%d,%v)",
 							overD, recD, wts, gotArm, gotOK, wantArm, wantOK)
@@ -3385,11 +3385,11 @@ func TestParameterizedMaxRecDepthModels(t *testing.T) {
 				if !tr.Exhausted() {
 					t.Fatalf("overD=%d forceD=%d forced ChooseChoice did not exhaust in 1 trial", overD, forceD)
 				}
-				if swArm, ok := SampleWeightedChoice(rng, wts, firstPos, forceD, overD, nil); !ok || swArm != uint64(firstPos) {
+				if swArm, ok := SampleWeightedChoice(rng, wts, forceD, overD, nil); !ok || swArm != uint64(firstPos) {
 					t.Fatalf("overD=%d forceD=%d SampleWeightedChoice(%v) = (%d,%v), want forced %d",
 						overD, forceD, wts, swArm, ok, firstPos)
 				}
-				if fbArm, ok := SampleWeightedChoice(rng, wts, firstPos, forceD, overD, func(i int) bool { return i != firstPos }); !ok || fbArm == uint64(firstPos) {
+				if fbArm, ok := SampleWeightedChoice(rng, wts, forceD, overD, func(i int) bool { return i != firstPos }); !ok || fbArm == uint64(firstPos) {
 					t.Fatalf("overD=%d forceD=%d disallowed-firstPos fallback = (%d,%v)", overD, forceD, fbArm, ok)
 				}
 			}
@@ -3419,7 +3419,7 @@ func TestParameterizedMaxRecDepthModels(t *testing.T) {
 	}
 	var swSaw1, swSaw2 bool
 	for range 40 {
-		arm, ok := SampleWeightedChoice(rng, []uint32{0, 1, 1}, 1, 0, 1, nil)
+		arm, ok := SampleWeightedChoice(rng, []uint32{0, 1, 1}, 0, 1, nil)
 		if !ok || (arm != 1 && arm != 2) {
 			t.Fatalf("SampleWeightedChoice(rec=0, max=1) = (%d,%v)", arm, ok)
 		}
@@ -3462,10 +3462,10 @@ func TestParameterizedMaxRecDepthModels(t *testing.T) {
 				t.Fatalf("maxD=%d forceD=%d forced ChooseChoice did not exhaust as 0-step singleton", maxD, forceD)
 			}
 
-			if swArm, ok := SampleWeightedChoice(rng, []uint32{0, 1, 1_000_000}, 1, forceD, maxD, nil); !ok || swArm != 1 {
+			if swArm, ok := SampleWeightedChoice(rng, []uint32{0, 1, 1_000_000}, forceD, maxD, nil); !ok || swArm != 1 {
 				t.Fatalf("maxD=%d forceD=%d SampleWeightedChoice = (%d,%v), want forced 1", maxD, forceD, swArm, ok)
 			}
-			if fbArm, ok := SampleWeightedChoice(rng, []uint32{0, 1, 500}, 1, forceD, maxD, func(i int) bool { return i != 1 }); !ok || fbArm != 2 {
+			if fbArm, ok := SampleWeightedChoice(rng, []uint32{0, 1, 500}, forceD, maxD, func(i int) bool { return i != 1 }); !ok || fbArm != 2 {
 				t.Fatalf("maxD=%d forceD=%d disallowed-firstPos fallback = (%d,%v), want (2,true)", maxD, forceD, fbArm, ok)
 			}
 		}
@@ -3519,7 +3519,7 @@ func TestParameterizedMaxRecDepthModels(t *testing.T) {
 				t.Fatalf("SelectWeightedChoiceArm(%v) = (%d, %v), want (0, false)", zeroW, arm, ok)
 			}
 		}
-		if arm, ok := SampleWeightedChoice(rng, zeroW, 0, 0, DefaultMaxRecDepth, nil); ok || arm != 0 {
+		if arm, ok := SampleWeightedChoice(rng, zeroW, 0, DefaultMaxRecDepth, nil); ok || arm != 0 {
 			t.Fatalf("SampleWeightedChoice(%v) = (%d, %v), want (0, false)", zeroW, arm, ok)
 		}
 	}

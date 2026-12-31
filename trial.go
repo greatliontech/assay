@@ -527,60 +527,59 @@ func (t *T) withDriverAttr(frame driverAttrFrame, fn func()) {
 	completedNormally = true
 }
 
-// Error records a non-fatal failure on the trial. Panics if t is inactive.
-func (t *T) Error(args ...any) {
-	t.requireActive("Error")
+func (t *T) recordActiveFailure(msg string, fatal, emptyFail bool) {
 	pfx := t.currentDriverAttrPrefix()
 	if t.standalone {
 		t.outerTB.Helper()
 		t.markStandaloneFailed()
-		if pfx != "" {
-			msg := strings.TrimSuffix(fmt.Sprintln(args...), "\n")
-			t.outerTB.Error(pfx + msg)
+		if emptyFail && pfx == "" {
+			if fatal {
+				t.outerTB.FailNow()
+			} else {
+				t.outerTB.Fail()
+			}
 			return
 		}
-		t.outerTB.Error(args...)
+		if fatal {
+			t.outerTB.Fatal(pfx + msg)
+		} else {
+			t.outerTB.Error(pfx + msg)
+		}
 		return
 	}
-	msg := strings.TrimSuffix(fmt.Sprintln(args...), "\n")
 	t.recordReportFailure(pfx + msg)
+	if fatal {
+		t.exitIntentional(true)
+	}
+}
+
+// Error records a non-fatal failure on the trial. Panics if t is inactive.
+func (t *T) Error(args ...any) {
+	t.requireActive("Error")
+	if t.standalone {
+		t.outerTB.Helper()
+	}
+	t.recordActiveFailure(strings.TrimSuffix(fmt.Sprintln(args...), "\n"), false, false)
 }
 
 // Errorf records a formatted non-fatal failure on the trial. Panics if t is
 // inactive.
 func (t *T) Errorf(format string, args ...any) {
 	t.requireActive("Errorf")
-	pfx := t.currentDriverAttrPrefix()
 	if t.standalone {
 		t.outerTB.Helper()
-		t.markStandaloneFailed()
-		if pfx != "" {
-			t.outerTB.Errorf("%s%s", pfx, fmt.Sprintf(format, args...))
-			return
-		}
-		t.outerTB.Errorf(format, args...)
-		return
 	}
-	msg := strings.TrimSuffix(fmt.Sprintf(format, args...), "\n")
-	t.recordReportFailure(pfx + msg)
+	t.recordActiveFailure(strings.TrimSuffix(fmt.Sprintf(format, args...), "\n"), false, false)
 }
 
 // Fail marks the trial as failed while continuing execution. Panics if t is
 // inactive.
 func (t *T) Fail() {
 	t.requireActive("Fail")
-	pfx := t.currentDriverAttrPrefix()
 	if t.standalone {
 		t.outerTB.Helper()
-		t.markStandaloneFailed()
-		if pfx != "" {
-			t.outerTB.Errorf("%strial failed via Fail()", pfx)
-			return
-		}
-		t.outerTB.Fail()
-		return
 	}
-	t.recordReportFailure(pfx + "trial failed via Fail()")
+	t.recordActiveFailure("trial failed via Fail()", false, true)
 }
 
 // Failed reports whether the trial has failed, even after t becomes inactive.
@@ -600,60 +599,30 @@ func (t *T) Failed() bool {
 // runtime.Goexit(). Panics if t is inactive.
 func (t *T) Fatal(args ...any) {
 	t.requireActive("Fatal")
-	pfx := t.currentDriverAttrPrefix()
 	if t.standalone {
 		t.outerTB.Helper()
-		t.markStandaloneFailed()
-		if pfx != "" {
-			msg := strings.TrimSuffix(fmt.Sprintln(args...), "\n")
-			t.outerTB.Fatal(pfx + msg)
-			return
-		}
-		t.outerTB.Fatal(args...)
-		return
 	}
-	msg := strings.TrimSuffix(fmt.Sprintln(args...), "\n")
-	t.recordReportFailure(pfx + msg)
-	t.exitIntentional(true)
+	t.recordActiveFailure(strings.TrimSuffix(fmt.Sprintln(args...), "\n"), true, false)
 }
 
 // Fatalf records a formatted failure and unwinds the trial goroutine
 // immediately via runtime.Goexit(). Panics if t is inactive.
 func (t *T) Fatalf(format string, args ...any) {
 	t.requireActive("Fatalf")
-	pfx := t.currentDriverAttrPrefix()
 	if t.standalone {
 		t.outerTB.Helper()
-		t.markStandaloneFailed()
-		if pfx != "" {
-			t.outerTB.Fatalf("%s%s", pfx, fmt.Sprintf(format, args...))
-			return
-		}
-		t.outerTB.Fatalf(format, args...)
-		return
 	}
-	msg := strings.TrimSuffix(fmt.Sprintf(format, args...), "\n")
-	t.recordReportFailure(pfx + msg)
-	t.exitIntentional(true)
+	t.recordActiveFailure(strings.TrimSuffix(fmt.Sprintf(format, args...), "\n"), true, false)
 }
 
 // FailNow marks the trial as failed and unwinds the trial goroutine
 // immediately via runtime.Goexit(). Panics if t is inactive.
 func (t *T) FailNow() {
 	t.requireActive("FailNow")
-	pfx := t.currentDriverAttrPrefix()
 	if t.standalone {
 		t.outerTB.Helper()
-		t.markStandaloneFailed()
-		if pfx != "" {
-			t.outerTB.Fatalf("%strial failed via FailNow()", pfx)
-			return
-		}
-		t.outerTB.FailNow()
-		return
 	}
-	t.recordReportFailure(pfx + "trial failed via FailNow()")
-	t.exitIntentional(true)
+	t.recordActiveFailure("trial failed via FailNow()", true, true)
 }
 
 // Verdict overrides automatic failure verdict latching for the current trial
