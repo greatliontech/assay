@@ -4896,6 +4896,108 @@ func TestShrinkWholeSpanTargetsUniqueDedupAndChoiceBisectionContracts(t *testing
 			divChoiceWts, resDivChoiceWts.Best.Events)
 	}
 
+	// Positive-weight magnitude rescaling (e.g. 32:1 unreached-arm search bias replaying at 32 vs 1
+	// while keeping the exact same positive-arm mask, including 0-weight masked slots) preserves
+	// uninterrupted O(log K) Choice binary search within a single Fine pass.
+	wtsBiased := func(reachedArm uint64) []uint32 {
+		w := make([]uint32, 35)
+		for i := range w {
+			if i == 1 {
+				continue // masked 0-weight slot preserved across all replays
+			}
+			if uint64(i) == reachedArm {
+				w[i] = 1
+			} else {
+				w[i] = 32
+			}
+		}
+		return w
+	}
+	resRescaledWts := checkedShrinkOpts(t, Tape{
+		Events: []ir.Event{ir.ChoiceEvent(34), ir.IntEvent(100)},
+		Meta:   []EventMeta{LeafChoiceMeta(wtsBiased(34)), IntMeta(0, 100, 0)},
+	}, Config{Budget: 7}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+		arm, tail := cand.Events[0].UintVal, cand.Events[1].IntVal
+		if arm != 1 && arm >= 8 && tail >= 50 {
+			return EvalResult{
+				Accepted: true,
+				Recorded: Tape{
+					Events: []ir.Event{ir.ChoiceEvent(arm), ir.IntEvent(tail)},
+					Meta:   []EventMeta{LeafChoiceMeta(wtsBiased(arm)), IntMeta(0, 100, 0)},
+				},
+			}
+		}
+		return EvalResult{}
+	})
+	if resRescaledWts.Best.Events[0].UintVal != 8 {
+		t.Fatalf("rescaled positive choiceWeights binary search got arm %d (trials=%d), want 8",
+			resRescaledWts.Best.Events[0].UintVal, resRescaledWts.Trials)
+	}
+
+	// ChoiceWeights slice-length divergence in both directions (empty -> populated and populated -> empty)
+	// aborts the active Choice binary search cleanly instead of indexing stale arm mappings.
+	divNilToPop := false
+	resNilToPop := checkedShrinkOpts(t, Tape{
+		Events: []ir.Event{ir.ChoiceEvent(64), ir.IntEvent(9)},
+		Meta:   []EventMeta{{}, IntMeta(0, 10, 0)},
+	}, Config{Budget: 40}, shrinkAuditOpts{allowMalformedSeed: true, nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+		arm, tail := cand.Events[0].UintVal, cand.Events[1].IntVal
+		if divNilToPop && arm == 16 {
+			t.Fatalf("shrinkChoiceAt continued stale bare armAt mapping (probing masked arm 16) after choiceWeights populated")
+		}
+		if !divNilToPop && arm == 32 {
+			divNilToPop = true
+			return EvalResult{
+				Accepted: true,
+				Recorded: Tape{
+					Events: []ir.Event{ir.ChoiceEvent(32), ir.IntEvent(0)},
+					Meta:   []EventMeta{LeafChoiceMeta(wtsHigh80), IntMeta(0, 10, 0)},
+				},
+			}
+		}
+		if divNilToPop && arm >= 20 && tail == 0 {
+			return EvalResult{Accepted: true, Recorded: cand}
+		}
+		return EvalResult{}
+	})
+	if !divNilToPop || resNilToPop.Best.Events[0].UintVal != 20 {
+		t.Fatalf("diverged Choice(nil->populated) resync = (div=%v, arm=%d), want (true, 20)",
+			divNilToPop, resNilToPop.Best.Events[0].UintVal)
+	}
+
+	wtsHigh40 := make([]uint32, 40)
+	for i := 8; i < len(wtsHigh40); i++ {
+		wtsHigh40[i] = 1
+	}
+	divPopToNil := false
+	resPopToNil := checkedShrinkOpts(t, Tape{
+		Events: []ir.Event{ir.ChoiceEvent(39), ir.IntEvent(9)},
+		Meta:   []EventMeta{LeafChoiceMeta(wtsHigh40), IntMeta(0, 10, 0)},
+	}, Config{Budget: 40}, shrinkAuditOpts{allowMalformedSeed: true, nonCausalOrStateful: true}, func(cand Tape) EvalResult {
+		arm, tail := cand.Events[0].UintVal, cand.Events[1].IntVal
+		if divPopToNil && arm == 15 {
+			t.Fatalf("shrinkChoiceAt continued stale wtsHigh40 armAt mapping (probing arm 15 instead of bare mid) after choiceWeights cleared")
+		}
+		if !divPopToNil && arm == 23 {
+			divPopToNil = true
+			return EvalResult{
+				Accepted: true,
+				Recorded: Tape{
+					Events: []ir.Event{ir.ChoiceEvent(23), ir.IntEvent(0)},
+					Meta:   []EventMeta{{}, IntMeta(0, 10, 0)},
+				},
+			}
+		}
+		if divPopToNil && arm >= 4 && tail == 0 {
+			return EvalResult{Accepted: true, Recorded: cand}
+		}
+		return EvalResult{}
+	})
+	if !divPopToNil || resPopToNil.Best.Events[0].UintVal != 4 {
+		t.Fatalf("diverged Choice(populated->nil) resync = (div=%v, arm=%d), want (true, 4)",
+			divPopToNil, resPopToNil.Best.Events[0].UintVal)
+	}
+
 	resDivChoiceKind := checkedShrinkOpts(t, Tape{
 		Events: []ir.Event{ir.BoolEvent(false), ir.ChoiceEvent(32)},
 		Meta:   []EventMeta{{}, LeafChoiceMeta(wts40)},

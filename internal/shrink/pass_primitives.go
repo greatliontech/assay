@@ -14,6 +14,18 @@ import (
 
 const choiceLinearThreshold = 12
 
+func samePositiveChoiceArms(a, b []uint32) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i, wa := range a {
+		if (wa > 0) != (b[i] > 0) {
+			return false
+		}
+	}
+	return true
+}
+
 func lowestPositiveChoiceArm(weights []uint32) (uint64, bool) {
 	if len(weights) == 0 {
 		return 0, true
@@ -408,7 +420,7 @@ func (s *shrinkState) shrinkChoiceAt(idx int) {
 		if s.tryCand(s.buildChoiceCand(idx, wantArm)) {
 			if !s.isKind(idx, ir.EvChoice) ||
 				s.best.Events[idx].UintVal != wantArm ||
-				!slices.Equal(s.best.MetaAt(idx).choiceWeights, weights) {
+				!samePositiveChoiceArms(s.best.MetaAt(idx).choiceWeights, weights) {
 				return
 			}
 			hi = mid
