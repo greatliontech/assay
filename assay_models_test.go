@@ -122,7 +122,7 @@ func TestCheckAutoMustExhaustSwarmAndTargetModels(t *testing.T) {
 			at.chooseUint(9, 9, 9, choicetree.DistBiased) != 9 ||
 			at.chooseFloat32(0, loSing32, loSing32, choicetree.DistBiased) != 2.5 ||
 			at.chooseFloat64(0, loSing64, loSing64, choicetree.DistBiased) != -3.5 ||
-			at.chooseChoice([]uint32{0, 5, 0}, nil, false) != 1 ||
+			at.chooseChoice([]uint32{0, 5, 0}, nil, nil, false) != 1 ||
 			len(at.chooseBytes(0, 0, choicetree.LenSmall, &abB)) != 0 ||
 			string(at.chooseBytes(2, 2, choicetree.LenSmall, &oneB)) != "kk" ||
 			at.chooseRunes(0, 0, choicetree.LenSmall, &xyR) != "" ||
@@ -271,7 +271,7 @@ func TestCheckAutoMustExhaustSwarmAndTargetModels(t *testing.T) {
 	recTreeGen = Custom(func(at *T) int {
 		at.pushSpan(ir.SpanRecursive, "Node", shrink.RecursiveMeta(0x11))
 		// Arm 0 is terminal leaf (depth 1) and Arm 1 recurses with huge weight 1000 so depth 16 MUST force Arm 0!
-		arm := at.chooseChoice([]uint32{1, 1000}, recInst, true)
+		arm := at.chooseChoice([]uint32{1, 1000}, nil, recInst, true)
 		at.pushSpan(ir.SpanBranch, itoaArm(arm), shrink.EventMeta{})
 		var d int
 		if arm == 0 {
@@ -391,7 +391,7 @@ func TestCheckAutoMustExhaustSwarmAndTargetModels(t *testing.T) {
 		retriedWithHint := false
 		panickedMidSpan := false
 		at.filterRetry(discardOrigin{reason: "span-hint", taintID: "span-hint"}, func() bool {
-			arm := at.chooseChoice([]uint32{1, 1}, nil, false)
+			arm := at.chooseChoice([]uint32{1, 1}, nil, nil, false)
 			at.pushSpan(ir.SpanBranch, itoaArm(arm), shrink.EventMeta{})
 			if !panickedMidSpan && at.hintCursor != nil && at.hintEnabled {
 				panickedMidSpan = true
@@ -425,7 +425,7 @@ func TestCheckAutoMustExhaustSwarmAndTargetModels(t *testing.T) {
 			// Peek Child 2's sibling SpanBranch without consuming it permanently? EnterSpan consumes it,
 			// so verify Child 2 receives a valid HintInt directly inside its SpanBranch below!
 		}
-		sibArm := at.chooseChoice([]uint32{1, 1}, nil, false)
+		sibArm := at.chooseChoice([]uint32{1, 1}, nil, nil, false)
 		at.pushSpan(ir.SpanBranch, itoaArm(sibArm), shrink.EventMeta{})
 		if retriedWithHint && at.hintCursor != nil && at.hintEnabled {
 			// At this exact point inside Child 2's SpanBranch, if Child 1's retry stole Child 2's SpanBranch,
@@ -800,7 +800,7 @@ func TestVerdictIdentityInliningAndShrinkingModels(t *testing.T) {
 		tb.Helper()
 		Check(tb, func(at *T) {
 			arm := Custom(func(inner *T) uint64 {
-				a := inner.chooseChoice(elevenWeights, nil, false)
+				a := inner.chooseChoice(elevenWeights, nil, nil, false)
 				inner.pushSpan(ir.SpanBranch, itoaArm(a), shrink.EventMeta{})
 				inner.popSpan()
 				return a
@@ -1114,13 +1114,13 @@ func TestConfigPrecedenceSeedingEagerAndAssertShrinksModels(t *testing.T) {
 			at.pushSpan(ir.SpanRecursive, "D3", shrink.EventMeta{})
 		}
 		for range 200 {
-			if at.chooseChoice([]uint32{1, 10000}, nil, true) == 0 {
+			if at.chooseChoice([]uint32{1, 10000}, nil, nil, true) == 0 {
 				arm0AtDepth3++
 			}
 		}
 		at.pushSpan(ir.SpanRecursive, "D4", shrink.EventMeta{})
 		for range 200 {
-			if at.chooseChoice([]uint32{1, 10000}, nil, true) == 0 {
+			if at.chooseChoice([]uint32{1, 10000}, nil, nil, true) == 0 {
 				arm0AtDepth4++
 			}
 		}
@@ -1138,7 +1138,7 @@ func TestConfigPrecedenceSeedingEagerAndAssertShrinksModels(t *testing.T) {
 			at.pushSpan(ir.SpanRecursive, "Deep", shrink.EventMeta{})
 		}
 		for range 20 {
-			if at.chooseChoice([]uint32{1, 1000}, nil, true) == 0 {
+			if at.chooseChoice([]uint32{1, 1000}, nil, nil, true) == 0 {
 				arm0AtDepth15++
 			}
 		}
@@ -8642,13 +8642,13 @@ func TestRecursiveWithSwarmSuspendedAndEnclosingBranchCeilingModel(t *testing.T)
 	}
 	var gotBelow, gotAt string
 	spyRebaseLow := newSpyTB(t, "TestSuspendRecRestoresRebasedParentBranchOriginLow")
-	runMakeFuzzTarget(spyRebaseLow, buildRebasedTarget(&gotBelow), []byte{3, 7, 7, 1, 1, 1})
+	runMakeFuzzTarget(spyRebaseLow, buildRebasedTarget(&gotBelow), []byte{3, 5, 1, 1, 1, 1})
 	spyRebaseLow.requirePass(t)
 	spyRebaseHigh := newSpyTB(t, "TestSuspendRecRestoresRebasedParentBranchOriginHigh")
-	runMakeFuzzTarget(spyRebaseHigh, buildRebasedTarget(&gotAt), []byte{7, 7, 7, 1, 1, 1})
+	runMakeFuzzTarget(spyRebaseHigh, buildRebasedTarget(&gotAt), []byte{5, 5, 1, 1, 1, 1})
 	spyRebaseHigh.requirePass(t)
 	if gotBelow != "L0" || gotAt != "L1" {
-		t.Fatalf("rebased parent branchOrigin restoration mismatch: raw=3->%q (want L0), raw=7->%q (want L1)",
+		t.Fatalf("rebased parent branchOrigin restoration mismatch: raw=3->%q (want L0), raw=5->%q (want L1)",
 			gotBelow, gotAt)
 	}
 }
@@ -8714,5 +8714,380 @@ func TestWithInvariantIndependentSwarmInstanceIdentityModel(t *testing.T) {
 	if disjointSingletonTrials < 5 || baseADisjointInvTrials == 0 {
 		t.Fatalf("drv and WithInvariant(drv) failed to draw independent Swarm masks: disjoint=%d baseA_invBC=%d",
 			disjointSingletonTrials, baseADisjointInvTrials)
+	}
+}
+
+func TestRecursiveRootUnbiasedBoundaryProbingAndWithWeightsModels(t *testing.T) {
+	// 1. Recursive(base, step, WithMaxDepth(2)) and WithMaxDepth(3) run root draw effRecDepth == 1
+	//    below RecursionBiasStart(M) == 2:
+	//    (a) Trial 0 hits simultaneous diagonal boundary index 0 (base, base) and Trial 1 hits
+	//        simultaneous diagonal boundary index 1 (step, step) deterministically.
+	//    (b) Random-phase root draws at effRecDepth == 1 sample step vs base unbiased (~50/50),
+	//        while depth 2 under WithMaxDepth(3) applies linear termination bias and depth == maxD
+	//        deterministically forces base.
+	for _, maxD := range []int{2, 3} {
+		recA := Recursive(
+			Map(Range(0, 1_000_000, Uniform()), func(v int) int { return v }),
+			func(self *Gen[int]) *Gen[int] {
+				return Map(self, func(sub int) int { return 10_000_000 + sub })
+			},
+			WithMaxDepth(maxD),
+		)
+		recB := Recursive(
+			Map(Range(0, 1_000_000, Uniform()), func(v int) int { return v }),
+			func(self *Gen[int]) *Gen[int] {
+				return Map(self, func(sub int) int { return 10_000_000 + sub })
+			},
+			WithMaxDepth(maxD),
+		)
+
+		var trialPairs [][2]bool
+		rootStepsA := 0
+		depth2StepsA := 0
+		spyRoot := newSpyTB(t, fmt.Sprintf("TestRecursiveUnbiasedRootMaxDepth%d", maxD))
+		Check(spyRoot, func(at *T) {
+			va := recA.Draw(at, "a")
+			vb := recB.Draw(at, "b")
+			isStepA := va >= 10_000_000
+			isStepB := vb >= 10_000_000
+			trialPairs = append(trialPairs, [2]bool{isStepA, isStepB})
+			if isStepA {
+				rootStepsA++
+			}
+			if va >= 20_000_000 {
+				depth2StepsA++
+			}
+			if maxD == 2 && va >= 20_000_000 {
+				at.Fatalf("WithMaxDepth(2) exceeded depth 2: va=%d", va)
+			}
+			if maxD == 3 && va >= 30_000_000 {
+				at.Fatalf("WithMaxDepth(3) exceeded depth 3: va=%d", va)
+			}
+		}, WithChecks(400), WithSeed(73), WithEnv(nil))
+		spyRoot.requirePass(t)
+
+		if len(trialPairs) != 400 || trialPairs[0] != [2]bool{false, false} || trialPairs[1] != [2]bool{true, true} {
+			t.Fatalf("WithMaxDepth(%d) root diagonal boundary trials = (%v, %v), want ([false false], [true true])",
+				maxD, trialPairs[0], trialPairs[1])
+		}
+		if rootStepsA < 160 || rootStepsA > 240 {
+			t.Fatalf("WithMaxDepth(%d) root step count = %d/400, want unbiased ~200 in [160, 240]",
+				maxD, rootStepsA)
+		}
+		if maxD == 3 && (depth2StepsA < 15 || depth2StepsA >= rootStepsA/2) {
+			t.Fatalf("WithMaxDepth(3) depth-2 biased step count = %d (rootSteps=%d), want 0 < depth2 < rootSteps/2",
+				depth2StepsA, rootStepsA)
+		}
+	}
+
+	// 2. WithWeights(baseWeight, stepWeight) left-to-right last-wins precedence, orthogonal
+	//    composition with WithMaxDepth(3), ~75% root container distribution under WithWeights(1, 3),
+	//    ~25% root container distribution under WithWeights(3, 1), and subtree shrinking.
+	type wtNode struct {
+		leaf     int
+		children []wtNode
+	}
+	var maxNodeLeaf func(n wtNode) int
+	maxNodeLeaf = func(n wtNode) int {
+		best := n.leaf
+		for _, ch := range n.children {
+			best = max(best, maxNodeLeaf(ch))
+		}
+		return best
+	}
+	var nodeDepth func(n wtNode) int
+	nodeDepth = func(n wtNode) int {
+		best := 1
+		for _, ch := range n.children {
+			best = max(best, 1+nodeDepth(ch))
+		}
+		return best
+	}
+
+	makeWeightedTree := func(opts ...RecursiveOption) *Gen[wtNode] {
+		return Recursive(
+			Map(Range(0, 1_000_000), func(v int) wtNode { return wtNode{leaf: v} }),
+			func(self *Gen[wtNode]) *Gen[wtNode] {
+				return Map(Slice(self, 1, 2), func(ch []wtNode) wtNode { return wtNode{children: ch} })
+			},
+			opts...,
+		)
+	}
+
+	// Last-wins: WithWeights(9, 1) overridden by WithWeights(1, 3), composed with WithMaxDepth(8) overridden by WithMaxDepth(3).
+	stepHeavyGen := makeWeightedTree(WithWeights(9, 1), WithMaxDepth(8), WithWeights(1, 3), WithMaxDepth(3))
+	baseHeavyGen := makeWeightedTree(WithMaxDepth(3), WithWeights(1, 9), WithWeights(3, 1))
+
+	stepHeavyContainers := 0
+	baseHeavyContainers := 0
+	maxStepHeavyDepth := 0
+	spyWeights := newSpyTB(t, "TestRecursiveWithWeightsDistributionAndPrecedence")
+	Check(spyWeights, func(at *T) {
+		sh := stepHeavyGen.Draw(at, "step_heavy")
+		bh := baseHeavyGen.Draw(at, "base_heavy")
+		dsh := nodeDepth(sh)
+		dbh := nodeDepth(bh)
+		if dsh > 3 || dbh > 3 {
+			at.Fatalf("Recursive WithMaxDepth(3) exceeded depth 3: dsh=%d dbh=%d", dsh, dbh)
+		}
+		maxStepHeavyDepth = max(maxStepHeavyDepth, dsh)
+		if len(sh.children) > 0 {
+			stepHeavyContainers++
+		}
+		if len(bh.children) > 0 {
+			baseHeavyContainers++
+		}
+	}, WithChecks(400), WithSeed(91), WithEnv(nil))
+	spyWeights.requirePass(t)
+	// Skip the bounded checks/4 == 100 boundary phase when checking expected 75% vs 25% ratio:
+	// Across 400 checks (100 boundary ~50/50 -> ~50, plus 300 weighted ~75% -> ~225 => ~275 total vs ~125 total).
+	if maxStepHeavyDepth != 3 || stepHeavyContainers < 235 || stepHeavyContainers > 315 {
+		t.Fatalf("WithWeights(1, 3) + WithMaxDepth(3) containers=%d/400 maxDepth=%d, want ~275 in [235, 315] and maxDepth=3",
+			stepHeavyContainers, maxStepHeavyDepth)
+	}
+	if baseHeavyContainers < 85 || baseHeavyContainers > 165 {
+		t.Fatalf("WithWeights(3, 1) + WithMaxDepth(3) containers=%d/400, want ~125 in [85, 165]",
+			baseHeavyContainers)
+	}
+
+	spyWeightShrink := newSpyTB(t, "TestRecursiveWithWeightsShrinksToMinimalLeaf")
+	AssertShrinks(spyWeightShrink,
+		stepHeavyGen,
+		func(n wtNode) bool { return maxNodeLeaf(n) >= 14 },
+		func(n wtNode) bool { return len(n.children) == 0 && n.leaf == 14 },
+		WithChecks(80), WithSeed(19), WithEnv(nil),
+	)
+	spyWeightShrink.requirePass(t)
+}
+
+func TestWeightedAltPinnedAndDriverUnreachedSwarmProtectionModels(t *testing.T) {
+	// 1. Direct Weighted with 1 positive-weight .Pinned() arm, 1 zero-weight .Pinned() arm,
+	//    and 3 unpinned positive-weight arms under WithSwarm() (each arm carrying a distinct payload
+	//    range so ChoiceTree never exhausts a single arm):
+	//    - After the checks/4 == 50 synchronized diagonal boundary phase, the pinned positive-weight
+	//      arm ("pin") remains enabled on 100% of all 150 random-phase Swarm trials (including pure
+	//      "pin"-only trials where all 3 unpinned arms' 50/50 Swarm coins land 0).
+	//    - Zero-weight .Pinned() arm ("zero-pin") is NEVER selected across any trial.
+	//    - Unpinned arms ("u1", "u2", "u3") still flip independent 50/50 Swarm coins (producing
+	//      both pure-"pin"-only trials and partial subset trials omitting >= 1 unpinned arm).
+	tagArm := func(prefix string) *Gen[string] {
+		return Map(Range(0, 1_000_000, Uniform()), func(int) string { return prefix })
+	}
+	pinnedFourGen := Weighted(
+		Alt(0, tagArm("zero-pin")).Pinned(),
+		Alt(6, tagArm("pin")).Pinned(),
+		Alt(2, tagArm("u1")),
+		Alt(2, tagArm("u2")),
+		Alt(2, tagArm("u3")),
+	)
+	trialNum := 0
+	pinOnlyTrials := 0
+	partialUnpinnedSubsetTrials := 0
+	everyPostBoundaryTrialSawPin := true
+	seenUnpinned := make(map[string]int, 3)
+
+	spyPinned := newSpyTB(t, "TestWeightedAltPinnedWithSwarm")
+	Check(spyPinned, func(at *T) {
+		idx := trialNum
+		trialNum++
+		picks := Slice(pinnedFourGen, 32, 32).Draw(at, "picks")
+		sawPin := false
+		distinctUnpinned := make(map[string]bool, 3)
+		for _, p := range picks {
+			if p == "zero-pin" {
+				at.Fatalf("zero-weight Pinned arm selected under WithSwarm")
+			}
+			if p == "pin" {
+				sawPin = true
+			} else {
+				distinctUnpinned[p] = true
+				seenUnpinned[p]++
+			}
+		}
+		if idx >= 50 && !sawPin {
+			everyPostBoundaryTrialSawPin = false
+		}
+		if len(distinctUnpinned) == 0 {
+			pinOnlyTrials++
+		} else if len(distinctUnpinned) <= 2 {
+			partialUnpinnedSubsetTrials++
+		}
+	}, WithChecks(200), WithSeed(53), WithSwarm(), WithEnv(nil))
+	spyPinned.requirePass(t)
+	if !everyPostBoundaryTrialSawPin || pinOnlyTrials < 8 || partialUnpinnedSubsetTrials < 40 ||
+		seenUnpinned["u1"] == 0 || seenUnpinned["u2"] == 0 || seenUnpinned["u3"] == 0 {
+		t.Fatalf("WeightedAlt.Pinned Swarm model mismatch: everyPostBoundSawPin=%v pinOnly=%d partial=%d seenUnpinned=%v",
+			everyPostBoundaryTrialSawPin, pinOnlyTrials, partialUnpinnedSubsetTrials, seenUnpinned)
+	}
+
+	// 2. Large 20-arm Weighted (> 16 stack scratch crossover) with 1 .Pinned() arm + 19 unpinned arms
+	//    under WithSwarm() keeps arm 0 enabled across all post-boundary random Swarm trials while
+	//    masking subsets of arms 1..19.
+	largeAlts := make([]WeightedAlt[int], 20)
+	largeAlts[0] = Alt(20, Map(Range(0, 1_000_000, Uniform()), func(int) int { return 0 })).Pinned()
+	for i := 1; i < 20; i++ {
+		armVal := i
+		largeAlts[i] = Alt(1, Map(Range(0, 1_000_000, Uniform()), func(int) int { return armVal }))
+	}
+	largePinnedGen := Weighted(largeAlts...)
+	largeTrialNum := 0
+	largePostBoundaryEverySaw0 := true
+	largeMaskedSubsetTrials := 0
+	spyLargePinned := newSpyTB(t, "TestWeightedAltPinned20ArmsWithSwarm")
+	Check(spyLargePinned, func(at *T) {
+		idx := largeTrialNum
+		largeTrialNum++
+		xs := Slice(largePinnedGen, 40, 40).Draw(at, "xs")
+		saw0 := false
+		distinct := make(map[int]bool, 20)
+		for _, x := range xs {
+			if x == 0 {
+				saw0 = true
+			}
+			distinct[x] = true
+		}
+		if idx >= 30 && !saw0 {
+			largePostBoundaryEverySaw0 = false
+		}
+		if len(distinct) <= 13 {
+			largeMaskedSubsetTrials++
+		}
+	}, WithChecks(120), WithSeed(61), WithSwarm(), WithEnv(nil))
+	spyLargePinned.requirePass(t)
+	if !largePostBoundaryEverySaw0 || largeMaskedSubsetTrials < 20 {
+		t.Fatalf("20-arm WeightedAlt.Pinned WithSwarm mismatch: everyPostBoundSaw0=%v subsetTrials=%d",
+			largePostBoundaryEverySaw0, largeMaskedSubsetTrials)
+	}
+
+	// 3. Driver with WithRequireOpsReached() + WithSwarm() protects unreached multi-step gated
+	//    operations from Swarm omission while preserving Swarm diversity across reached operations
+	//    (so Reset is masked out on trials where Setup advances progress to unlock bucket-gated
+	//    RareCommit0..RareCommit5, each guaranteed Swarm-enabled while unreached, and unpinned once reached!).
+	type gatedSwarmM struct {
+		progress int
+		bucket   int
+	}
+	const numRareCommits = 6
+	buildGatedSwarmDriver := func(driverLevelSwarm bool) *Driver[gatedSwarmM, *[]string] {
+		setupOp := OpIn("Setup",
+			func(*gatedSwarmM) *Gen[int] { return Range(0, numRareCommits-1, Uniform()) },
+			func(m *gatedSwarmM, b int) {
+				if m.progress == 0 {
+					m.bucket = b
+				}
+				m.progress++
+			},
+			func(_ *T, s *[]string, _ int) { *s = append(*s, "Setup") },
+		)
+		resetOp := Op("Reset",
+			func(m *gatedSwarmM) { m.progress = 0 },
+			func(_ *T, s *[]string) { *s = append(*s, "Reset") },
+		).Weight(8)
+		noiseA := Op("NoiseA",
+			func(*gatedSwarmM) {},
+			func(_ *T, s *[]string) { *s = append(*s, "NoiseA") },
+		).Weight(3)
+		noiseB := Op("NoiseB",
+			func(*gatedSwarmM) {},
+			func(_ *T, s *[]string) { *s = append(*s, "NoiseB") },
+		).Weight(3)
+		zeroOp := Op("DisabledZero",
+			func(*gatedSwarmM) {},
+			func(_ *T, s *[]string) { *s = append(*s, "DisabledZero") },
+		).Weight(0)
+
+		ops := []Operation[gatedSwarmM, *[]string]{setupOp, resetOp, noiseA, noiseB, zeroOp}
+		for k := range numRareCommits {
+			wantBucket := k
+			name := fmt.Sprintf("RareCommit%d", k)
+			ops = append(ops, Op(name,
+				func(m *gatedSwarmM) { m.progress = 0 },
+				func(_ *T, s *[]string) { *s = append(*s, name) },
+			).Pre(func(m *gatedSwarmM) bool {
+				return m.progress >= 4 && m.bucket == wantBucket
+			}))
+		}
+
+		dOpts := []DriverOption{WithSteps(12, 16), WithRequireOpsReached()}
+		if driverLevelSwarm {
+			dOpts = append(dOpts, WithSwarm())
+		}
+		return NewDriver(ops, dOpts...)
+	}
+
+	for _, tc := range []struct {
+		name             string
+		driverLevelSwarm bool
+		runOpts          []Option
+	}{
+		{"RunnerWithSwarm", false, []Option{WithChecks(110), WithSeed(29), WithSwarm(), WithEnv(nil)}},
+		{"DriverWithSwarm", true, []Option{WithChecks(110), WithSeed(29), WithEnv(nil)}},
+	} {
+		drv := buildGatedSwarmDriver(tc.driverLevelSwarm)
+		postReachMaskedRareTrials := 0
+		reachedRare := make(map[string]bool, numRareCommits)
+		spyDrv := newSpyTB(t, "TestDriverUnreachedSwarmProtection_"+tc.name)
+		stDrv := Check(spyDrv, func(at *T) {
+			var m gatedSwarmM
+			var trace []string
+			drv.Run(at, &m, &trace)
+			prog := 0
+			sawRare := ""
+			eligibleSteps := 0
+			for _, stepName := range trace {
+				if prog >= 4 {
+					eligibleSteps++
+				}
+				switch {
+				case stepName == "Setup":
+					prog++
+				case stepName == "Reset":
+					prog = 0
+				case strings.HasPrefix(stepName, "RareCommit"):
+					sawRare = stepName
+					prog = 0
+				}
+			}
+			if len(reachedRare) == numRareCommits && eligibleSteps >= 3 && sawRare == "" {
+				postReachMaskedRareTrials++
+			}
+			if sawRare != "" {
+				reachedRare[sawRare] = true
+			}
+		}, tc.runOpts...)
+		spyDrv.requirePass(t)
+		for k := range numRareCommits {
+			name := fmt.Sprintf("RareCommit%d", k)
+			if stDrv.Driver.Executed[name] == 0 {
+				t.Fatalf("%s Driver missed %s: %v", tc.name, name, stDrv.Driver.Executed)
+			}
+		}
+		if stDrv.Driver.Executed["DisabledZero"] != 0 || postReachMaskedRareTrials == 0 {
+			t.Fatalf("%s Driver unreached Swarm protection stats: DisabledZero=%d postReachMasked=%d",
+				tc.name, stDrv.Driver.Executed["DisabledZero"], postReachMaskedRareTrials)
+		}
+	}
+
+	// 4. 40-op (> 32 unreachedBuf and > 16 maskBuf crossover) Driver under BOTH WithRequireOpsReached()
+	//    and WithSwarm() reaches all 40 positive-weight ops cleanly within 30 trials.
+	ops40 := make([]Operation[int, *int], 0, 41)
+	for i := range 40 {
+		w := uint32(1)
+		if i == 0 {
+			w = 40
+		}
+		ops40 = append(ops40, Op(fmt.Sprintf("SwOp%02d", i), func(m *int) { *m++ }, func(_ *T, s *int) { *s++ }).Weight(w))
+	}
+	ops40 = append(ops40, Op("SwOpZero", func(m *int) { *m++ }, func(_ *T, s *int) { *s++ }).Weight(0))
+	drv40Swarm := NewDriver(ops40, WithSteps(4, 4), WithRequireOpsReached())
+	spy40Swarm := newSpyTB(t, "TestDriver40OpsWithRequireOpsReachedAndSwarm")
+	st40Swarm := Check(spy40Swarm, func(at *T) {
+		m, s := 0, 0
+		drv40Swarm.Run(at, &m, &s)
+	}, WithChecks(30), WithSeed(12345), WithSwarm(), WithEnv(nil))
+	spy40Swarm.requirePass(t)
+	if len(st40Swarm.Driver.Executed) != 40 || st40Swarm.Driver.Executed["SwOpZero"] != 0 {
+		t.Fatalf("40-op Driver WithRequireOpsReached + WithSwarm reached %d ops, want 40: %v",
+			len(st40Swarm.Driver.Executed), st40Swarm.Driver.Executed)
 	}
 }

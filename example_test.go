@@ -206,6 +206,75 @@ func ExampleOneOf() {
 	// failed: false checks: 25
 }
 
+func ExampleWithWeights() {
+	// In a real test, pass t (*testing.T).
+	tb := newExampleTB("ExampleWithWeights")
+	defer tb.close()
+
+	type intTree struct {
+		leaf  int
+		left  *intTree
+		right *intTree
+	}
+	treeGen := assay.Recursive(
+		assay.Map(assay.Range(1, 100), func(v int) *intTree {
+			return &intTree{leaf: v}
+		}),
+		func(self *assay.Gen[*intTree]) *assay.Gen[*intTree] {
+			return assay.Custom(func(t *assay.T) *intTree {
+				return &intTree{
+					left:  self.Draw(t, "left"),
+					right: self.Draw(t, "right"),
+				}
+			})
+		},
+		assay.WithWeights(1, 3),
+		assay.WithMaxDepth(4),
+	)
+
+	containers := 0
+	stats := assay.Check(tb, func(t *assay.T) {
+		root := treeGen.Draw(t, "tree")
+		if root == nil {
+			t.Fatal("nil tree")
+		}
+		if root.left != nil {
+			containers++
+		}
+	}, assay.WithChecks(40), assay.WithSeed(5), assay.WithEnv(nil))
+
+	fmt.Println("failed:", tb.Failed(), "checks:", stats.Checks, "containers > 20:", containers > 20)
+	// Output:
+	// failed: false checks: 40 containers > 20: true
+}
+
+func ExampleWeightedAlt_Pinned() {
+	// In a real test, pass t (*testing.T).
+	tb := newExampleTB("ExampleWeightedAlt_Pinned")
+	defer tb.close()
+
+	tag := func(kind string) *assay.Gen[string] {
+		return assay.Map(assay.Range(1, 999), func(int) string { return kind })
+	}
+	opGen := assay.Weighted(
+		assay.Alt(2, tag("commit")).Pinned(),
+		assay.Alt(2, tag("insert")),
+		assay.Alt(2, tag("update")),
+		assay.Alt(2, tag("delete")),
+	)
+
+	stats := assay.Check(tb, func(t *assay.T) {
+		batch := assay.Slice(opGen, 24, 24).Draw(t, "batch")
+		t.Classify("committed", slices.Contains(batch, "commit"))
+		t.Classify("omitted_delete", !slices.Contains(batch, "delete"))
+	}, assay.WithChecks(40), assay.WithSeed(3), assay.WithSwarm(), assay.WithEnv(nil),
+		assay.RequireReached("committed", "omitted_delete"))
+
+	fmt.Println("failed:", tb.Failed(), "checks:", stats.Checks, "committed >= 35:", stats.Labels["committed"] >= 35)
+	// Output:
+	// failed: false checks: 40 committed >= 35: true
+}
+
 func ExampleFraction_Index() {
 	// In a real test, pass t (*testing.T).
 	tb := newExampleTB("ExampleFraction_Index")

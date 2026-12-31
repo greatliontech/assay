@@ -542,6 +542,26 @@ func (t *T) getOrDrawSwarmMaskFor(inst *swarmInst, weights []uint32, forceSwarm 
 	return mask
 }
 
+func overlayPinnedSwarmMask(baseMask []bool, weights []uint32, pinned []bool, scratch []bool) []bool {
+	if len(baseMask) == 0 || len(pinned) == 0 {
+		return baseMask
+	}
+	var eff []bool
+	if len(baseMask) <= len(scratch) {
+		eff = scratch[:len(baseMask)]
+	} else {
+		eff = make([]bool, len(baseMask))
+	}
+	copy(eff, baseMask)
+	nPin := min(len(baseMask), len(weights), len(pinned))
+	for i := range nPin {
+		if pinned[i] && weights[i] > 0 {
+			eff[i] = true
+		}
+	}
+	return eff
+}
+
 func (t *T) handleWalkErr(err error) {
 	if err == nil {
 		return
@@ -778,18 +798,18 @@ func (t *T) walkChooseChoice(weights []uint32, mask []bool, recDepth, maxRecDept
 }
 
 func (t *T) chooseLeafChoice(weights []uint32, inst *swarmInst) uint64 {
-	return t.chooseChoiceCore(weights, weights, weights, inst, false, false, true)
+	return t.chooseChoiceCore(weights, weights, weights, nil, inst, false, false, true)
 }
 
-func (t *T) chooseChoice(weights []uint32, inst *swarmInst, isRecursiveBranch bool) uint64 {
-	return t.chooseChoiceCore(weights, weights, weights, inst, false, isRecursiveBranch, false)
+func (t *T) chooseChoice(weights []uint32, pinned []bool, inst *swarmInst, isRecursiveBranch bool) uint64 {
+	return t.chooseChoiceCore(weights, weights, weights, pinned, inst, false, isRecursiveBranch, false)
 }
 
-func (t *T) chooseChoiceWithBiasAndSwarm(weights, walkWeights, swarmWeights []uint32, inst *swarmInst, forceSwarm, isRecursiveBranch bool) uint64 {
-	return t.chooseChoiceCore(weights, walkWeights, swarmWeights, inst, forceSwarm, isRecursiveBranch, false)
+func (t *T) chooseChoiceWithBiasAndSwarm(weights, walkWeights, swarmWeights []uint32, pinned []bool, inst *swarmInst, forceSwarm, isRecursiveBranch bool) uint64 {
+	return t.chooseChoiceCore(weights, walkWeights, swarmWeights, pinned, inst, forceSwarm, isRecursiveBranch, false)
 }
 
-func (t *T) chooseChoiceCore(weights, walkWeights, swarmWeights []uint32, inst *swarmInst, forceSwarm, isRecursiveBranch, isLeaf bool) uint64 {
+func (t *T) chooseChoiceCore(weights, walkWeights, swarmWeights []uint32, pinned []bool, inst *swarmInst, forceSwarm, isRecursiveBranch, isLeaf bool) uint64 {
 	t.closePrologue()
 	firstPos, posArms := ir.PositiveArms(weights)
 	if posArms == 0 {
@@ -814,7 +834,9 @@ func (t *T) chooseChoiceCore(weights, walkWeights, swarmWeights []uint32, inst *
 	var chosen uint64
 	switch t.mode {
 	case modeAuto:
-		mask := t.getOrDrawSwarmMaskFor(inst, swarmWeights, forceSwarm)
+		var maskBuf [16]bool
+		baseMask := t.getOrDrawSwarmMaskFor(inst, swarmWeights, forceSwarm)
+		mask := overlayPinnedSwarmMask(baseMask, swarmWeights, pinned, maskBuf[:])
 		var err error
 		chosen, err = t.walkChooseChoice(walkWeights, mask, effRecDepth, effMaxDepth)
 		t.handleWalkErr(err)

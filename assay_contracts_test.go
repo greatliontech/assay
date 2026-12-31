@@ -472,6 +472,36 @@ func TestInternalHelperTotalityAndEdgeContracts(t *testing.T) {
 		}
 	}
 
+	// Verify overlayPinnedSwarmMask preserves baseMask without mutation, ignores 0-weight
+	// pinned arms, and handles nil/empty, <= 16 stack scratch, and > 16 heap fallback.
+	var pinScratch [16]bool
+	if overlayPinnedSwarmMask(nil, []uint32{1, 1}, []bool{true, false}, pinScratch[:]) != nil {
+		t.Fatalf("overlayPinnedSwarmMask(nil) returned non-nil")
+	}
+	baseSmall := []bool{false, true, false, false}
+	baseSmallOrig := slices.Clone(baseSmall)
+	if gotSame := overlayPinnedSwarmMask(baseSmall, []uint32{0, 3, 4, 0}, nil, pinScratch[:]); !slices.Equal(gotSame, baseSmallOrig) {
+		t.Fatalf("overlayPinnedSwarmMask(nil pinned) = %v, want %v", gotSame, baseSmallOrig)
+	}
+	effSmall := overlayPinnedSwarmMask(baseSmall, []uint32{0, 3, 4, 0}, []bool{true, false, true, true}, pinScratch[:])
+	if !slices.Equal(baseSmall, baseSmallOrig) || !slices.Equal(effSmall, []bool{false, true, true, false}) {
+		t.Fatalf("overlayPinnedSwarmMask(<=16) mutated base=%v or wrong eff=%v", baseSmall, effSmall)
+	}
+	baseLarge := make([]bool, 20)
+	baseLarge[1] = true
+	wtsLarge := make([]uint32, 20)
+	for i := 1; i < 19; i++ {
+		wtsLarge[i] = 1
+	}
+	pinLarge := make([]bool, 20)
+	pinLarge[0] = true  // 0-weight arm MUST remain false
+	pinLarge[18] = true // positive-weight arm MUST become true
+	pinLarge[19] = true // 0-weight arm MUST remain false
+	effLarge := overlayPinnedSwarmMask(baseLarge, wtsLarge, pinLarge, pinScratch[:])
+	if baseLarge[18] || effLarge[0] || !effLarge[1] || !effLarge[18] || effLarge[19] {
+		t.Fatalf("overlayPinnedSwarmMask(>16) = %v (base[18]=%v)", effLarge, baseLarge[18])
+	}
+
 	// 4. Linear scaling check across 500 search trials with collection draws.
 	spyScale := newSpyTB(t, "TestScale500")
 	slGen := Slice(testIntGen(-1000, 1000, 0), 0, 12)
@@ -497,6 +527,27 @@ func TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract(t *testing.T) 
 	// 1. Exercise sealed marker methods and DriverOption LenDist bridge directly.
 	Uniform().sealUniformOption()
 	WithSubnormal().sealSubnormalOption()
+	var mdOpt MaxDepthOption = WithMaxDepth(5)
+	var _ DeferredOption = mdOpt
+	var _ RecursiveOption = mdOpt
+	mdOpt.sealMaxDepthOption()
+	var defCfg deferredConfig
+	mdOpt.applyDeferredOption(&defCfg)
+	if defCfg.maxDepth != 5 {
+		t.Fatalf("WithMaxDepth(5).applyDeferredOption maxDepth = %d, want 5", defCfg.maxDepth)
+	}
+	var recCfg recursiveConfig
+	mdOpt.applyRecursiveOption(&recCfg)
+	var wtOpt RecursiveOption = WithWeights(2, 7)
+	wtOpt.applyRecursiveOption(&recCfg)
+	if recCfg.maxDepth != 5 || recCfg.baseWeight != 2 || recCfg.stepWeight != 7 {
+		t.Fatalf("RecursiveOption config = %+v, want {5 2 7}", recCfg)
+	}
+	baseAlt := Alt(3, Just(10))
+	pinnedAlt := baseAlt.Pinned()
+	if baseAlt.pinned || !pinnedAlt.pinned || pinnedAlt.weight != 3 || pinnedAlt.gen != baseAlt.gen {
+		t.Fatalf("WeightedAlt.Pinned copy-on-modify mismatch: base=%+v pinned=%+v", baseAlt, pinnedAlt)
+	}
 	var dCfg driverConfig
 	UniformLen().applyDriverOption(&dCfg)
 	if dCfg.lenDist != choicetree.LenUniform {
@@ -1609,17 +1660,17 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		"InputOp", "Int", "IntOption", "Integer",
 		"Just",
 		"LenOption",
-		"MakeFuzz", "Map", "MapOf", "MustExhaust",
+		"MakeFuzz", "Map", "MapOf", "MaxDepthOption", "MustExhaust",
 		"NewDriver",
 		"OneOf", "Op", "OpIn", "OpInOut", "OpOut", "Operation", "Option",
 		"Perm", "PermSlice", "Plan",
-		"Range", "Recursive", "RequireCoverage", "RequireReached", "Rune", "RuneOption", "RuneRange", "RuneTable",
+		"Range", "Recursive", "RecursiveOption", "RequireCoverage", "RequireReached", "Rune", "RuneOption", "RuneRange", "RuneTable",
 		"Sample", "ShrinkTo", "Slice", "SmallLen", "Stats", "Step", "String", "StringOption", "SubnormalOption", "Subslice", "SwarmOption",
 		"T", "TB",
 		"UTF8", "Uniform", "UniformLen", "UniformOption", "UniqueSlice", "UniqueSliceBy", "UnitOp",
 		"Weighted", "WeightedAlt", "WithChecks", "WithEagerOutput", "WithEagerRepro", "WithEnv",
 		"WithInf", "WithInvariant", "WithMaxChecks", "WithMaxDepth", "WithMinChecks", "WithNaN", "WithRequireOpsReached", "WithSeed", "WithShrinkTrials",
-		"WithSteps", "WithSubnormal", "WithSwarm",
+		"WithSteps", "WithSubnormal", "WithSwarm", "WithWeights",
 	}
 	slices.Sort(wantAssayExports)
 
@@ -1831,6 +1882,8 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		"BytesOption":      {},
 		"StringOption":     {},
 		"DeferredOption":   {},
+		"RecursiveOption":  {},
+		"MaxDepthOption":   {},
 		"LenOption":        {},
 		"RuneOption":       {},
 		"UniformOption":    {},
@@ -1839,7 +1892,7 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		"T":                {ptrMethods: wantTMethods},
 		"Stats":            {},
 		"DriverStats":      {},
-		"WeightedAlt":      {},
+		"WeightedAlt":      {valMethods: []string{"Pinned"}, ptrMethods: []string{"Pinned"}},
 		"Fraction":         {valMethods: []string{"Index"}, ptrMethods: []string{"Index"}},
 		"Gen":              {ptrMethods: []string{"Draw", "Filter"}},
 		"Driver":           {ptrMethods: []string{"GenPlan", "Property", "Replay", "Run"}},
@@ -2017,12 +2070,13 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		}
 	}
 
-	// 4. Complete 13-interface sealed option subtyping matrix, closed 31 option constructors,
+	// 4. Complete 15-interface sealed option subtyping matrix, closed 32 option constructors,
 	//    and closed 19 variadic option consumers.
 	optIfaceNames := []string{
 		"Option", "DriverOption", "SwarmOption",
 		"IntOption", "FloatOption", "FloatRangeOption",
-		"BytesOption", "StringOption", "DeferredOption", "LenOption", "RuneOption",
+		"BytesOption", "StringOption", "DeferredOption", "RecursiveOption", "MaxDepthOption",
+		"LenOption", "RuneOption",
 		"UniformOption", "SubnormalOption",
 	}
 	optNamed := make(map[string]types.Type, len(optIfaceNames))
@@ -2055,6 +2109,7 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 
 	wantOptEmbeds := map[string][]string{
 		"SwarmOption":     {"Option", "DriverOption"},
+		"MaxDepthOption":  {"DeferredOption", "RecursiveOption"},
 		"LenOption":       {"BytesOption", "StringOption", "DriverOption"},
 		"RuneOption":      {"StringOption"},
 		"UniformOption":   {"IntOption", "FloatRangeOption"},
@@ -2087,7 +2142,8 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		"ShrinkTo":              "IntOption",
 		"WithNaN":               "FloatOption",
 		"WithInf":               "FloatOption",
-		"WithMaxDepth":          "DeferredOption",
+		"WithMaxDepth":          "MaxDepthOption",
+		"WithWeights":           "RecursiveOption",
 		"ByteAlphabet":          "BytesOption",
 		"ByteRange":             "BytesOption",
 		"SmallLen":              "LenOption",
@@ -2114,7 +2170,7 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		"String":        "StringOption",
 		"Rune":          "RuneOption",
 		"Deferred":      "DeferredOption",
-		"Recursive":     "DeferredOption",
+		"Recursive":     "RecursiveOption",
 		"Slice":         "LenOption",
 		"DepSlice":      "LenOption",
 		"UniqueSlice":   "LenOption",
@@ -2358,6 +2414,14 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		"String":   fnSig(nil, []types.Type{types.Typ[types.String]}),
 		"GoString": fnSig(nil, []types.Type{types.Typ[types.String]}),
 		"Exec":     fnSig([]types.Type{tbNamed, stS}, nil),
+	}); err != nil {
+		return err
+	}
+	waltNamed := assayScope.Lookup("WeightedAlt").Type().(*types.Named)
+	waltV := waltNamed.TypeParams().At(0)
+	waltInst := instNamed(waltNamed, waltV)
+	if err := checkMethodSigs("WeightedAlt", waltInst, map[string]*types.Signature{
+		"Pinned": fnSig(nil, []types.Type{waltInst}),
 	}); err != nil {
 		return err
 	}
@@ -7844,6 +7908,27 @@ func TestSoak50kUniqueSliceAndDriverAllocationAndRetentionBudget(t *testing.T) {
 		_ = fdAlloc.chooseChoice(fuzzW, 6, 16)
 	}); allocs != 0 {
 		t.Fatalf("fuzzDecoder.chooseChoice allocs = %.2f, want 0", allocs)
+	}
+
+	// Verify overlayPinnedSwarmMask over cached [<=16]bool Swarm mask allocates 0 heap slices.
+	atPinAlloc := &T{
+		mode:         modeAuto,
+		swarmEnabled: true,
+		rng:          rand.New(rand.NewPCG(77, 88)),
+	}
+	pinAllocInst := &swarmInst{}
+	pinAllocW := []uint32{1, 1, 1, 1}
+	pinAllocFlags := []bool{true, false, false, false}
+	_ = atPinAlloc.getOrDrawSwarmMaskFor(pinAllocInst, pinAllocW, false)
+	if allocs := testing.AllocsPerRun(100, func() {
+		var buf [16]bool
+		bm := atPinAlloc.getOrDrawSwarmMaskFor(pinAllocInst, pinAllocW, false)
+		eff := overlayPinnedSwarmMask(bm, pinAllocW, pinAllocFlags, buf[:])
+		if !eff[0] {
+			t.Fatal("pinned arm 0 disabled")
+		}
+	}); allocs != 0 {
+		t.Fatalf("overlayPinnedSwarmMask(<=16) allocs = %.2f, want 0", allocs)
 	}
 
 	// 2. Deterministic weak.Pointer[byte] sweep & O(distinct phases) compaction check

@@ -641,8 +641,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-law-faults"
-  content_hash: "35bc46d30dfb7f315ba9be3d215fdd4231c9d50b6dc1cbba56df2fb826ef7263"
-  source_hash: "5f286e68929f0d815f0373021b75862d03906c2632a918ecc1bdfc245aa54ba7"
+  content_hash: "0fb35ec502a9ca0693ccdc5740e7af5e361c3954e3451efe140a59aeb61ec8bd"
+  source_hash: "b8a2bbd835d184a641e99457f46bbfa92c0e443d5a96baa6227e78167add5036"
   backend: "go"
   symbol: "github.com/greatliontech/assay/law.Fault"
   role: BINDING_ROLE_IMPLEMENTS
@@ -652,8 +652,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-law-faults"
-  content_hash: "35bc46d30dfb7f315ba9be3d215fdd4231c9d50b6dc1cbba56df2fb826ef7263"
-  source_hash: "5f286e68929f0d815f0373021b75862d03906c2632a918ecc1bdfc245aa54ba7"
+  content_hash: "0fb35ec502a9ca0693ccdc5740e7af5e361c3954e3451efe140a59aeb61ec8bd"
+  source_hash: "b8a2bbd835d184a641e99457f46bbfa92c0e443d5a96baa6227e78167add5036"
   backend: "go"
   symbol: "github.com/greatliontech/assay/law.SingleFault"
   role: BINDING_ROLE_IMPLEMENTS
@@ -663,8 +663,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-law-faults"
-  content_hash: "35bc46d30dfb7f315ba9be3d215fdd4231c9d50b6dc1cbba56df2fb826ef7263"
-  source_hash: "5f286e68929f0d815f0373021b75862d03906c2632a918ecc1bdfc245aa54ba7"
+  content_hash: "0fb35ec502a9ca0693ccdc5740e7af5e361c3954e3451efe140a59aeb61ec8bd"
+  source_hash: "b8a2bbd835d184a641e99457f46bbfa92c0e443d5a96baa6227e78167add5036"
   backend: "go"
   symbol: "github.com/greatliontech/assay/law.TestLawConstructorNilPanicPreconditionMatrix"
   role: BINDING_ROLE_TESTS
@@ -674,8 +674,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-law-faults"
-  content_hash: "35bc46d30dfb7f315ba9be3d215fdd4231c9d50b6dc1cbba56df2fb826ef7263"
-  source_hash: "5f286e68929f0d815f0373021b75862d03906c2632a918ecc1bdfc245aa54ba7"
+  content_hash: "0fb35ec502a9ca0693ccdc5740e7af5e361c3954e3451efe140a59aeb61ec8bd"
+  source_hash: "b8a2bbd835d184a641e99457f46bbfa92c0e443d5a96baa6227e78167add5036"
   backend: "go"
   symbol: "github.com/greatliontech/assay/law.TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels"
   role: BINDING_ROLE_TESTS
@@ -685,8 +685,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-law-faults"
-  content_hash: "35bc46d30dfb7f315ba9be3d215fdd4231c9d50b6dc1cbba56df2fb826ef7263"
-  source_hash: "5f286e68929f0d815f0373021b75862d03906c2632a918ecc1bdfc245aa54ba7"
+  content_hash: "0fb35ec502a9ca0693ccdc5740e7af5e361c3954e3451efe140a59aeb61ec8bd"
+  source_hash: "b8a2bbd835d184a641e99457f46bbfa92c0e443d5a96baa6227e78167add5036"
   backend: "go"
   symbol: "github.com/greatliontech/assay.TestModuleArchitecturePurityScopeAndStratificationAnalyzers"
   role: BINDING_ROLE_TESTS
@@ -696,8 +696,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-law-faults"
-  content_hash: "35bc46d30dfb7f315ba9be3d215fdd4231c9d50b6dc1cbba56df2fb826ef7263"
-  source_hash: "5f286e68929f0d815f0373021b75862d03906c2632a918ecc1bdfc245aa54ba7"
+  content_hash: "0fb35ec502a9ca0693ccdc5740e7af5e361c3954e3451efe140a59aeb61ec8bd"
+  source_hash: "b8a2bbd835d184a641e99457f46bbfa92c0e443d5a96baa6227e78167add5036"
   backend: "go"
   symbol: "github.com/greatliontech/assay/law.Fault"
   role: BINDING_ROLE_IMPLEMENTS
@@ -707,8 +707,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-law-faults"
-  content_hash: "35bc46d30dfb7f315ba9be3d215fdd4231c9d50b6dc1cbba56df2fb826ef7263"
-  source_hash: "5f286e68929f0d815f0373021b75862d03906c2632a918ecc1bdfc245aa54ba7"
+  content_hash: "0fb35ec502a9ca0693ccdc5740e7af5e361c3954e3451efe140a59aeb61ec8bd"
+  source_hash: "b8a2bbd835d184a641e99457f46bbfa92c0e443d5a96baa6227e78167add5036"
   backend: "go"
   symbol: "github.com/greatliontech/assay/law.SingleFault"
   role: BINDING_ROLE_IMPLEMENTS
@@ -718,8 +718,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-law-faults"
-  content_hash: "35bc46d30dfb7f315ba9be3d215fdd4231c9d50b6dc1cbba56df2fb826ef7263"
-  source_hash: "5f286e68929f0d815f0373021b75862d03906c2632a918ecc1bdfc245aa54ba7"
+  content_hash: "0fb35ec502a9ca0693ccdc5740e7af5e361c3954e3451efe140a59aeb61ec8bd"
+  source_hash: "b8a2bbd835d184a641e99457f46bbfa92c0e443d5a96baa6227e78167add5036"
   backend: "go"
   symbol: "github.com/greatliontech/assay/law.TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality"
   role: BINDING_ROLE_TESTS
@@ -729,8 +729,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-law-faults"
-  content_hash: "35bc46d30dfb7f315ba9be3d215fdd4231c9d50b6dc1cbba56df2fb826ef7263"
-  source_hash: "5f286e68929f0d815f0373021b75862d03906c2632a918ecc1bdfc245aa54ba7"
+  content_hash: "0fb35ec502a9ca0693ccdc5740e7af5e361c3954e3451efe140a59aeb61ec8bd"
+  source_hash: "b8a2bbd835d184a641e99457f46bbfa92c0e443d5a96baa6227e78167add5036"
   backend: "go"
   symbol: "github.com/greatliontech/assay/law.TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels"
   role: BINDING_ROLE_TESTS
@@ -740,8 +740,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-law-faults"
-  content_hash: "35bc46d30dfb7f315ba9be3d215fdd4231c9d50b6dc1cbba56df2fb826ef7263"
-  source_hash: "5f286e68929f0d815f0373021b75862d03906c2632a918ecc1bdfc245aa54ba7"
+  content_hash: "0fb35ec502a9ca0693ccdc5740e7af5e361c3954e3451efe140a59aeb61ec8bd"
+  source_hash: "b8a2bbd835d184a641e99457f46bbfa92c0e443d5a96baa6227e78167add5036"
   backend: "go"
   symbol: "github.com/greatliontech/assay/law.TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels"
   role: BINDING_ROLE_TESTS
@@ -751,8 +751,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-law-faults"
-  content_hash: "35bc46d30dfb7f315ba9be3d215fdd4231c9d50b6dc1cbba56df2fb826ef7263"
-  source_hash: "5f286e68929f0d815f0373021b75862d03906c2632a918ecc1bdfc245aa54ba7"
+  content_hash: "0fb35ec502a9ca0693ccdc5740e7af5e361c3954e3451efe140a59aeb61ec8bd"
+  source_hash: "b8a2bbd835d184a641e99457f46bbfa92c0e443d5a96baa6227e78167add5036"
   backend: "go"
   symbol: "github.com/greatliontech/assay/law.TestConcurrentSharingImmutabilityAndMinimizationContracts"
   role: BINDING_ROLE_TESTS
@@ -1323,8 +1323,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-law-faults"
-  content_hash: "35bc46d30dfb7f315ba9be3d215fdd4231c9d50b6dc1cbba56df2fb826ef7263"
-  source_hash: "5f286e68929f0d815f0373021b75862d03906c2632a918ecc1bdfc245aa54ba7"
+  content_hash: "0fb35ec502a9ca0693ccdc5740e7af5e361c3954e3451efe140a59aeb61ec8bd"
+  source_hash: "b8a2bbd835d184a641e99457f46bbfa92c0e443d5a96baa6227e78167add5036"
   backend: "go"
   symbol: "github.com/greatliontech/assay/law.PureFault"
   role: BINDING_ROLE_IMPLEMENTS
@@ -1334,8 +1334,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-law-faults"
-  content_hash: "35bc46d30dfb7f315ba9be3d215fdd4231c9d50b6dc1cbba56df2fb826ef7263"
-  source_hash: "5f286e68929f0d815f0373021b75862d03906c2632a918ecc1bdfc245aa54ba7"
+  content_hash: "0fb35ec502a9ca0693ccdc5740e7af5e361c3954e3451efe140a59aeb61ec8bd"
+  source_hash: "b8a2bbd835d184a641e99457f46bbfa92c0e443d5a96baa6227e78167add5036"
   backend: "go"
   symbol: "github.com/greatliontech/assay/law.Fault.When"
   role: BINDING_ROLE_IMPLEMENTS
@@ -1345,8 +1345,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-law-faults"
-  content_hash: "35bc46d30dfb7f315ba9be3d215fdd4231c9d50b6dc1cbba56df2fb826ef7263"
-  source_hash: "5f286e68929f0d815f0373021b75862d03906c2632a918ecc1bdfc245aa54ba7"
+  content_hash: "0fb35ec502a9ca0693ccdc5740e7af5e361c3954e3451efe140a59aeb61ec8bd"
+  source_hash: "b8a2bbd835d184a641e99457f46bbfa92c0e443d5a96baa6227e78167add5036"
   backend: "go"
   symbol: "github.com/greatliontech/assay/law.Fault.Check"
   role: BINDING_ROLE_IMPLEMENTS
@@ -1356,8 +1356,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-law-faults"
-  content_hash: "35bc46d30dfb7f315ba9be3d215fdd4231c9d50b6dc1cbba56df2fb826ef7263"
-  source_hash: "5f286e68929f0d815f0373021b75862d03906c2632a918ecc1bdfc245aa54ba7"
+  content_hash: "0fb35ec502a9ca0693ccdc5740e7af5e361c3954e3451efe140a59aeb61ec8bd"
+  source_hash: "b8a2bbd835d184a641e99457f46bbfa92c0e443d5a96baa6227e78167add5036"
   backend: "go"
   symbol: "github.com/greatliontech/assay/law.TestPureAdaptersAndFaultBuilderValueCopyImmutability"
   role: BINDING_ROLE_TESTS
@@ -1367,8 +1367,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-law-faults"
-  content_hash: "35bc46d30dfb7f315ba9be3d215fdd4231c9d50b6dc1cbba56df2fb826ef7263"
-  source_hash: "5f286e68929f0d815f0373021b75862d03906c2632a918ecc1bdfc245aa54ba7"
+  content_hash: "0fb35ec502a9ca0693ccdc5740e7af5e361c3954e3451efe140a59aeb61ec8bd"
+  source_hash: "b8a2bbd835d184a641e99457f46bbfa92c0e443d5a96baa6227e78167add5036"
   backend: "go"
   symbol: "github.com/greatliontech/assay/law.TestTrialScopedLifecycleIsolationAcrossEvaluatorLaws"
   role: BINDING_ROLE_TESTS
@@ -1378,8 +1378,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-law-faults"
-  content_hash: "35bc46d30dfb7f315ba9be3d215fdd4231c9d50b6dc1cbba56df2fb826ef7263"
-  source_hash: "5f286e68929f0d815f0373021b75862d03906c2632a918ecc1bdfc245aa54ba7"
+  content_hash: "0fb35ec502a9ca0693ccdc5740e7af5e361c3954e3451efe140a59aeb61ec8bd"
+  source_hash: "b8a2bbd835d184a641e99457f46bbfa92c0e443d5a96baa6227e78167add5036"
   backend: "go"
   symbol: "github.com/greatliontech/assay/law.TestWithoutDrawsContractRefusalMatrixAcrossEvaluatorCallbacks"
   role: BINDING_ROLE_TESTS
@@ -1400,8 +1400,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-law-faults"
-  content_hash: "35bc46d30dfb7f315ba9be3d215fdd4231c9d50b6dc1cbba56df2fb826ef7263"
-  source_hash: "5f286e68929f0d815f0373021b75862d03906c2632a918ecc1bdfc245aa54ba7"
+  content_hash: "0fb35ec502a9ca0693ccdc5740e7af5e361c3954e3451efe140a59aeb61ec8bd"
+  source_hash: "b8a2bbd835d184a641e99457f46bbfa92c0e443d5a96baa6227e78167add5036"
   backend: "go"
   symbol: "github.com/greatliontech/assay/law.PureFaultFn"
   role: BINDING_ROLE_IMPLEMENTS

@@ -1449,10 +1449,11 @@ func (f Fault[V, R]) Check(post func(base, faulted V, got R) string) Fault[V, R]
 // inside [assay.T.WithoutDraws] and requires diff(eval(t, v), clean) == "" on
 // the baseline value, discards the trial via [assay.T.Discard] when no fault
 // satisfies Pre == nil || Pre(v), selects one eligible fault over fixed
-// full-slice arm indices biasing unreached arms 32:1 via [assay.T.HasReached],
-// runs Fault.Apply outside [assay.T.WithoutDraws] so fault mutations may draw
-// parameters, records [assay.T.Event] with the chosen fault Name, resolves the
-// target outcome from Fault.Want or Fault.WantFn(v, faulted) inside
+// full-slice arm indices biasing unreached arms 32:1 via [assay.T.HasReached]
+// and marking unreached arms [assay.WeightedAlt.Pinned] so [assay.WithSwarm]
+// never masks out unreached fault obligations, runs Fault.Apply outside
+// [assay.T.WithoutDraws] so fault mutations may draw parameters, records
+// [assay.T.Event] with the chosen fault Name, resolves the target outcome from Fault.Want or Fault.WantFn(v, faulted) inside
 // [assay.T.WithoutDraws] (failing immediately if a dynamic Fault.WantFn target
 // matches clean), evaluates got := eval(t, faulted) inside
 // [assay.T.WithoutDraws], and checks with distinct failure verdicts that
@@ -1522,14 +1523,15 @@ func SingleFault[V, R any](
 				continue
 			}
 			anyEligible = true
-			w := uint32(1)
-			if !t.HasReached(fs[i].Name) {
-				w = 32
-			}
-			alts[i] = assay.Alt(w, assay.Custom(func(at *assay.T) V {
+			armGen := assay.Custom(func(at *assay.T) V {
 				chosenIdx = i
 				return fs[i].Apply(at, v)
-			}))
+			})
+			if !t.HasReached(fs[i].Name) {
+				alts[i] = assay.Alt(32, armGen).Pinned()
+			} else {
+				alts[i] = assay.Alt(1, armGen)
+			}
 		}
 		if !anyEligible {
 			t.Discard("SingleFault: no eligible fault for baseline")

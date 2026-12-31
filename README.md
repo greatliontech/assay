@@ -75,8 +75,8 @@ Each `assay.Check` or `assay.AssertShrinks` call owns one `t.Name()` target scop
 
 - **Primitives**: `Bool`, `Chance`, `Int`, `Range`, `Frac` (`Fraction.Index`), `Float`, `FloatRange`, `Bytes` (`ByteAlphabet`, `ByteRange`), `Rune`, and `String` (`UTF8`, `AdversarialUTF8`, `ASCII`, `Alphabet`, `RuneRange`, `RuneTable`).
 - **Collections**: `Slice`, prefix-dependent `DepSlice`, `UniqueSlice`, `UniqueSliceBy`, `MapOf`, `Perm`, `PermSlice`, and order-preserving `Subslice`.
-- **Composition, recursion, and formatting**: `Just`, `Sample`, `OneOf`, `Weighted` with `Alt`, `Map`, `Custom`, self-referential `Recursive` and lazy `Deferred` (`WithMaxDepth`), mode-sound `Gen.Filter`, and cycle-safe pointer-dereferencing `FormatValue`.
-- **Compile-time sealed option subtyping**: Shared option constructors implement only the sealed interfaces where they apply. For example, `Uniform()` is accepted by `Int`, `Range`, and `FloatRange`, `WithSubnormal()` is accepted by `Float` and `FloatRange`, `WithNaN()` and `WithInf()` are accepted only by `Float`, length distributions (`SmallLen`, `BoundaryLen`, `UniformLen`) apply across `Bytes`, `String`, collection constructors, and `NewDriver`, rune alphabets (`UTF8`, `AdversarialUTF8`, `ASCII`, `Alphabet`, `RuneRange`, `RuneTable`) apply to `Rune` and `String`, `WithMaxDepth` applies to `Deferred` and `Recursive`, `WithRequireOpsReached()` applies to `NewDriver`, `WithMinChecks` and `WithMaxChecks` apply to `Check`, and `WithSwarm()` applies to `Check`, `AssertShrinks`, and `NewDriver`.
+- **Composition, recursion, and formatting**: `Just`, `Sample`, `OneOf`, `Weighted` with `Alt` (`WeightedAlt.Pinned`), `Map`, `Custom`, self-referential `Recursive` (`WithMaxDepth`, `WithWeights`) and lazy `Deferred` (`WithMaxDepth`), mode-sound `Gen.Filter`, and cycle-safe pointer-dereferencing `FormatValue`.
+- **Compile-time sealed option subtyping**: Shared option constructors implement only the sealed interfaces where they apply. For example, `Uniform()` is accepted by `Int`, `Range`, and `FloatRange`, `WithSubnormal()` is accepted by `Float` and `FloatRange`, `WithNaN()` and `WithInf()` are accepted only by `Float`, length distributions (`SmallLen`, `BoundaryLen`, `UniformLen`) apply across `Bytes`, `String`, collection constructors, and `NewDriver`, rune alphabets (`UTF8`, `AdversarialUTF8`, `ASCII`, `Alphabet`, `RuneRange`, `RuneTable`) apply to `Rune` and `String`, `WithMaxDepth` applies to `Deferred` and `Recursive`, `WithWeights` applies only to `Recursive`, `WithRequireOpsReached()` applies to `NewDriver`, `WithMinChecks` and `WithMaxChecks` apply to `Check`, and `WithSwarm()` applies to `Check`, `AssertShrinks`, and `NewDriver`.
 
 ```go
 package catalog_test
@@ -117,6 +117,7 @@ func TestGeneratorsAndCombinators(t *testing.T) {
 				return expr{children: ch}
 			})
 		},
+		assay.WithWeights(1, 2),
 		assay.WithMaxDepth(4),
 	)
 

@@ -2395,6 +2395,94 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 		t.Fatalf("SingleFault WithSwarm Checks = %d, want 80", stSwarm.Checks)
 	}
 
+	// 4a. Large 40-arm SingleFault table with 8 rare Pre arms (fault-32..fault-39, each eligible
+	//     strictly when baseline.rareSlot == k, hitting only ~1-2 trials across the run while
+	//     fault-00 is always eligible) under assay.WithSwarm(): unreached fault arms use
+	//     WeightedAlt.Pinned() with weight 32 so runner-level WithSwarm() preserves Swarm subset
+	//     diversity on baseline and fault-parameter draws without ever masking out unreached
+	//     fault obligations.
+	type swarm40Input struct {
+		rareSlot int
+		tokens   []string
+		fault    int
+	}
+	const numSwarmFaults = 40
+	faults40 := make([]law.Fault[swarm40Input, int], numSwarmFaults)
+	for i := range numSwarmFaults {
+		code := i + 1
+		f := law.Fault[swarm40Input, int]{
+			Name: fmt.Sprintf("fault-%02d", i),
+			Apply: func(at *assay.T, base swarm40Input) swarm40Input {
+				paramToks := assay.Slice(assay.Sample("p0", "p1", "p2", "p3"), 8, 8).Draw(at, "param_toks")
+				cp := base
+				cp.tokens = append(slices.Clone(base.tokens), paramToks...)
+				cp.fault = code
+				return cp
+			},
+			Want: code,
+		}
+		switch {
+		case i >= 1 && i < 32:
+			f = f.When(func(base swarm40Input) bool { return base.rareSlot == 0 })
+		case i >= 32:
+			wantSlot := i - 31 // 1..8
+			f = f.When(func(base swarm40Input) bool { return base.rareSlot == wantSlot })
+		}
+		faults40[i] = f
+	}
+	baseSwarmSubsetHits := 0
+	paramSwarmSubsetHits := 0
+	countDistinctStrs := func(xs []string) int {
+		seen := make(map[string]bool, len(xs))
+		for _, s := range xs {
+			seen[s] = true
+		}
+		return len(seen)
+	}
+	// Draw rareSlot from 48 values (1..8 are the 8 rare slots, 9..48 normalize to 0)
+	// so each rare arm 32..39 is eligible on only ~1-2 trials across 110 checks!
+	slotVals := make([]int, 48)
+	for i := range slotVals {
+		if i < 8 {
+			slotVals[i] = i + 1
+		}
+	}
+	swarm40Prop := law.SingleFault(
+		assay.Custom(func(at *assay.T) swarm40Input {
+			return swarm40Input{
+				rareSlot: assay.Sample(slotVals...).Draw(at, "rare_slot"),
+				tokens:   assay.Slice(assay.Sample("b0", "b1", "b2", "b3"), 12, 12).Draw(at, "base_toks"),
+			}
+		}),
+		func(_ *assay.T, in swarm40Input) int {
+			if in.fault == 0 {
+				if countDistinctStrs(in.tokens) <= 2 {
+					baseSwarmSubsetHits++
+				}
+				return 0
+			}
+			if len(in.tokens) == 20 && countDistinctStrs(in.tokens[12:]) <= 2 {
+				paramSwarmSubsetHits++
+			}
+			return in.fault
+		},
+		0,
+		law.Equal[int](),
+		faults40,
+	)
+	stSwarm40 := expectCheckPass(t, baseTemp, "SingleFault_40ArmsRarePreWithSwarm", swarm40Prop,
+		assay.WithSwarm(), assay.WithChecks(110), assay.WithSeed(11))
+	for r := 32; r < numSwarmFaults; r++ {
+		name := fmt.Sprintf("fault-%02d", r)
+		if stSwarm40.Labels[name] == 0 {
+			t.Fatalf("40-arm SingleFault WithSwarm missed %s: %v", name, stSwarm40.Labels)
+		}
+	}
+	if stSwarm40.Checks != 110 || baseSwarmSubsetHits < 15 || paramSwarmSubsetHits < 15 {
+		t.Fatalf("40-arm SingleFault WithSwarm stats: checks=%d baseSubsets=%d paramSubsets=%d",
+			stSwarm40.Checks, baseSwarmSubsetHits, paramSwarmSubsetHits)
+	}
+
 	// 4b. Self-contained SingleFault arm reachability: a 2-arm SingleFault whose second
 	//     arm has Pre returning false (while arm 1 passes every trial) automatically fails
 	//     assay.Check with RequireReached("dead-arm-2") across default search, WithSwarm(),

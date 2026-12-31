@@ -1066,21 +1066,33 @@ func (drv *Driver[M, S]) executeSequence(
 		eligWeights = make([]uint32, len(drv.ops))
 	}
 
-	var reachedBuf [32]bool
-	var reachedOps []bool
+	var unreachedBuf [32]bool
+	var unreachedOps []bool
 	var biasBuf [16]uint32
 	var biasWeights []uint32
 	if drv.cfg.requireOpsReached && t.mode == modeAuto && !t.standalone && !t.skipTelemetry && t.env != nil {
-		if len(drv.opSpecs) <= len(reachedBuf) {
-			reachedOps = reachedBuf[:len(drv.opSpecs)]
+		var snap []bool
+		if len(drv.opSpecs) <= len(unreachedBuf) {
+			snap = unreachedBuf[:len(drv.opSpecs)]
 		} else {
-			reachedOps = make([]bool, len(drv.opSpecs))
+			snap = make([]bool, len(drv.opSpecs))
 		}
-		t.env.snapshotReachedOps(t.trialAnchor, layers, drv.opSpecs, reachedOps)
-		if len(drv.ops) <= len(biasBuf) {
-			biasWeights = biasBuf[:len(drv.ops)]
-		} else {
-			biasWeights = make([]uint32, len(drv.ops))
+		t.env.snapshotReachedOps(t.trialAnchor, layers, drv.opSpecs, snap)
+		anyUnreached := false
+		for i, sp := range drv.opSpecs {
+			u := sp.weight > 0 && !snap[i]
+			snap[i] = u
+			if u {
+				anyUnreached = true
+			}
+		}
+		if anyUnreached {
+			unreachedOps = snap
+			if len(drv.ops) <= len(biasBuf) {
+				biasWeights = biasBuf[:len(drv.ops)]
+			} else {
+				biasWeights = make([]uint32, len(drv.ops))
+			}
 		}
 	}
 
@@ -1109,17 +1121,19 @@ func (drv *Driver[M, S]) executeSequence(
 			break
 		}
 		walkWeights := eligWeights
-		if reachedOps != nil && eligCount > 1 {
+		var stepPinned []bool
+		if unreachedOps != nil && eligCount > 1 {
 			for i, w := range eligWeights {
-				if w > 0 && !reachedOps[i] {
+				if w > 0 && unreachedOps[i] {
 					w = uint32(min(uint64(w)*32, math.MaxUint32))
 				}
 				biasWeights[i] = w
 			}
 			walkWeights = biasWeights
+			stepPinned = unreachedOps
 		}
 		t.pushSpan(ir.SpanAction, "", shrink.EventMeta{})
-		opIdx := int(t.chooseChoiceWithBiasAndSwarm(eligWeights, walkWeights, drv.staticWeights, drv.swarmID, drv.cfg.swarm, false))
+		opIdx := int(t.chooseChoiceWithBiasAndSwarm(eligWeights, walkWeights, drv.staticWeights, stepPinned, drv.swarmID, drv.cfg.swarm, false))
 		drv.finishChosenStep(t, m, s, phaseIdx, k, opIdx, plan, checkBuf[:], onChosenStep)
 	}
 

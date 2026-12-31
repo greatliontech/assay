@@ -753,6 +753,7 @@ func ExampleSingleFault() {
 		prop,
 		assay.WithChecks(60),
 		assay.WithSeed(1),
+		assay.WithSwarm(),
 		assay.WithEnv(nil),
 	)
 

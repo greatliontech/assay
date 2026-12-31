@@ -150,7 +150,7 @@ func TestEntrypointAndOptionPanicPreconditions(t *testing.T) {
 
 	sZeroWts := newSpyTB(t, "ZeroWts")
 	Check(sZeroWts, func(at *T) {
-		assertPanics(t, "zero weights", func() { at.chooseChoice([]uint32{0, 0}, nil, false) })
+		assertPanics(t, "zero weights", func() { at.chooseChoice([]uint32{0, 0}, nil, nil, false) })
 		_ = intG.Draw(at, "ok")
 	}, WithChecks(1), WithEnv(nil))
 	sZeroWts.requirePass(t)
@@ -2038,7 +2038,7 @@ func TestHealthCheckCoverageGateAndStrictReplayFaultMatrix(t *testing.T) {
 		{"choice_exact_positive_arms", []ir.Event{ir.ChoiceEvent(1), ir.ChoiceEvent(3)},
 			func(at *T) {
 				w := []uint32{0, 2, 0, 5}
-				if a, b := at.chooseChoice(w, nil, false), at.chooseChoice(w, nil, false); a != 1 || b != 3 {
+				if a, b := at.chooseChoice(w, nil, nil, false), at.chooseChoice(w, nil, nil, false); a != 1 || b != 3 {
 					at.Fatalf("got (%d,%d)", a, b)
 				}
 			}},
@@ -2134,9 +2134,9 @@ func TestHealthCheckCoverageGateAndStrictReplayFaultMatrix(t *testing.T) {
 		{false, []ir.Event{ir.Float64Event(aboveMaxF64)}, func(at *T) { _ = at.chooseFloat64(0, loF64, hiF64, choicetree.DistBiased) }},
 		{false, []ir.Event{ir.Float64Event(math.Inf(1))}, func(at *T) { _ = at.chooseFloat64(0, loF64, hiF64, choicetree.DistBiased) }},
 		// Choice: zero-weight arm (0, 2) and exact out-of-range arm == len(weights) (4)
-		{false, []ir.Event{ir.ChoiceEvent(0)}, func(at *T) { _ = at.chooseChoice([]uint32{0, 2, 0, 5}, nil, false) }},
-		{false, []ir.Event{ir.ChoiceEvent(2)}, func(at *T) { _ = at.chooseChoice([]uint32{0, 2, 0, 5}, nil, false) }},
-		{false, []ir.Event{ir.ChoiceEvent(4)}, func(at *T) { _ = at.chooseChoice([]uint32{0, 2, 0, 5}, nil, false) }},
+		{false, []ir.Event{ir.ChoiceEvent(0)}, func(at *T) { _ = at.chooseChoice([]uint32{0, 2, 0, 5}, nil, nil, false) }},
+		{false, []ir.Event{ir.ChoiceEvent(2)}, func(at *T) { _ = at.chooseChoice([]uint32{0, 2, 0, 5}, nil, nil, false) }},
+		{false, []ir.Event{ir.ChoiceEvent(4)}, func(at *T) { _ = at.chooseChoice([]uint32{0, 2, 0, 5}, nil, nil, false) }},
 		// Bytes: minBytes-1, maxBytes+1, out-of-alphabet low ('a') & high ('e')
 		{false, []ir.Event{ir.BytesEvent([]byte("b"))}, func(at *T) { _ = at.chooseBytes(2, 4, choicetree.LenSmall, &bcdB) }},
 		{false, []ir.Event{ir.BytesEvent([]byte("bcddb"))}, func(at *T) { _ = at.chooseBytes(2, 4, choicetree.LenSmall, &bcdB) }},
@@ -2577,6 +2577,13 @@ func TestGeneratorAndOptionPanicPreconditionMatrix(t *testing.T) {
 	assertPanics(t, "WithMaxDepth(65)", func() { _ = WithMaxDepth(65) }, "WithMaxDepth requires 1 <= maxDepth <= 64")
 	_ = WithMaxDepth(1)
 	_ = WithMaxDepth(64)
+	assertPanics(t, "WithWeights(0, 1)", func() { _ = WithWeights(0, 1) }, "assay: WithWeights requires positive baseWeight and stepWeight")
+	assertPanics(t, "WithWeights(1, 0)", func() { _ = WithWeights(1, 0) }, "assay: WithWeights requires positive baseWeight and stepWeight")
+	assertPanics(t, "WithWeights(0, 0)", func() { _ = WithWeights(0, 0) }, "assay: WithWeights requires positive baseWeight and stepWeight")
+	_ = WithWeights(1, 1)
+	_ = WithWeights(math.MaxUint32, math.MaxUint32)
+	assertPanics(t, "Weighted zero-value Pinned", func() { _ = Weighted((WeightedAlt[int]{}).Pinned()) }, "Weighted received nil *Gen")
+	assertPanics(t, "Weighted zero-weight-only Pinned", func() { _ = Weighted(Alt(0, intG).Pinned()) }, "Weighted requires positive total weight")
 	_ = RuneRange(0, 0x10FFFF)
 	assertPanics(t, "Alphabet empty", func() { _ = Alphabet("") }, "Alphabet requires non-empty valid UTF-8")
 	assertPanics(t, "Alphabet invalid UTF-8", func() { _ = Alphabet("ab\xffcd") }, "Alphabet requires non-empty valid UTF-8")
@@ -2620,7 +2627,10 @@ func TestGeneratorAndOptionPanicPreconditionMatrix(t *testing.T) {
 	assertPanics(t, "String nil opt", func() { _ = String(0, 4, nil) }, "String received nil StringOption")
 	assertPanics(t, "Rune nil opt", func() { _ = Rune(nil) }, "Rune received nil RuneOption")
 	assertPanics(t, "Deferred nil opt", func() { _ = Deferred(func() *Gen[int] { return intG }, nil) }, "Deferred received nil DeferredOption")
-	assertPanics(t, "Recursive nil opt", func() { _ = Recursive(intG, func(*Gen[int]) *Gen[int] { return intG }, nil) }, "Recursive received nil DeferredOption")
+	assertPanics(t, "Recursive nil opt", func() { _ = Recursive(intG, func(*Gen[int]) *Gen[int] { return intG }, nil) }, "assay: Recursive received nil RecursiveOption")
+	assertPanics(t, "Recursive second nil opt", func() {
+		_ = Recursive(intG, func(*Gen[int]) *Gen[int] { return intG }, WithWeights(1, 3), nil)
+	}, "assay: Recursive received nil RecursiveOption")
 	assertPanics(t, "Slice nil opt", func() { _ = Slice(intG, 0, 4, nil) }, "Slice received nil LenOption")
 	assertPanics(t, "DepSlice nil opt", func() { _ = DepSlice(func(*T, []int) int { return 0 }, 0, 4, nil) }, "DepSlice received nil LenOption")
 	assertPanics(t, "UniqueSlice nil opt", func() { _ = UniqueSlice(intG, 0, 4, nil) }, "UniqueSlice received nil LenOption")

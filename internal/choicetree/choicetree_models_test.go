@@ -3109,7 +3109,7 @@ func refRecursionEffectiveWeightsLimb16(firstWt, otherTotal uint64, recDepth, ma
 	if maxRecDepth > 0 {
 		effMax = min(maxRecDepth, 64)
 	}
-	biasStart := max(1, effMax/4)
+	biasStart := max(2, effMax/4)
 	if firstWt == 0 || recDepth < biasStart || recDepth >= effMax {
 		return firstWt, 1
 	}
@@ -3184,11 +3184,13 @@ func TestParameterizedMaxRecDepthModels(t *testing.T) {
 	}{
 		{-5, 4},
 		{0, 4},
-		{1, 1},
-		{2, 1},
-		{3, 1},
-		{4, 1},
-		{7, 1},
+		{1, 2},
+		{2, 2},
+		{3, 2},
+		{4, 2},
+		{5, 2},
+		{6, 2},
+		{7, 2},
 		{8, 2},
 		{11, 2},
 		{12, 3},
@@ -3244,12 +3246,16 @@ func TestParameterizedMaxRecDepthModels(t *testing.T) {
 		{2, 10, 0, 1, 2, 1},
 		{2, 10, 1, 1, 2, 1},
 		{2, 10, 0, 2, 2, 1},
-		{2, 10, 1, 2, 2*2 + 1*10, 1},
+		{2, 10, 1, 2, 2, 1},
 		{2, 10, 2, 2, 2, 1},
-		{2, 10, 1, 3, 3*2 + 1*10, 2},
-		{2, 10, 2, 3, 3*2 + 2*10, 1},
-		{2, 10, 1, 4, 4*2 + 1*10, 3},
-		{2, 10, 3, 4, 4*2 + 3*10, 1},
+		{2, 10, 1, 3, 2, 1},
+		{2, 10, 2, 3, 2*2 + 1*10, 1},
+		{2, 10, 1, 4, 2, 1},
+		{2, 10, 2, 4, 3*2 + 1*10, 2},
+		{2, 10, 3, 4, 3*2 + 2*10, 1},
+		{2, 10, 1, 7, 2, 1},
+		{2, 10, 2, 7, 6*2 + 1*10, 5},
+		{2, 10, 6, 7, 6*2 + 5*10, 1},
 		{2, 10, 1, 8, 2, 1},
 		{2, 10, 2, 8, 7*2 + 1*10, 6},
 		{2, 10, 7, 8, 7*2 + 6*10, 1},
@@ -3262,9 +3268,9 @@ func TestParameterizedMaxRecDepthModels(t *testing.T) {
 		{1, 12, 63, 65, 49*1 + 48*12, 1}, // maxD > 64 matches maxD == 64 at recD == 63
 		{0, 12, 5, 16, 0, 1},             // disallowed/exhausted firstPos preserves relative weights of other arms
 		// Fast path exact MaxUint64 ceiling (span == 3, sum == 0x5555555555555555 -> span*sum == MaxUint64, hi == 0)
-		{0x5555555555555550, 5, 1, 3, math.MaxUint64 - 10, 2},
+		{0x5555555555555550, 5, 2, 4, math.MaxUint64 - 10, 2},
 		// Minimal +1 overflow into 128-bit Div64 exact-ratio path (span*sum == 2^64 + 2, hi == 1, hiN == 0 < rem == 2)
-		{0x5555555555555550, 6, 1, 3, 0x7ffffffffffffffb, 1},
+		{0x5555555555555550, 6, 2, 4, 0x7ffffffffffffffb, 1},
 		// 128-bit Div64 exact-ratio path with hiA == 0, hiB == 0, hi == 1, hiN == 0 < rem == 12
 		{1, 1 << 61, 4, 16, ((1 << 61) + 13) / 12, 1},
 		// 128-bit Div64 exact-ratio path with hiA == 1, hiB == 0, cN == 0, hiN == 1 < rem == 12
@@ -3440,7 +3446,7 @@ func TestParameterizedMaxRecDepthModels(t *testing.T) {
 	//    - MustExhaust suppresses linear bias at recDepth == effMax - 1 when effMax >= 2,
 	//    - SampleWeightedChoice disallowed-firstPos fallback at recDepth >= effMax.
 	swarmOnlyLast := []bool{false, false, true}
-	for _, maxD := range append([]int{0, 1, 2, 3, 4, 8, 16, 32, 64}, overMaxDepths...) {
+	for _, maxD := range append([]int{0, 1, 2, 3, 4, 5, 6, 7, 8, 16, 32, 64}, overMaxDepths...) {
 		effMax := DefaultMaxRecDepth
 		if maxD > 0 {
 			effMax = min(maxD, MaxRecDepth)
@@ -3470,15 +3476,19 @@ func TestParameterizedMaxRecDepthModels(t *testing.T) {
 			}
 		}
 
-		// Boundary-phase gate: at recDepth = biasStart - 1 (>= 0), trialIdx=1 deterministically picks arm 1
-		// on [1, 1], whereas at recDepth = biasStart (< effMax when effMax >= 2), linear bias samples arm 0 > 50%!
+		// Boundary-phase gate: for every recDepth < min(biasStart, effMax) (which includes root draw
+		// recDepth == 1 across all effMax >= 2), trialIdx=1 deterministically picks arm 1 on [1, 1],
+		// whereas at recDepth = biasStart (< effMax when effMax >= 3), linear bias samples arm 0 > 50%
+		// while still sampling arm 1 > 0%!
+		lastBoundDepth := min(biasStart, effMax) - 1
 		wbBelow := newCheckedTree(t).StartTrial(rng, 1, 10, false)
-		if arm, err := wbBelow.ChooseChoice([]uint32{1, 1}, nil, biasStart-1, maxD); err != nil || arm != 1 {
+		if arm, err := wbBelow.ChooseChoice([]uint32{1, 1}, nil, lastBoundDepth, maxD); err != nil || arm != 1 {
 			t.Fatalf("maxD=%d below biasStart (rec=%d) boundary trial 1 = (%d,%v), want deterministic arm 1",
-				maxD, biasStart-1, arm, err)
+				maxD, lastBoundDepth, arm, err)
 		}
-		if effMax >= 2 {
+		if effMax >= 3 {
 			arm0Hits := 0
+			arm1Hits := 0
 			for range 120 {
 				wbAt := newCheckedTree(t).StartTrial(rng, 1, 10, false)
 				arm, err := wbAt.ChooseChoice([]uint32{1, 1}, nil, biasStart, maxD)
@@ -3487,12 +3497,16 @@ func TestParameterizedMaxRecDepthModels(t *testing.T) {
 				}
 				if arm == 0 {
 					arm0Hits++
+				} else {
+					arm1Hits++
 				}
 			}
-			if arm0Hits < 45 {
-				t.Fatalf("maxD=%d at biasStart=%d stayed stuck in boundary trial 1 (arm0=%d/120)", maxD, biasStart, arm0Hits)
+			if arm0Hits < 55 || arm1Hits == 0 {
+				t.Fatalf("maxD=%d at biasStart=%d unexpected arm distribution (arm0=%d/120 arm1=%d/120)",
+					maxD, biasStart, arm0Hits, arm1Hits)
 			}
-
+		}
+		if effMax >= 2 {
 			// MustExhaust at recDepth = effMax - 1 suppresses linear bias so arm 1 (weight 1,000,000) wins trial 0.
 			wm := newCheckedTree(t).StartTrial(rng, 0, 0, true)
 			if arm, err := wm.ChooseChoice([]uint32{1, 1_000_000}, nil, effMax-1, maxD); err != nil || arm != 1 {

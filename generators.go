@@ -23,7 +23,7 @@ type Integer interface {
 		~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64 | ~uintptr
 }
 
-// --- Ten-Interface Compile-Time Sealed Generator Option Hierarchy ---
+// --- Twelve-Interface Compile-Time Sealed Generator Option Hierarchy ---
 
 // IntOption configures Int and Range. IntOption is a sealed interface.
 type IntOption interface {
@@ -50,10 +50,23 @@ type StringOption interface {
 	applyStringOption(*stringConfig)
 }
 
-// DeferredOption configures [Deferred] and [Recursive]. DeferredOption is a
-// sealed interface.
+// DeferredOption configures [Deferred]. DeferredOption is a sealed interface.
 type DeferredOption interface {
 	applyDeferredOption(*deferredConfig)
+}
+
+// RecursiveOption configures [Recursive]. RecursiveOption is a sealed
+// interface.
+type RecursiveOption interface {
+	applyRecursiveOption(*recursiveConfig)
+}
+
+// MaxDepthOption sets the maximum recursion depth on [Deferred] and
+// [Recursive]. MaxDepthOption is a sealed interface.
+type MaxDepthOption interface {
+	DeferredOption
+	RecursiveOption
+	sealMaxDepthOption()
 }
 
 // LenOption configures length distributions on Bytes, String, Slice, DepSlice,
@@ -125,6 +138,12 @@ type deferredConfig struct {
 	maxDepth int
 }
 
+type recursiveConfig struct {
+	maxDepth   int
+	baseWeight uint32
+	stepWeight uint32
+}
+
 type shrinkToOpt struct {
 	spec shrinkTargetSpec
 }
@@ -180,8 +199,18 @@ func (o runeAlphaOpt) applyStringOption(cfg *stringConfig) {
 
 type maxDepthOpt int
 
-func (d maxDepthOpt) applyDeferredOption(cfg *deferredConfig) {
-	cfg.maxDepth = int(d)
+func (d maxDepthOpt) applyDeferredOption(cfg *deferredConfig)   { cfg.maxDepth = int(d) }
+func (d maxDepthOpt) applyRecursiveOption(cfg *recursiveConfig) { cfg.maxDepth = int(d) }
+func (maxDepthOpt) sealMaxDepthOption()                         {}
+
+type weightsOpt struct {
+	baseWeight uint32
+	stepWeight uint32
+}
+
+func (o weightsOpt) applyRecursiveOption(cfg *recursiveConfig) {
+	cfg.baseWeight = o.baseWeight
+	cfg.stepWeight = o.stepWeight
 }
 
 var (
@@ -189,6 +218,9 @@ var (
 	_ FloatOption     = floatFlagOpt(0)
 	_ BytesOption     = byteAlphaOpt{}
 	_ DeferredOption  = maxDepthOpt(0)
+	_ RecursiveOption = weightsOpt{}
+	_ RecursiveOption = maxDepthOpt(0)
+	_ MaxDepthOption  = maxDepthOpt(0)
 	_ LenOption       = lenDistOpt(0)
 	_ RuneOption      = runeAlphaOpt{}
 	_ UniformOption   = uniformOpt{}
@@ -324,20 +356,45 @@ func RuneTable(tables ...*unicode.RangeTable) RuneOption {
 // multi-arm [OneOf] and [Weighted] branches inside [Deferred] once the
 // effective recursion depth budget is reached. Panics if maxDepth < 1 or
 // maxDepth > 64.
-func WithMaxDepth(maxDepth int) DeferredOption {
+func WithMaxDepth(maxDepth int) MaxDepthOption {
 	if maxDepth < 1 || maxDepth > choicetree.MaxRecDepth {
 		panic("assay: WithMaxDepth requires 1 <= maxDepth <= 64")
 	}
 	return maxDepthOpt(maxDepth)
 }
 
-func resolveDeferredOptions(caller string, opts []DeferredOption) deferredConfig {
+// WithWeights sets the relative base-versus-step choice weights on [Recursive]
+// (default 1 and 1). Repeated WithWeights options evaluate left-to-right with
+// last-wins precedence. Panics if baseWeight == 0 or stepWeight == 0.
+func WithWeights(baseWeight, stepWeight uint32) RecursiveOption {
+	if baseWeight == 0 || stepWeight == 0 {
+		panic("assay: WithWeights requires positive baseWeight and stepWeight")
+	}
+	return weightsOpt{baseWeight: baseWeight, stepWeight: stepWeight}
+}
+
+func resolveDeferredOptions(opts []DeferredOption) deferredConfig {
 	cfg := deferredConfig{maxDepth: choicetree.DefaultMaxRecDepth}
 	for _, opt := range opts {
 		if opt == nil {
-			panic("assay: " + caller + " received nil DeferredOption")
+			panic("assay: Deferred received nil DeferredOption")
 		}
 		opt.applyDeferredOption(&cfg)
+	}
+	return cfg
+}
+
+func resolveRecursiveOptions(opts []RecursiveOption) recursiveConfig {
+	cfg := recursiveConfig{
+		maxDepth:   choicetree.DefaultMaxRecDepth,
+		baseWeight: 1,
+		stepWeight: 1,
+	}
+	for _, opt := range opts {
+		if opt == nil {
+			panic("assay: Recursive received nil RecursiveOption")
+		}
+		opt.applyRecursiveOption(&cfg)
 	}
 	return cfg
 }
@@ -905,19 +962,29 @@ func Sample[V any](vals ...V) *Gen[V] {
 	})
 }
 
-// WeightedAlt pairs a relative sampling weight with a branch generator for Weighted.
+// WeightedAlt pairs a relative sampling weight with a branch generator for
+// [Weighted].
 type WeightedAlt[V any] struct {
 	weight uint32
 	gen    *Gen[V]
+	pinned bool
 }
 
-// Alt constructs a WeightedAlt with relative weight and branch generator gen.
+// Alt constructs a [WeightedAlt] with relative weight and branch generator gen.
 // Panics if gen is nil or uninitialized.
 func Alt[V any](weight uint32, gen *Gen[V]) WeightedAlt[V] {
 	if !gen.valid() {
 		panic("assay: Alt requires non-nil *Gen")
 	}
 	return WeightedAlt[V]{weight: weight, gen: gen}
+}
+
+// Pinned returns a copy of a exempt from [WithSwarm] arm-omission masking
+// without mutating the receiver. Zero-weight alternatives remain excluded even
+// when marked Pinned.
+func (a WeightedAlt[V]) Pinned() WeightedAlt[V] {
+	a.pinned = true
+	return a
 }
 
 // OneOf returns a generator selecting uniformly among gens, shrinking toward
@@ -950,6 +1017,7 @@ func buildBranchGen[V any](caller string, alts []WeightedAlt[V]) *Gen[V] {
 	weights := make([]uint32, len(alts))
 	arms := make([]*Gen[V], len(alts))
 	hasPos := false
+	hasPinned := false
 	for i, a := range alts {
 		if !a.gen.valid() {
 			panic("assay: " + caller + " received nil *Gen")
@@ -958,6 +1026,9 @@ func buildBranchGen[V any](caller string, alts []WeightedAlt[V]) *Gen[V] {
 		arms[i] = a.gen
 		if a.weight > 0 {
 			hasPos = true
+			if a.pinned {
+				hasPinned = true
+			}
 		}
 	}
 	if !hasPos {
@@ -966,9 +1037,18 @@ func buildBranchGen[V any](caller string, alts []WeightedAlt[V]) *Gen[V] {
 	if len(alts) == 1 {
 		return newGen(arms[0].draw)
 	}
+	var pinned []bool
+	if hasPinned {
+		pinned = make([]bool, len(alts))
+		for i, a := range alts {
+			if a.pinned && a.weight > 0 {
+				pinned[i] = true
+			}
+		}
+	}
 	inst := &swarmInst{trialCtorHash: captureTrialLocalCtorHash()}
 	return newGen(func(t *T) V {
-		idx := t.chooseChoice(weights, inst, true)
+		idx := t.chooseChoice(weights, pinned, inst, true)
 		t.pushSpan(ir.SpanBranch, itoaArm(idx), shrink.EventMeta{})
 		v := arms[idx].draw(t)
 		t.popSpan()
@@ -1005,15 +1085,13 @@ func Deferred[V any](fn func() *Gen[V], opts ...DeferredOption) *Gen[V] {
 	return newDeferredGen("Deferred", fn, opts)
 }
 
-func prepareRecursiveIdentity[V any](caller string, opts []DeferredOption) (
+func prepareRecursiveIdentity[V any]() (
 	tag string,
 	id *byte,
 	meta shrink.EventMeta,
-	maxDepth int,
 	defOrigin layerOrigin,
 	defStackHash uint64,
 ) {
-	cfg := resolveDeferredOptions(caller, opts)
 	_, defOrigin = captureLayerOrigin("")
 	if defOrigin.ctorTrialAnchor != 0 {
 		defStackHash = hashLayerStack(defOrigin.ctorTrialStack)
@@ -1024,7 +1102,7 @@ func prepareRecursiveIdentity[V any](caller string, opts []DeferredOption) (
 	id = new(byte)
 	genID := reflect.ValueOf(id).Pointer()
 	meta = shrink.RecursiveMeta(genID)
-	return tag, id, meta, cfg.maxDepth, defOrigin, defStackHash
+	return tag, id, meta, defOrigin, defStackHash
 }
 
 func makeLazyGenResolver[V any](caller string, defOrigin layerOrigin, defStackHash uint64, fn func() *Gen[V]) func() *Gen[V] {
@@ -1052,8 +1130,10 @@ func makeLazyGenResolver[V any](caller string, defOrigin layerOrigin, defStackHa
 }
 
 func newDeferredGen[V any](caller string, fn func() *Gen[V], opts []DeferredOption) *Gen[V] {
-	tag, id, meta, maxDepth, defOrigin, defStackHash := prepareRecursiveIdentity[V](caller, opts)
+	cfg := resolveDeferredOptions(opts)
+	tag, id, meta, defOrigin, defStackHash := prepareRecursiveIdentity[V]()
 	resolve := makeLazyGenResolver(caller, defOrigin, defStackHash, fn)
+	maxDepth := cfg.maxDepth
 	return newGen(func(t *T) V {
 		resolved := resolve()
 		t.pushRecursiveSpan(tag, meta, maxDepth)
@@ -1066,30 +1146,33 @@ func newDeferredGen[V any](caller string, fn func() *Gen[V], opts []DeferredOpti
 
 // Recursive constructs a fixed-point recursive generator over non-recursive
 // base leaves and self-referential step branches (lazily resolving step(self)
-// once on first draw via panic-safe per-instance memoization). Base leaves and
-// recursive branches share one recursive generator identity for subtree
-// shrinking while scoping recursion-depth termination forcing to the
-// base-versus-step choice so multi-arm [OneOf] and [Weighted] choices inside
-// base or step are never clamped or biased by this Recursive frame. Panics if
-// base is nil or uninitialized, step == nil, on any nil [DeferredOption], or if
-// step(self) returns a nil or uninitialized generator at draw time.
-func Recursive[V any](base *Gen[V], step func(self *Gen[V]) *Gen[V], opts ...DeferredOption) *Gen[V] {
+// once on first draw via panic-safe per-instance memoization, configured via
+// [WithMaxDepth] and [WithWeights]). Base leaves and recursive branches share
+// one recursive generator identity for subtree shrinking while scoping
+// recursion-depth termination forcing to the base-versus-step choice so
+// multi-arm [OneOf] and [Weighted] choices inside base or step are never
+// clamped or biased by this Recursive frame. Panics if base is nil or
+// uninitialized, step == nil, on any nil [RecursiveOption], or if step(self)
+// returns a nil or uninitialized generator at draw time.
+func Recursive[V any](base *Gen[V], step func(self *Gen[V]) *Gen[V], opts ...RecursiveOption) *Gen[V] {
 	if !base.valid() {
 		panic("assay: Recursive requires non-nil base *Gen")
 	}
 	if step == nil {
 		panic("assay: Recursive requires non-nil step callback")
 	}
-	tag, id, meta, maxDepth, defOrigin, defStackHash := prepareRecursiveIdentity[V]("Recursive", opts)
+	cfg := resolveRecursiveOptions(opts)
+	tag, id, meta, defOrigin, defStackHash := prepareRecursiveIdentity[V]()
 	var self *Gen[V]
 	resolveStep := makeLazyGenResolver("Recursive step", defOrigin, defStackHash, func() *Gen[V] {
 		return step(self)
 	})
-	weights := []uint32{1, 1}
+	weights := []uint32{cfg.baseWeight, cfg.stepWeight}
+	maxDepth := cfg.maxDepth
 	self = newGen(func(t *T) V {
 		stepGen := resolveStep()
 		t.pushRecursiveSpan(tag, meta, maxDepth)
-		idx := t.chooseChoice(weights, nil, true)
+		idx := t.chooseChoice(weights, nil, nil, true)
 		t.suspendRecOwnBranchCeiling()
 		t.pushSpan(ir.SpanBranch, itoaArm(idx), shrink.EventMeta{})
 		var v V

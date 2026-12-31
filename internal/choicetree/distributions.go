@@ -425,7 +425,7 @@ func normalizeMaxRecDepth(maxRecDepth int) int {
 // DefaultMaxRecDepth and clamping maxRecDepth > MaxRecDepth to MaxRecDepth.
 func RecursionBiasStart(maxRecDepth int) int {
 	maxRecDepth = normalizeMaxRecDepth(maxRecDepth)
-	return max(1, maxRecDepth/4)
+	return max(2, maxRecDepth/4)
 }
 
 // RecursionEffectiveWeights returns the effective weight effFirst for the
@@ -435,7 +435,7 @@ func RecursionBiasStart(maxRecDepth int) int {
 // maxRecDepth > MaxRecDepth to MaxRecDepth).
 func RecursionEffectiveWeights(firstWt, otherTotal uint64, recDepth, maxRecDepth int) (effFirst, otherScale uint64) {
 	maxRecDepth = normalizeMaxRecDepth(maxRecDepth)
-	biasStart := max(1, maxRecDepth/4)
+	biasStart := max(2, maxRecDepth/4)
 	if firstWt == 0 || recDepth < biasStart || recDepth >= maxRecDepth {
 		return firstWt, 1
 	}

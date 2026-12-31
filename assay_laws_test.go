@@ -686,7 +686,7 @@ func TestMakeFuzzSplitEndsLaws(t *testing.T) {
 			var recF *Gen[int]
 			recF = Custom(func(inner *T) int {
 				inner.pushSpan(ir.SpanRecursive, "RF", shrink.RecursiveMeta(1))
-				arm := inner.chooseChoice([]uint32{1, 1}, nil, true)
+				arm := inner.chooseChoice([]uint32{1, 1}, nil, nil, true)
 				inner.pushSpan(ir.SpanBranch, itoaArm(arm), shrink.EventMeta{})
 				d := 1
 				if arm == 1 {
@@ -822,7 +822,7 @@ func TestMakeFuzzSplitEndsLaws(t *testing.T) {
 		var recFuzz *Gen[int]
 		recFuzz = Custom(func(inner *T) int {
 			inner.pushSpan(ir.SpanRecursive, "RecFuzz", shrink.RecursiveMeta(1))
-			arm := inner.chooseChoice([]uint32{1, 1}, nil, true)
+			arm := inner.chooseChoice([]uint32{1, 1}, nil, nil, true)
 			inner.pushSpan(ir.SpanBranch, itoaArm(arm), shrink.EventMeta{})
 			d := 1
 			if arm == 1 {
@@ -1856,6 +1856,43 @@ func TestGeneratorSixModeUniversalContractLaws(t *testing.T) {
 		},
 		fault:   func(tr *recContractTree) bool { return tr.Leaf >= 9 },
 		minimal: func(tr *recContractTree) bool { return tr.Next == nil && tr.Leaf == 9 },
+	})
+
+	recWeightedGen := Recursive(
+		Map(Range(0, 20), func(n int) *recContractTree { return &recContractTree{Leaf: n} }),
+		func(self *Gen[*recContractTree]) *Gen[*recContractTree] {
+			return Map(self, func(ch *recContractTree) *recContractTree { return &recContractTree{Leaf: ch.Leaf, Next: ch} })
+		},
+		WithWeights(1, 3),
+		WithMaxDepth(3),
+	)
+	verifyGenContract(t, genContractSpec[*recContractTree]{
+		name:            "Recursive_WithWeights_1_3_WithMaxDepth_3",
+		gen:             recWeightedGen,
+		inDomain:        func(tr *recContractTree) bool { return tr != nil && tr.Leaf >= 0 && tr.Leaf <= 20 },
+		forbidInnerDraw: true,
+		exactCard:       21 * 3,
+		checkTape: func(t *testing.T, evs []ir.Event, _ *recContractTree) {
+			if n := countSpanKind(evs, ir.SpanRecursive); n < 1 || n > 3 {
+				t.Fatalf("Recursive WithWeights(1, 3) WithMaxDepth(3) SpanRecursive count = %d, want in [1, 3]", n)
+			}
+		},
+		fault:   func(tr *recContractTree) bool { return tr.Leaf >= 9 },
+		minimal: func(tr *recContractTree) bool { return tr.Next == nil && tr.Leaf == 9 },
+	})
+
+	verifyGenContract(t, genContractSpec[int]{
+		name: "Weighted_With_Pinned_And_ZeroWeight_Pinned",
+		gen: Weighted(
+			Alt(0, Just(-1)).Pinned(),
+			Alt(1, Range(0, 10)).Pinned(),
+			Alt(3, Range(20, 30)),
+		),
+		inDomain:        func(v int) bool { return (v >= 0 && v <= 10) || (v >= 20 && v <= 30) },
+		forbidInnerDraw: true,
+		exactCard:       22,
+		fault:           func(v int) bool { return v >= 25 },
+		minimal:         func(v int) bool { return v == 25 },
 	})
 
 	recDepth1Gen := Recursive(

@@ -58,8 +58,9 @@
 //     ordered k-permutation [PermSlice], with length distributions controlled
 //     by [SmallLen], [BoundaryLen], and [UniformLen].
 //   - Composition and recursion: [Just], [Sample], [OneOf], [Weighted] with
-//     [Alt], [Map], [Custom], and bounded lazy recursive [Deferred] and
-//     [Recursive] (configured by [WithMaxDepth]).
+//     [Alt] and [WeightedAlt.Pinned], [Map], [Custom], and bounded lazy
+//     recursive [Deferred] (configured by [WithMaxDepth]) and [Recursive]
+//     (configured by [WithMaxDepth] and [WithWeights]).
 //
 // # Configuration, Exhaustion, and Coverage
 //

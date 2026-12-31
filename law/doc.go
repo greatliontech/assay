@@ -113,9 +113,11 @@
 // in the pre-draw prologue, verifies that a drawn baseline value matches the
 // clean outcome, discards via [assay.T.Discard] when no fault is eligible,
 // biases search selection 32:1 toward unreached fault arms via
-// [assay.T.HasReached], runs the chosen fault mutation (which may draw fault
-// parameters), records its name via [assay.T.Event], resolves the expected
-// target outcome from static [Fault.Want] or dynamic [Fault.WantFn] inside
+// [assay.T.HasReached] while exempting unreached arms from [assay.WithSwarm]
+// omission via [assay.WeightedAlt.Pinned], runs the chosen fault mutation
+// (which may draw fault parameters), records its name via [assay.T.Event],
+// resolves the expected target outcome from static [Fault.Want] or dynamic
+// [Fault.WantFn] inside
 // [assay.T.WithoutDraws], and checks with distinct failure verdicts that the
 // faulted outcome differs from the clean baseline, matches the resolved target
 // outcome, and satisfies optional [Fault.Post] invariants. Because each trial
