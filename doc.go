@@ -107,7 +107,8 @@
 // never weakened during multi-trial runs):
 //
 //   - ASSAY_SEED: unsigned base-10 uint64 seed or "random" (overridden by
-//     [WithSeed]).
+//     [WithSeed], pass -count=1 as in ASSAY_SEED=random go test -count=1 ./...
+//     to bypass Go's test cache across repeated random-seed runs).
 //   - ASSAY_CHECKS: unsigned base-10 trial count >= 1 in default search mode
 //     (clamped by [WithMaxChecks]).
 //   - ASSAY_SHRINK_TRIALS: unsigned base-10 shrink budget >= 0 (0 disables

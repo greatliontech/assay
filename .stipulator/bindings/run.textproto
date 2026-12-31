@@ -1781,3 +1781,25 @@ bindings {
   shape_hash: "18784e311179554da7b0f3fbbe242261de44fc74724a4b686cebd11580a9f32e"
   clause_label: "final-failure"
 }
+
+bindings {
+  requirement_id: "REQ-run-entrypoints"
+  content_hash: "1174f917de3bdadd6b377f44538216f4900d8d33e7c863ab094360a686e37ae4"
+  source_hash: "74e41549a499f9b39d98c15e8207719b0e716f124619f10c48771caec3c98e18"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestPublicRunnerEntrypointTestingTScopeAndTypedNilPreconditions"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "1b61b039ca4436db3c2954ba04ba22bc49c5e35419a424aa924adad11e469403"
+  clause_label: "check"
+}
+
+bindings {
+  requirement_id: "REQ-run-entrypoints"
+  content_hash: "1174f917de3bdadd6b377f44538216f4900d8d33e7c863ab094360a686e37ae4"
+  source_hash: "74e41549a499f9b39d98c15e8207719b0e716f124619f10c48771caec3c98e18"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay/law.TestPublicRunnerEntrypointTestingTScopeAndTypedNilPreconditions"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "1b61b039ca4436db3c2954ba04ba22bc49c5e35419a424aa924adad11e469403"
+  clause_label: "assert-shrinks"
+}

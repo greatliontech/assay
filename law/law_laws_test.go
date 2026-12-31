@@ -6,9 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 
@@ -399,6 +397,22 @@ func TestCodecLawsPositiveAndSingleAxiomNegativeDuality(t *testing.T) {
 	})
 	var parityToggle byte
 	boundedGen := assay.Range(0, 100)
+	canon12FaultCodec := func(lead byte, acceptExtra func([]byte) (uint16, bool)) law.Codec[uint16] {
+		return law.Codec[uint16]{
+			Encode: func(v uint16) ([]byte, error) {
+				return []byte{lead, 'A', 'N', 'O', 'N', '[', byte(v >> 8), byte(v), ']', 'E', 'N', 'D'}, nil
+			},
+			Decode: func(b []byte) (uint16, error) {
+				if len(b) == 12 && b[0] == lead && string(b[1:6]) == "ANON[" && string(b[8:12]) == "]END" {
+					return binary.BigEndian.Uint16(b[6:8]), nil
+				}
+				if v, ok := acceptExtra(b); ok {
+					return v, nil
+				}
+				return 0, errTestDecode
+			},
+		}
+	}
 
 	verifyLawDuality(t, "Canonical",
 		law.Canonical(u16Gen, goodCodec),
@@ -505,142 +519,82 @@ func TestCodecLawsPositiveAndSingleAxiomNegativeDuality(t *testing.T) {
 			},
 			{
 				axiom: "non-canonical-mutated-leading-inserted-strictness",
-				prop: law.Canonical(u16Gen, law.Codec[uint16]{
-					Encode: func(v uint16) ([]byte, error) {
-						return []byte{'C', 'A', 'N', 'O', 'N', '[', byte(v >> 8), byte(v), ']', 'E', 'N', 'D'}, nil
-					},
-					Decode: func(b []byte) (uint16, error) {
-						if len(b) == 12 && string(b[:6]) == "CANON[" && string(b[8:12]) == "]END" {
-							return binary.BigEndian.Uint16(b[6:8]), nil
-						}
-						// Accepts strictly a single byte prefix prepended at insPos == 0 (len == 13) before intact 12-byte frame!
-						if len(b) == 13 && string(b[1:7]) == "CANON[" && string(b[9:13]) == "]END" {
-							return binary.BigEndian.Uint16(b[7:9]), nil
-						}
-						return 0, errTestDecode
-					},
-				}),
+				prop: law.Canonical(u16Gen, canon12FaultCodec('C', func(b []byte) (uint16, bool) {
+					if len(b) == 13 && string(b[1:7]) == "CANON[" && string(b[9:13]) == "]END" {
+						return binary.BigEndian.Uint16(b[7:9]), true
+					}
+					return 0, false
+				})),
 				wantSubstring: "Canonical: Decode accepted non-canonical bytes",
 			},
 			{
 				axiom: "non-canonical-mutated-trailing-inserted-strictness",
-				prop: law.Canonical(u16Gen, law.Codec[uint16]{
-					Encode: func(v uint16) ([]byte, error) {
-						return []byte{'C', 'A', 'N', 'O', 'N', '[', byte(v >> 8), byte(v), ']', 'E', 'N', 'D'}, nil
-					},
-					Decode: func(b []byte) (uint16, error) {
-						// Accepts extra bytes appended strictly at insPos == len(refEnc) == 12 after intact 12-byte frame!
-						if len(b) >= 12 && string(b[:6]) == "CANON[" && string(b[8:12]) == "]END" {
-							return binary.BigEndian.Uint16(b[6:8]), nil
-						}
-						return 0, errTestDecode
-					},
-				}),
+				prop: law.Canonical(u16Gen, canon12FaultCodec('C', func(b []byte) (uint16, bool) {
+					if len(b) > 12 && string(b[:6]) == "CANON[" && string(b[8:12]) == "]END" {
+						return binary.BigEndian.Uint16(b[6:8]), true
+					}
+					return 0, false
+				})),
 				wantSubstring: "Canonical: Decode accepted non-canonical bytes",
 			},
 			{
 				axiom: "non-canonical-mutated-flipped-first-byte-strictness",
-				prop: law.Canonical(u16Gen, law.Codec[uint16]{
-					Encode: func(v uint16) ([]byte, error) {
-						return []byte{'C', 'A', 'N', 'O', 'N', '[', byte(v >> 8), byte(v), ']', 'E', 'N', 'D'}, nil
-					},
-					Decode: func(b []byte) (uint16, error) {
-						// Accepts corrupted first byte b[0] != 'C' at exact length 12 (strictly flipIdx == 0!).
-						if len(b) == 12 && string(b[1:6]) == "ANON[" && string(b[8:12]) == "]END" {
-							return binary.BigEndian.Uint16(b[6:8]), nil
-						}
-						return 0, errTestDecode
-					},
-				}),
+				prop: law.Canonical(u16Gen, canon12FaultCodec('C', func(b []byte) (uint16, bool) {
+					if len(b) == 12 && string(b[1:6]) == "ANON[" && string(b[8:12]) == "]END" {
+						return binary.BigEndian.Uint16(b[6:8]), true
+					}
+					return 0, false
+				})),
 				wantSubstring: "Canonical: Decode accepted non-canonical bytes",
 			},
 			{
 				axiom: "non-canonical-mutated-flipped-zero-alias-strictness",
-				prop: law.Canonical(u16Gen, law.Codec[uint16]{
-					Encode: func(v uint16) ([]byte, error) {
-						return []byte{0x01, 'A', 'N', 'O', 'N', '[', byte(v >> 8), byte(v), ']', 'E', 'N', 'D'}, nil
-					},
-					Decode: func(b []byte) (uint16, error) {
-						// Accepts strictly b[0] == 0x00 as a non-canonical alias for 0x01 (reachable via 0x01 ^ 0x01 == 0x00!).
-						if len(b) == 12 && (b[0] == 0x01 || b[0] == 0x00) && string(b[1:6]) == "ANON[" && string(b[8:12]) == "]END" {
-							return binary.BigEndian.Uint16(b[6:8]), nil
-						}
-						return 0, errTestDecode
-					},
-				}),
+				prop: law.Canonical(u16Gen, canon12FaultCodec(0x01, func(b []byte) (uint16, bool) {
+					if len(b) == 12 && b[0] == 0x00 && string(b[1:6]) == "ANON[" && string(b[8:12]) == "]END" {
+						return binary.BigEndian.Uint16(b[6:8]), true
+					}
+					return 0, false
+				})),
 				wantSubstring: "Canonical: Decode accepted non-canonical bytes",
 			},
 			{
 				axiom: "non-canonical-mutated-flipped-last-byte-strictness",
-				prop: law.Canonical(u16Gen, law.Codec[uint16]{
-					Encode: func(v uint16) ([]byte, error) {
-						return []byte{'C', 'A', 'N', 'O', 'N', '[', byte(v >> 8), byte(v), ']', 'E', 'N', 'D'}, nil
-					},
-					Decode: func(b []byte) (uint16, error) {
-						// Accepts corrupted final byte b[11] != 'D' at exact length 12 (strictly flipIdx == len(refEnc)-1!).
-						if len(b) == 12 && string(b[:6]) == "CANON[" && string(b[8:11]) == "]EN" {
-							return binary.BigEndian.Uint16(b[6:8]), nil
-						}
-						return 0, errTestDecode
-					},
-				}),
+				prop: law.Canonical(u16Gen, canon12FaultCodec('C', func(b []byte) (uint16, bool) {
+					if len(b) == 12 && string(b[:6]) == "CANON[" && string(b[8:11]) == "]EN" {
+						return binary.BigEndian.Uint16(b[6:8]), true
+					}
+					return 0, false
+				})),
 				wantSubstring: "Canonical: Decode accepted non-canonical bytes",
 			},
 			{
 				axiom: "non-canonical-mutated-deleted-prefix-strictness",
-				prop: law.Canonical(u16Gen, law.Codec[uint16]{
-					Encode: func(v uint16) ([]byte, error) {
-						return []byte{'C', 'A', 'N', 'O', 'N', '[', byte(v >> 8), byte(v), ']', 'E', 'N', 'D'}, nil
-					},
-					Decode: func(b []byte) (uint16, error) {
-						if len(b) == 12 && string(b[:6]) == "CANON[" && string(b[8:12]) == "]END" {
-							return binary.BigEndian.Uint16(b[6:8]), nil
-						}
-						// Accepts missing leading 'C' (strictly delPos == 0, delLen == 1!).
-						if len(b) == 11 && string(b[:5]) == "ANON[" && string(b[7:11]) == "]END" {
-							return binary.BigEndian.Uint16(b[5:7]), nil
-						}
-						return 0, errTestDecode
-					},
-				}),
+				prop: law.Canonical(u16Gen, canon12FaultCodec('C', func(b []byte) (uint16, bool) {
+					if len(b) == 11 && string(b[:5]) == "ANON[" && string(b[7:11]) == "]END" {
+						return binary.BigEndian.Uint16(b[5:7]), true
+					}
+					return 0, false
+				})),
 				wantSubstring: "Canonical: Decode accepted non-canonical bytes",
 			},
 			{
 				axiom: "non-canonical-mutated-deleted-multibyte-trailer-strictness",
-				prop: law.Canonical(u16Gen, law.Codec[uint16]{
-					Encode: func(v uint16) ([]byte, error) {
-						return []byte{'C', 'A', 'N', 'O', 'N', '[', byte(v >> 8), byte(v), ']', 'E', 'N', 'D'}, nil
-					},
-					Decode: func(b []byte) (uint16, error) {
-						if len(b) == 12 && string(b[:6]) == "CANON[" && string(b[8:12]) == "]END" {
-							return binary.BigEndian.Uint16(b[6:8]), nil
-						}
-						// Accepts missing multi-byte trailer (delPos == 8, delLen >= 2, len(b) <= 10!).
-						if len(b) >= 8 && len(b) <= 10 && string(b[:6]) == "CANON[" {
-							return binary.BigEndian.Uint16(b[6:8]), nil
-						}
-						return 0, errTestDecode
-					},
-				}),
+				prop: law.Canonical(u16Gen, canon12FaultCodec('C', func(b []byte) (uint16, bool) {
+					if len(b) >= 8 && len(b) <= 10 && string(b[:6]) == "CANON[" {
+						return binary.BigEndian.Uint16(b[6:8]), true
+					}
+					return 0, false
+				})),
 				wantSubstring: "Canonical: Decode accepted non-canonical bytes",
 			},
 			{
 				axiom: "non-canonical-mutated-deleted-last-byte-strictness",
-				prop: law.Canonical(u16Gen, law.Codec[uint16]{
-					Encode: func(v uint16) ([]byte, error) {
-						return []byte{'C', 'A', 'N', 'O', 'N', '[', byte(v >> 8), byte(v), ']', 'E', 'N', 'D'}, nil
-					},
-					Decode: func(b []byte) (uint16, error) {
-						if len(b) == 12 && string(b[:6]) == "CANON[" && string(b[8:12]) == "]END" {
-							return binary.BigEndian.Uint16(b[6:8]), nil
-						}
-						// Accepts missing final 'D' (strictly delPos == 11 == len(refEnc)-1, delLen == 1!).
-						if len(b) == 11 && string(b[:6]) == "CANON[" && string(b[8:11]) == "]EN" {
-							return binary.BigEndian.Uint16(b[6:8]), nil
-						}
-						return 0, errTestDecode
-					},
-				}),
+				prop: law.Canonical(u16Gen, canon12FaultCodec('C', func(b []byte) (uint16, bool) {
+					if len(b) == 11 && string(b[:6]) == "CANON[" && string(b[8:11]) == "]EN" {
+						return binary.BigEndian.Uint16(b[6:8]), true
+					}
+					return 0, false
+				})),
 				wantSubstring: "Canonical: Decode accepted non-canonical bytes",
 			},
 			{
@@ -931,6 +885,20 @@ func TestCodecLawsPositiveAndSingleAxiomNegativeDuality(t *testing.T) {
 	reencGen := assay.Map(u16Gen, func(v uint16) reencState {
 		return reencState{Val: v, PoisonReencode: false}
 	})
+	dnp10FaultCodec := func(onProbe func([]byte)) law.Codec[uint16] {
+		return law.Codec[uint16]{
+			Encode: func(v uint16) ([]byte, error) {
+				return []byte{'D', 'N', 'P', 'M', 'G', 'C', '!', 0x00, byte(v >> 8), byte(v)}, nil
+			},
+			Decode: func(b []byte) (uint16, error) {
+				onProbe(b)
+				if len(b) == 10 && string(b[:7]) == "DNPMGC!" && b[7] == 0x00 {
+					return binary.BigEndian.Uint16(b[8:10]), nil
+				}
+				return 0, errTestDecode
+			},
+		}
+	}
 	verifyLawDuality(t, "DecodeNoPanic",
 		law.DecodeNoPanic(u16Gen, goodCodec),
 		[]lawAxiomFault{
@@ -971,56 +939,29 @@ func TestCodecLawsPositiveAndSingleAxiomNegativeDuality(t *testing.T) {
 			},
 			{
 				axiom: "decode-mutated-inserted-no-panic",
-				prop: law.DecodeNoPanic(u16Gen, law.Codec[uint16]{
-					Encode: func(v uint16) ([]byte, error) {
-						return []byte{'D', 'N', 'P', 'M', 'G', 'C', '!', 0x00, byte(v >> 8), byte(v)}, nil
-					},
-					Decode: func(b []byte) (uint16, error) {
-						if len(b) > 10 && string(b[:7]) == "DNPMGC!" {
-							panic("mutated-inserted-boom")
-						}
-						if len(b) == 10 && string(b[:7]) == "DNPMGC!" && b[7] == 0x00 {
-							return binary.BigEndian.Uint16(b[8:10]), nil
-						}
-						return 0, errTestDecode
-					},
-				}),
+				prop: law.DecodeNoPanic(u16Gen, dnp10FaultCodec(func(b []byte) {
+					if len(b) > 10 && string(b[:7]) == "DNPMGC!" {
+						panic("mutated-inserted-boom")
+					}
+				})),
 				wantSubstring: "mutated-inserted-boom",
 			},
 			{
 				axiom: "decode-mutated-flipped-no-panic",
-				prop: law.DecodeNoPanic(u16Gen, law.Codec[uint16]{
-					Encode: func(v uint16) ([]byte, error) {
-						return []byte{'D', 'N', 'P', 'M', 'G', 'C', '!', 0x00, byte(v >> 8), byte(v)}, nil
-					},
-					Decode: func(b []byte) (uint16, error) {
-						if len(b) == 10 && string(b[:7]) == "DNPMGC!" {
-							if b[7] != 0x00 {
-								panic("mutated-flipped-flag-boom")
-							}
-							return binary.BigEndian.Uint16(b[8:10]), nil
-						}
-						return 0, errTestDecode
-					},
-				}),
+				prop: law.DecodeNoPanic(u16Gen, dnp10FaultCodec(func(b []byte) {
+					if len(b) == 10 && string(b[:7]) == "DNPMGC!" && b[7] != 0x00 {
+						panic("mutated-flipped-flag-boom")
+					}
+				})),
 				wantSubstring: "mutated-flipped-flag-boom",
 			},
 			{
 				axiom: "decode-mutated-deleted-no-panic",
-				prop: law.DecodeNoPanic(u16Gen, law.Codec[uint16]{
-					Encode: func(v uint16) ([]byte, error) {
-						return []byte{'D', 'N', 'P', 'M', 'G', 'C', '!', 0x00, byte(v >> 8), byte(v)}, nil
-					},
-					Decode: func(b []byte) (uint16, error) {
-						if len(b) < 10 && len(b) >= 7 && string(b[:7]) == "DNPMGC!" {
-							panic("mutated-deleted-truncated-boom")
-						}
-						if len(b) == 10 && string(b[:7]) == "DNPMGC!" && b[7] == 0x00 {
-							return binary.BigEndian.Uint16(b[8:10]), nil
-						}
-						return 0, errTestDecode
-					},
-				}),
+				prop: law.DecodeNoPanic(u16Gen, dnp10FaultCodec(func(b []byte) {
+					if len(b) < 10 && len(b) >= 7 && string(b[:7]) == "DNPMGC!" {
+						panic("mutated-deleted-truncated-boom")
+					}
+				})),
 				wantSubstring: "mutated-deleted-truncated-boom",
 			},
 			{
@@ -1337,11 +1278,7 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 		{"rpsJoin_is_Idempotent", law.Idempotent(rpsDom, law.Pure(func(x uint8) uint8 { return rpsJoin(x, x) }), u8Diff)},
 		{"rpsJoin_is_Commutative", law.Commutative(rpsDom, law.Pure2(rpsJoin), u8Diff)},
 	} {
-		failed, panicked, diag := runIsolatedCheck(baseTemp, sibCheck.name, sibCheck.prop, []assay.Option{assay.MustExhaust(128)})
-		if failed || panicked {
-			t.Fatalf("sibling-axiom independence proof %s unexpectedly failed (panicked=%v): %s",
-				sibCheck.name, panicked, diag)
-		}
+		expectCheckPass(t, baseTemp, sibCheck.name, sibCheck.prop, assay.MustExhaust(128))
 	}
 
 	maxU8 := law.Pure2(func(a, b uint8) uint8 {
@@ -1581,24 +1518,25 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 		assay.WithSeed(19),
 	)
 
-	// 7b. SingleFault over R = []string diagnostic codes.
-	lintWindowCodesFn := func(w boundedWindow) []string {
-		var codes []string
+	// 7b. SingleFault over non-comparable struct slices R = []richDiag using SliceDiff(Equaler[richDiag]()).
+	lintFindingsFn := func(w boundedWindow) []richDiag {
+		var out []richDiag
 		if w.Lo < 0 {
-			codes = append(codes, "E_NEG_LO")
+			out = append(out, richDiag{code: "E_NEG_LO", label: "Lo", tags: []string{"lo"}})
 		}
 		if w.Lo > w.Hi {
-			codes = append(codes, "E_INVERTED")
+			out = append(out, richDiag{code: "E_INVERTED", label: "Bounds", tags: []string{"lo", "hi"}})
 		}
 		if w.Limit <= 0 {
-			codes = append(codes, "E_BAD_LIMIT")
+			out = append(out, richDiag{code: "E_BAD_LIMIT", label: "Limit", tags: []string{"limit"}})
 		}
-		if len(codes) == 0 && w.Lo%2 == 0 {
-			return []string{}
+		if len(out) == 0 && w.Lo%2 == 0 {
+			return []richDiag{}
 		}
-		return codes
+		return out
 	}
-	codeFaults := []law.Fault[boundedWindow, []string]{
+	findingDiff := law.SliceDiff(law.Equaler[richDiag]())
+	findingFaults := []law.Fault[boundedWindow, []richDiag]{
 		{
 			Name: "negative-lo",
 			Apply: func(at *assay.T, w boundedWindow) boundedWindow {
@@ -1606,7 +1544,7 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 				w.Hi = max(0, w.Hi)
 				return w
 			},
-			Want: []string{"E_NEG_LO"},
+			Want: []richDiag{{code: "E_NEG_LO", label: "lo", tags: []string{"lo"}}},
 		},
 		{
 			Name: "inverted-bounds",
@@ -1615,7 +1553,7 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 				w.Lo = w.Hi + assay.Range(1, 5).Draw(at, "over")
 				return w
 			},
-			Want: []string{"E_INVERTED"},
+			Want: []richDiag{{code: "E_INVERTED", label: "bounds", tags: []string{"lo", "hi"}}},
 		},
 		{
 			Name: "non-positive-limit",
@@ -1623,79 +1561,7 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 				w.Limit = -assay.Range(0, 4).Draw(at, "neg_lim")
 				return w
 			},
-			Want: []string{"E_BAD_LIMIT"},
-		},
-	}
-	verifyLawDuality(t, "SingleFault_DiagnosticCodes",
-		law.SingleFault(winGen, law.Pure(lintWindowCodesFn), nil, law.SlicesEqual[string](), codeFaults),
-		[]lawAxiomFault{
-			{
-				axiom: "baseline-clean",
-				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) []string {
-					if out := lintWindowCodesFn(w); len(out) > 0 {
-						return out
-					}
-					if w.Limit >= 2 {
-						return []string{"E_SPURIOUS"}
-					}
-					return nil
-				}), nil, law.SlicesEqual[string](), codeFaults),
-				wantSubstring: "SingleFault: baseline eval",
-			},
-			{
-				axiom: "fault-not-clean",
-				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) []string {
-					if w.Limit <= 0 {
-						return []string{}
-					}
-					return lintWindowCodesFn(w)
-				}), nil, law.SlicesEqual[string](), codeFaults),
-				wantSubstring: "matched clean baseline",
-			},
-			{
-				axiom: "fault-codes-match",
-				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) []string {
-					if w.Limit <= 0 {
-						return []string{"E_WRONG_CODE"}
-					}
-					return lintWindowCodesFn(w)
-				}), nil, law.SlicesEqual[string](), codeFaults),
-				wantSubstring: "outcome mismatch",
-			},
-		},
-		assay.WithChecks(60),
-		assay.WithSeed(19),
-	)
-
-	// 7c. SingleFault over non-comparable struct slices R = []lawDiagFinding using SliceDiff(Equaler[lawDiagFinding]()).
-	lintFindingsFn := func(w boundedWindow) []lawDiagFinding {
-		var out []lawDiagFinding
-		if w.Lo < 0 {
-			out = append(out, lawDiagFinding{code: "E_NEG_LO", fields: []string{"lo"}})
-		}
-		if w.Limit <= 0 {
-			out = append(out, lawDiagFinding{code: "E_BAD_LIMIT", fields: []string{"limit"}})
-		}
-		return out
-	}
-	findingDiff := law.SliceDiff(law.Equaler[lawDiagFinding]())
-	findingFaults := []law.Fault[boundedWindow, []lawDiagFinding]{
-		{
-			Name: "negative-lo",
-			Apply: func(at *assay.T, w boundedWindow) boundedWindow {
-				w.Lo = -assay.Range(1, 10).Draw(at, "neg_lo")
-				w.Hi = max(0, w.Hi)
-				return w
-			},
-			Want: []lawDiagFinding{{code: "E_NEG_LO", fields: []string{"lo"}}},
-		},
-		{
-			Name: "non-positive-limit",
-			Apply: func(at *assay.T, w boundedWindow) boundedWindow {
-				w.Limit = -assay.Range(0, 4).Draw(at, "neg_lim")
-				return w
-			},
-			Want: []lawDiagFinding{{code: "E_BAD_LIMIT", fields: []string{"limit"}}},
+			Want: []richDiag{{code: "E_BAD_LIMIT", label: "limit", tags: []string{"limit"}}},
 		},
 	}
 	verifyLawDuality(t, "SingleFault_NonComparableStructSlice",
@@ -1703,19 +1569,22 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 		[]lawAxiomFault{
 			{
 				axiom: "baseline-clean",
-				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) []lawDiagFinding {
-					if w.Hi >= 2 {
-						return []lawDiagFinding{{code: "E_BASE", fields: []string{"hi"}}}
+				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) []richDiag {
+					if out := lintFindingsFn(w); len(out) > 0 {
+						return out
 					}
-					return lintFindingsFn(w)
+					if w.Hi >= 2 {
+						return []richDiag{{code: "E_BASE", label: "hi", tags: []string{"hi"}}}
+					}
+					return nil
 				}), nil, findingDiff, findingFaults),
 				wantSubstring: "SingleFault: baseline eval",
 			},
 			{
 				axiom: "fault-not-clean",
-				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) []lawDiagFinding {
+				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) []richDiag {
 					if w.Limit <= 0 {
-						return nil
+						return []richDiag{}
 					}
 					return lintFindingsFn(w)
 				}), nil, findingDiff, findingFaults),
@@ -1723,16 +1592,16 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 			},
 			{
 				axiom: "fault-element-matches",
-				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) []lawDiagFinding {
+				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) []richDiag {
 					if w.Limit <= 0 {
-						return []lawDiagFinding{{code: "E_BAD_LIMIT", fields: []string{"wrong_field"}}}
+						return []richDiag{{code: "E_BAD_LIMIT", label: "limit", tags: []string{"wrong_field"}}}
 					}
 					return lintFindingsFn(w)
 				}), nil, findingDiff, findingFaults),
 				wantSubstring: "index 0 mismatch",
 			},
 		},
-		assay.WithChecks(50),
+		assay.WithChecks(60),
 		assay.WithSeed(19),
 	)
 
@@ -1918,13 +1787,7 @@ func TestTrialScopedLifecycleIsolationAcrossEvaluatorLaws(t *testing.T) {
 	}
 
 	for _, lc := range laws {
-		f, p, d := runIsolatedCheck(baseTemp, "Effectful_"+lc.name, lc.prop, []assay.Option{
-			assay.WithChecks(8),
-			assay.WithSeed(11),
-		})
-		if f || p {
-			t.Fatalf("%s effectful trial failed=%v panicked=%v diag=%s", lc.name, f, p, d)
-		}
+		expectCheckPass(t, baseTemp, "Effectful_"+lc.name, lc.prop, assay.WithChecks(8), assay.WithSeed(11))
 	}
 
 	mu.Lock()
@@ -1945,7 +1808,7 @@ func TestTrialScopedLifecycleIsolationAcrossEvaluatorLaws(t *testing.T) {
 	}
 
 	// Verify trial-scoped at.Fatalf inside an evaluator reports a shrinkable assay trial failure cleanly.
-	fFatal, pFatal, dFatal := runIsolatedCheck(baseTemp, "Effectful_TrialFatalfShrinking",
+	expectCheckFail(t, baseTemp, "Effectful_TrialFatalfShrinking",
 		law.Idempotent(assay.Range(0, 50), func(at *assay.T, x int) int {
 			if x >= 17 {
 				at.Fatalf("fixture setup failed at x=%d", x)
@@ -1953,11 +1816,9 @@ func TestTrialScopedLifecycleIsolationAcrossEvaluatorLaws(t *testing.T) {
 			return x
 		}, intDiff),
 		[]assay.Option{assay.WithChecks(50), assay.WithSeed(77)},
+		"fixture setup failed at x=17",
+		"draw x = 17",
 	)
-	if !fFatal || pFatal || !strings.Contains(dFatal, "fixture setup failed at x=17") || !strings.Contains(dFatal, "draw x = 17") {
-		t.Fatalf("trial-scoped at.Fatalf inside evaluator did not shrink cleanly: failed=%v panicked=%v diag=%s",
-			fFatal, pFatal, dFatal)
-	}
 }
 
 type lawDomainErr struct {
@@ -1978,13 +1839,4 @@ func (e *lawDomainErr) Is(target error) bool {
 
 func (e *lawDomainErr) Unwrap() error {
 	return e.cause
-}
-
-type lawDiagFinding struct {
-	code   string
-	fields []string
-}
-
-func (a lawDiagFinding) Equal(b lawDiagFinding) bool {
-	return a.code == b.code && slices.Equal(a.fields, b.fields)
 }

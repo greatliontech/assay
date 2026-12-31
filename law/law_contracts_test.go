@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/greatliontech/assay"
@@ -211,99 +213,135 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 		t.Fatalf("concurrent sharing failure: %s", msg)
 	}
 
+	// Concurrent cold-cache contention across fresh Equaler[equalerNode] instances
+	// exercising double-checked lock hits and copy-on-write map growth.
+	{
+		const cacheWorkers = 4
+		const cacheRounds = 24
+		var ready atomic.Int32
+		var roundGate atomic.Int32
+		var coldDiff atomic.Value
+		var cacheWG sync.WaitGroup
+		cacheErrs := make(chan string, cacheWorkers)
+		for range cacheWorkers {
+			cacheWG.Add(1)
+			go func() {
+				defer cacheWG.Done()
+				for r := int32(1); r <= cacheRounds; r++ {
+					ready.Add(1)
+					for roundGate.Load() < r {
+						runtime.Gosched()
+					}
+					d := coldDiff.Load().(law.Diff[equalerNode])
+					if d(cyclicPtrRoot{}, cyclicPtrRoot{}) != "" || d(expValDAG{}, expValDAG{}) != "" {
+						cacheErrs <- "cold Equaler cache contention mismatch"
+						return
+					}
+				}
+			}()
+		}
+		for r := int32(1); r <= cacheRounds; r++ {
+			for ready.Load() < r*cacheWorkers {
+				runtime.Gosched()
+			}
+			coldDiff.Store(law.Equaler[equalerNode]())
+			roundGate.Store(r)
+		}
+		cacheWG.Wait()
+		close(cacheErrs)
+		for msg := range cacheErrs {
+			t.Fatal(msg)
+		}
+	}
+
 	// 2. Counterexample shrinking through assay.Check on failing law properties:
-	fRT, pRT, dRT := runIsolatedCheck(baseTemp, "ShrinkRoundTripThreshold",
-		law.RoundTrip(assay.Range(0, 1000), law.Codec[int]{
-			Encode: func(v int) ([]byte, error) {
-				return []byte{byte(v >> 8), byte(v)}, nil
-			},
-			Decode: func(b []byte) (int, error) {
-				v := (int(b[0]) << 8) | int(b[1])
-				if v >= 37 {
-					return v + 1, nil
-				}
-				return v, nil
-			},
-		}, law.Equal[int]()),
-		[]assay.Option{assay.WithChecks(50), assay.WithSeed(77)},
-	)
-	if !fRT || pRT || !strings.Contains(dRT, "draw x = 37") {
-		t.Fatalf("RoundTrip threshold failed=%v panicked=%v, want minimal 'draw x = 37':\n%s", fRT, pRT, dRT)
-	}
-
-	fBRT, pBRT, dBRT := runIsolatedCheck(baseTemp, "ShrinkBijectionRoundTripThreshold",
-		law.BijectionRoundTrip(assay.Range(0, 1000), law.Bijection[int, [2]int]{
-			Forward: func(v int) ([2]int, error) {
-				return [2]int{v / 16, v % 16}, nil
-			},
-			Reverse: func(p [2]int) (int, error) {
-				v := p[0]*16 + p[1]
-				if v >= 37 {
-					return v + 1, nil
-				}
-				return v, nil
-			},
-		}, law.Equal[int]()),
-		[]assay.Option{assay.WithChecks(50), assay.WithSeed(77)},
-	)
-	if !fBRT || pBRT || !strings.Contains(dBRT, "draw x = 37") {
-		t.Fatalf("BijectionRoundTrip threshold failed=%v panicked=%v, want minimal 'draw x = 37':\n%s", fBRT, pBRT, dBRT)
-	}
-
-	fDiff, pDiff, dDiff := runIsolatedCheck(baseTemp, "ShrinkDifferentialThreshold",
-		law.Differential(
-			assay.Range(0, 1000),
-			law.Pure(func(x int) int {
-				if x >= 42 {
-					return x - 1
-				}
-				return x
-			}),
-			law.Pure(func(x int) int { return x }),
-			law.Equal[int](),
-		),
-		[]assay.Option{assay.WithChecks(50), assay.WithSeed(77)},
-	)
-	if !fDiff || pDiff || !strings.Contains(dDiff, "draw in = 42") {
-		t.Fatalf("Differential threshold failed=%v panicked=%v, want minimal 'draw in = 42':\n%s", fDiff, pDiff, dDiff)
-	}
-
-	fDiffErr, pDiffErr, dDiffErr := runIsolatedCheck(baseTemp, "ShrinkDifferentialErrValueThreshold",
-		law.DifferentialErr(
-			assay.Range(0, 1000),
-			law.PureErr(func(x int) (int, error) {
-				if x >= 42 {
-					return x - 1, nil
-				}
-				return x, nil
-			}),
-			law.PureErr(func(x int) (int, error) { return x, nil }),
-			law.Equal[int](),
-			law.ErrPresence(),
-		),
-		[]assay.Option{assay.WithChecks(50), assay.WithSeed(77)},
-	)
-	if !fDiffErr || pDiffErr || !strings.Contains(dDiffErr, "draw in = 42") {
-		t.Fatalf("DifferentialErr value threshold failed=%v panicked=%v, want minimal 'draw in = 42':\n%s", fDiffErr, pDiffErr, dDiffErr)
-	}
-
-	fDiffErrOnly, pDiffErrOnly, dDiffErrOnly := runIsolatedCheck(baseTemp, "ShrinkDifferentialErrErrorThreshold",
-		law.DifferentialErr(
-			assay.Range(0, 1000),
-			law.PureErr(func(x int) (int, error) {
-				if x >= 42 {
-					return 0, sentErr
-				}
-				return x, nil
-			}),
-			law.PureErr(func(x int) (int, error) { return x, nil }),
-			law.Equal[int](),
-			law.ErrPresence(),
-		),
-		[]assay.Option{assay.WithChecks(50), assay.WithSeed(77)},
-	)
-	if !fDiffErrOnly || pDiffErrOnly || !strings.Contains(dDiffErrOnly, "draw in = 42") {
-		t.Fatalf("DifferentialErr error threshold failed=%v panicked=%v, want minimal 'draw in = 42':\n%s", fDiffErrOnly, pDiffErrOnly, dDiffErrOnly)
+	shrinkOpts := []assay.Option{assay.WithChecks(50), assay.WithSeed(77)}
+	for _, tc := range []struct {
+		name     string
+		prop     func(*assay.T)
+		wantDraw string
+	}{
+		{
+			name: "ShrinkRoundTripThreshold",
+			prop: law.RoundTrip(assay.Range(0, 1000), law.Codec[int]{
+				Encode: func(v int) ([]byte, error) {
+					return []byte{byte(v >> 8), byte(v)}, nil
+				},
+				Decode: func(b []byte) (int, error) {
+					v := (int(b[0]) << 8) | int(b[1])
+					if v >= 37 {
+						return v + 1, nil
+					}
+					return v, nil
+				},
+			}, law.Equal[int]()),
+			wantDraw: "draw x = 37",
+		},
+		{
+			name: "ShrinkBijectionRoundTripThreshold",
+			prop: law.BijectionRoundTrip(assay.Range(0, 1000), law.Bijection[int, [2]int]{
+				Forward: func(v int) ([2]int, error) {
+					return [2]int{v / 16, v % 16}, nil
+				},
+				Reverse: func(p [2]int) (int, error) {
+					v := p[0]*16 + p[1]
+					if v >= 37 {
+						return v + 1, nil
+					}
+					return v, nil
+				},
+			}, law.Equal[int]()),
+			wantDraw: "draw x = 37",
+		},
+		{
+			name: "ShrinkDifferentialThreshold",
+			prop: law.Differential(
+				assay.Range(0, 1000),
+				law.Pure(func(x int) int {
+					if x >= 42 {
+						return x - 1
+					}
+					return x
+				}),
+				law.Pure(func(x int) int { return x }),
+				law.Equal[int](),
+			),
+			wantDraw: "draw in = 42",
+		},
+		{
+			name: "ShrinkDifferentialErrValueThreshold",
+			prop: law.DifferentialErr(
+				assay.Range(0, 1000),
+				law.PureErr(func(x int) (int, error) {
+					if x >= 42 {
+						return x - 1, nil
+					}
+					return x, nil
+				}),
+				law.PureErr(func(x int) (int, error) { return x, nil }),
+				law.Equal[int](),
+				law.ErrPresence(),
+			),
+			wantDraw: "draw in = 42",
+		},
+		{
+			name: "ShrinkDifferentialErrErrorThreshold",
+			prop: law.DifferentialErr(
+				assay.Range(0, 1000),
+				law.PureErr(func(x int) (int, error) {
+					if x >= 42 {
+						return 0, sentErr
+					}
+					return x, nil
+				}),
+				law.PureErr(func(x int) (int, error) { return x, nil }),
+				law.Equal[int](),
+				law.ErrPresence(),
+			),
+			wantDraw: "draw in = 42",
+		},
+	} {
+		expectCheckFail(t, baseTemp, tc.name, tc.prop, shrinkOpts, tc.wantDraw)
 	}
 
 	// 3. Top-level draw label rendering, post-Encode suffix draw ordering, and empty-encoding discard attribution:
@@ -525,15 +563,7 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 		},
 	}
 	for _, lc := range drawLabelCases {
-		f, p, d := runIsolatedCheck(baseTemp, lc.name, lc.prop, []assay.Option{assay.WithChecks(20), assay.WithShrinkTrials(0)})
-		if !f || p {
-			t.Fatalf("%s: expected failure without outer panic, got failed=%v panicked=%v diag=%s", lc.name, f, p, d)
-		}
-		for _, want := range lc.wantLabels {
-			if !strings.Contains(d, want) {
-				t.Fatalf("%s diagnostic missing %q:\n%s", lc.name, want, d)
-			}
-		}
+		_, d := expectCheckFail(t, baseTemp, lc.name, lc.prop, []assay.Option{assay.WithChecks(20), assay.WithShrinkTrials(0)}, lc.wantLabels...)
 		for _, forbid := range lc.forbidLabels {
 			if strings.Contains(d, forbid) {
 				t.Fatalf("%s diagnostic leaked forbidden %q:\n%s", lc.name, forbid, d)
@@ -584,34 +614,26 @@ func TestFourArmCodecProbeShrinkingAndEmptyTransitionContracts(t *testing.T) {
 		}),
 		optBytesCodec,
 	)
-	var chosenRawSeed uint64
-	var rawDiag string
-	for seed := uint64(1); seed <= 64; seed++ {
-		muRaw.Lock()
-		sawNonEmptyRefEnc = false
-		muRaw.Unlock()
-		f, p, d := runIsolatedCheck(baseTemp, "Canonical_ShrinkXToEmptyOnNonEmptyRawProbe", rawShrinkProp, []assay.Option{
-			assay.WithChecks(50),
-			assay.WithSeed(seed),
-		})
-		if !f || p {
-			t.Fatalf("seed=%d expected failure, got failed=%v panicked=%v", seed, f, p)
-		}
-		muRaw.Lock()
-		nonEmpty := sawNonEmptyRefEnc
-		muRaw.Unlock()
-		if nonEmpty {
-			chosenRawSeed = seed
-			rawDiag = d
-			break
-		}
-	}
-	if chosenRawSeed == 0 ||
-		!strings.Contains(rawDiag, "draw x = []byte{}") ||
-		!strings.Contains(rawDiag, "draw probe = []byte{0x0}") {
-		t.Fatalf("seed=%d Arm 0 raw probe did not shrink baseline x to []byte{} and probe to []byte{0x0}:\n%s",
-			chosenRawSeed, rawDiag)
-	}
+	findQualifiedSeedFailure(
+		t,
+		baseTemp,
+		"Canonical_ShrinkXToEmptyOnNonEmptyRawProbe",
+		64,
+		rawShrinkProp,
+		[]assay.Option{assay.WithChecks(50)},
+		func() {
+			muRaw.Lock()
+			sawNonEmptyRefEnc = false
+			muRaw.Unlock()
+		},
+		func(string) bool {
+			muRaw.Lock()
+			defer muRaw.Unlock()
+			return sawNonEmptyRefEnc
+		},
+		"draw x = []byte{}",
+		"draw probe = []byte{0x0}",
+	)
 
 	// 2. Mutated-arm failure (Arm 1 deletion / truncation with 1 <= len(b) <= 2) switches
 	//    across to Arm 0 []byte{} whenever empty input []byte{} also triggers the failure!
@@ -638,37 +660,27 @@ func TestFourArmCodecProbeShrinkingAndEmptyTransitionContracts(t *testing.T) {
 		},
 	}
 	crossProp := law.DecodeNoPanic(assay.Range(10, 5000), emptyCrashCodec)
-	var chosenCrossSeed uint64
-	var dCross string
-	for seed := uint64(1); seed <= 64; seed++ {
-		muCross.Lock()
-		firstCrashLen = -1
-		muCross.Unlock()
-		f, p, d := runIsolatedCheck(
-			baseTemp,
-			"DecodeNoPanic_CrossArmShrinkToEmptySlice",
-			crossProp,
-			[]assay.Option{assay.WithSwarm(), assay.WithChecks(60), assay.WithSeed(seed)},
-		)
-		if !f || p {
-			t.Fatalf("seed=%d expected failure, got failed=%v panicked=%v", seed, f, p)
-		}
-		muCross.Lock()
-		initLen := firstCrashLen
-		muCross.Unlock()
-		if initLen > 0 {
-			chosenCrossSeed = seed
-			dCross = d
-			break
-		}
-	}
-	if chosenCrossSeed == 0 ||
-		!strings.Contains(dCross, "draw x = 10") ||
-		!strings.Contains(dCross, "draw probe = []byte{}") ||
-		!strings.Contains(dCross, "DecodeNoPanic: panic in Decode on probe []byte{}") {
-		t.Fatalf("seed=%d DecodeNoPanic mutated-to-Arm0 empty shrink mismatch:\n%s",
-			chosenCrossSeed, dCross)
-	}
+	findQualifiedSeedFailure(
+		t,
+		baseTemp,
+		"DecodeNoPanic_CrossArmShrinkToEmptySlice",
+		64,
+		crossProp,
+		[]assay.Option{assay.WithSwarm(), assay.WithChecks(60)},
+		func() {
+			muCross.Lock()
+			firstCrashLen = -1
+			muCross.Unlock()
+		},
+		func(string) bool {
+			muCross.Lock()
+			defer muCross.Unlock()
+			return firstCrashLen > 0
+		},
+		"draw x = 10",
+		"draw probe = []byte{}",
+		"DecodeNoPanic: panic in Decode on probe []byte{}",
+	)
 
 	// 3. Mutated-arm failure that reproduces strictly on mutated frames (not raw empty bytes)
 	//    shrinks both baseline x and mutation offset cleanly:
@@ -690,14 +702,12 @@ func TestFourArmCodecProbeShrinkingAndEmptyTransitionContracts(t *testing.T) {
 			return 0, errTestDecode
 		},
 	}
-	fMut, pMut, dMut := runIsolatedCheck(
+	expectCheckFail(
+		t,
 		baseTemp,
 		"Canonical_MutatedArmShrinkBaselineAndProbe",
 		law.Canonical(assay.Range(0, 1000), mutOnlyCodec),
 		[]assay.Option{assay.WithChecks(200), assay.WithSeed(19)},
+		"draw x = 25",
 	)
-	if !fMut || pMut || !strings.Contains(dMut, "draw x = 25") {
-		t.Fatalf("Canonical mutated-arm shrink did not minimize baseline x to 25: failed=%v panicked=%v diag=%s",
-			fMut, pMut, dMut)
-	}
 }

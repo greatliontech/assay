@@ -414,38 +414,39 @@ func ExamplePrefixFree() {
 	// failed: false checks: 50
 }
 
+func exampleFastIsqrt(n int) int {
+	if n < 2 {
+		return n
+	}
+	lo, hi := 1, n/2
+	for lo < hi {
+		mid := lo + (hi-lo+1)/2
+		if mid <= n/mid {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	return lo
+}
+
+func exampleRefIsqrt(n int) int {
+	r := 0
+	for r+1 <= n/(r+1) {
+		r++
+	}
+	return r
+}
+
 func ExampleDifferential() {
 	// In a real test, pass t (*testing.T).
 	tb := newExampleTB("ExampleDifferential")
 	defer tb.close()
 
-	fastIsqrt := func(n int) int {
-		if n < 2 {
-			return n
-		}
-		lo, hi := 1, n/2
-		for lo < hi {
-			mid := lo + (hi-lo+1)/2
-			if mid <= n/mid {
-				lo = mid
-			} else {
-				hi = mid - 1
-			}
-		}
-		return lo
-	}
-	refIsqrt := func(n int) int {
-		r := 0
-		for r+1 <= n/(r+1) {
-			r++
-		}
-		return r
-	}
-
 	prop := law.Differential(
 		assay.Range(0, 1000),
-		law.Pure(fastIsqrt),
-		law.Pure(refIsqrt),
+		law.Pure(exampleFastIsqrt),
+		law.Pure(exampleRefIsqrt),
 		law.Equal[int](),
 	)
 	stats := assay.Check(tb, prop, assay.WithChecks(50), assay.WithSeed(1), assay.WithEnv(nil))
@@ -465,29 +466,13 @@ func ExampleDifferentialErr() {
 		if n < 0 {
 			return 0, fmt.Errorf("isqrt(%d): %w", n, errNegative)
 		}
-		if n < 2 {
-			return n, nil
-		}
-		lo, hi := 1, n/2
-		for lo < hi {
-			mid := lo + (hi-lo+1)/2
-			if mid <= n/mid {
-				lo = mid
-			} else {
-				hi = mid - 1
-			}
-		}
-		return lo, nil
+		return exampleFastIsqrt(n), nil
 	}
 	refIsqrt := func(n int) (int, error) {
 		if n < 0 {
 			return 0, errNegative
 		}
-		r := 0
-		for r+1 <= n/(r+1) {
-			r++
-		}
-		return r, nil
+		return exampleRefIsqrt(n), nil
 	}
 
 	prop := law.DifferentialErr(

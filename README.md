@@ -368,24 +368,33 @@ Companion package `github.com/greatliontech/assay/law` provides ready-to-run `fu
 package wire_test
 
 import (
-	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/greatliontech/assay"
 	"github.com/greatliontech/assay/law"
 )
 
-type taggedSpan struct {
-	label string
-	tags  []string
+var (
+	errEmptyHost   = errors.New("empty host")
+	errInvalidPort = errors.New("invalid port")
+	errNegative    = errors.New("negative input")
+)
+
+type portRangeError struct {
+	host string
+	port int
 }
 
-func (a taggedSpan) Equal(b taggedSpan) bool {
-	return a.label == b.label && slices.Equal(a.tags, b.tags)
+func (e *portRangeError) Error() string {
+	return fmt.Sprintf("host %s: port %d out of range", e.host, e.port)
+}
+
+func (e *portRangeError) Is(target error) bool {
+	return target == errInvalidPort
 }
 
 func TestCodecDifferentialAndAlgebraicLaws(t *testing.T) {
@@ -401,118 +410,58 @@ func TestCodecDifferentialAndAlgebraicLaws(t *testing.T) {
 			return binary.BigEndian.Uint32(b), nil
 		},
 	}
-
-	t.Run("RoundTrip", func(t *testing.T) {
-		assay.Check(t, law.RoundTrip(u32Gen, u32Codec, law.Equal[uint32]()))
-	})
-	t.Run("Canonical", func(t *testing.T) {
-		assay.Check(t, law.Canonical(u32Gen, u32Codec))
-	})
-	t.Run("TrailingGarbage", func(t *testing.T) {
-		assay.Check(t, law.TrailingGarbageRefused(u32Gen, u32Codec))
-	})
-	t.Run("Truncated", func(t *testing.T) {
-		assay.Check(t, law.TruncatedRefused(u32Gen, u32Codec))
-	})
-
-	uvarintCodec := law.PrefixCodec[uint64]{
-		Encode: func(v uint64) ([]byte, error) {
-			return binary.AppendUvarint(nil, v), nil
-		},
-		DecodePrefix: func(b []byte) (uint64, int, error) {
-			v, n := binary.Uvarint(b)
-			if n <= 0 {
-				return 0, 0, errors.New("invalid uvarint prefix")
-			}
-			return v, n, nil
-		},
-	}
-	t.Run("PrefixFree", func(t *testing.T) {
-		assay.Check(t, law.PrefixFree(assay.Int[uint64](), uvarintCodec, law.Equal[uint64]()))
-	})
-
-	type gridPos struct {
-		Row int
-		Col int
-	}
-	gridBijection := law.Bijection[int, gridPos]{
-		Forward: func(idx int) (gridPos, error) {
-			if idx < 0 || idx > 255 {
-				return gridPos{}, errors.New("grid index out of range")
-			}
-			return gridPos{Row: idx / 16, Col: idx % 16}, nil
-		},
-		Reverse: func(p gridPos) (int, error) {
-			if p.Row < 0 || p.Row >= 16 || p.Col < 0 || p.Col >= 16 {
-				return 0, errors.New("grid coordinates out of range")
-			}
-			return p.Row*16 + p.Col, nil
-		},
-	}
-	gridProbeGen := assay.Custom(func(t *assay.T) gridPos {
-		return gridPos{
-			Row: assay.Range(-4, 20).Draw(t, "row"),
-			Col: assay.Range(-4, 20).Draw(t, "col"),
-		}
-	})
-	t.Run("BijectionCanonical", func(t *testing.T) {
-		assay.Check(t, law.BijectionCanonical(
-			assay.Range(0, 255),
-			gridProbeGen,
-			gridBijection,
-			law.Equal[int](),
-			law.Equal[gridPos](),
-		))
-	})
-	t.Run("BijectionInverseRoundTrip", func(t *testing.T) {
-		validGridGen := assay.Custom(func(t *assay.T) gridPos {
-			return gridPos{
-				Row: assay.Range(0, 15).Draw(t, "row"),
-				Col: assay.Range(0, 15).Draw(t, "col"),
-			}
+	for _, tc := range []struct {
+		name string
+		prop func(*assay.T)
+	}{
+		{"RoundTrip", law.RoundTrip(u32Gen, u32Codec, law.Equal[uint32]())},
+		{"Canonical", law.Canonical(u32Gen, u32Codec)},
+		{"TrailingGarbage", law.TrailingGarbageRefused(u32Gen, u32Codec)},
+		{"Truncated", law.TruncatedRefused(u32Gen, u32Codec)},
+		{"DecodeNoPanic", law.DecodeNoPanic(u32Gen, u32Codec)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assay.Check(t, tc.prop)
 		})
-		assay.Check(t, law.BijectionRoundTrip(validGridGen, gridBijection.Inverse(), law.Equal[gridPos]()))
-	})
-
-	spanGen := assay.Custom(func(t *assay.T) taggedSpan {
-		return taggedSpan{
-			label: assay.String(1, 6, assay.ASCII()).Draw(t, "label"),
-			tags:  assay.Slice(assay.String(1, 4, assay.ASCII()), 0, 4).Draw(t, "tags"),
-		}
-	})
-	indexFast := func(in []taggedSpan) map[string]taggedSpan {
-		out := make(map[string]taggedSpan, len(in))
-		for _, sp := range in {
-			tags := slices.Clone(sp.tags)
-			slices.Sort(tags)
-			out[sp.label] = taggedSpan{label: sp.label, tags: slices.Compact(tags)}
-		}
-		return out
 	}
-	indexRef := func(in []taggedSpan) map[string]taggedSpan {
-		out := make(map[string]taggedSpan, len(in))
-		for _, sp := range in {
-			var uniq []string
-			for _, tag := range sp.tags {
-				if !slices.Contains(uniq, tag) {
-					uniq = append(uniq, tag)
+
+	decimalBijection := law.Bijection[int, string]{
+		Forward: func(n int) (string, error) {
+			if n < 0 || n > 99 {
+				return "", errors.New("index out of bounds")
+			}
+			return strconv.Itoa(n), nil
+		},
+		Reverse: func(s string) (int, error) {
+			if s == "" || (len(s) > 1 && s[0] == '0') {
+				return 0, errors.New("non-canonical decimal")
+			}
+			for i := range len(s) {
+				if s[i] < '0' || s[i] > '9' {
+					return 0, errors.New("non-digit rune")
 				}
 			}
-			slices.Sort(uniq)
-			out[sp.label] = taggedSpan{label: sp.label, tags: uniq}
-		}
-		return out
+			n, err := strconv.Atoi(s)
+			if err != nil || n < 0 || n > 99 {
+				return 0, errors.New("decimal out of bounds")
+			}
+			return n, nil
+		},
 	}
-	t.Run("Differential", func(t *testing.T) {
-		assay.Check(t, law.Differential(
-			assay.Slice(spanGen, 0, 5),
-			law.Pure(indexFast),
-			law.Pure(indexRef),
-			law.MapDiff[string](law.Equaler[taggedSpan]()),
+	t.Run("BijectionCanonical", func(t *testing.T) {
+		probeGen := assay.OneOf(
+			assay.String(0, 4, assay.Alphabet("0123456789+")),
+			assay.Just("07"),
+		)
+		assay.Check(t, law.BijectionCanonical(
+			assay.Range(0, 99),
+			probeGen,
+			decimalBijection,
+			law.Equal[int](),
+			law.Equal[string](),
 		))
 	})
 
-	errNegative := errors.New("negative input")
 	fastIsqrt := func(n int) (int, error) {
 		if n < 0 {
 			return 0, fmt.Errorf("isqrt(%d): %w", n, errNegative)
@@ -551,44 +500,24 @@ func TestCodecDifferentialAndAlgebraicLaws(t *testing.T) {
 		))
 	})
 
-	t.Run("TotalOrder", func(t *testing.T) {
-		assay.Check(t, law.TotalOrder(assay.Int[int64](), cmp.Compare[int64], law.Equal[int64]()))
-	})
-	t.Run("JoinSemilattice", func(t *testing.T) {
-		assay.Check(t, law.JoinSemilattice(
-			assay.Range(-100, 100),
-			law.Pure2(func(a, b int) int { return max(a, b) }),
-			law.Equal[int](),
-		))
-	})
-
 	t.Run("SingleFault", func(t *testing.T) {
 		type endpoint struct {
-			host    string
-			port    int
-			retries int
+			host string
+			port int
 		}
-		errEmptyHost := errors.New("empty host")
-		errInvalidPort := errors.New("invalid port")
-		errNegativeRetries := errors.New("negative retries")
-
 		validateEndpoint := func(ep endpoint) error {
 			if ep.host == "" {
 				return errEmptyHost
 			}
 			if ep.port < 1 || ep.port > 65535 {
-				return fmt.Errorf("host %s: %w", ep.host, errInvalidPort)
-			}
-			if ep.retries < 0 {
-				return fmt.Errorf("host %s: %w", ep.host, errNegativeRetries)
+				return &portRangeError{host: ep.host, port: ep.port}
 			}
 			return nil
 		}
 		endpointGen := assay.Custom(func(t *assay.T) endpoint {
 			return endpoint{
-				host:    assay.String(1, 12, assay.RuneRange('a', 'z')).Draw(t, "host"),
-				port:    assay.Range(1, 65535).Draw(t, "port"),
-				retries: assay.Range(0, 5).Draw(t, "retries"),
+				host: assay.String(1, 12, assay.RuneRange('a', 'z')).Draw(t, "host"),
+				port: assay.Range(1, 65535).Draw(t, "port"),
 			}
 		})
 
@@ -604,26 +533,15 @@ func TestCodecDifferentialAndAlgebraicLaws(t *testing.T) {
 						ep.host = ""
 						return ep
 					}),
-					{
-						Name: "port-out-of-range",
-						Apply: func(t *assay.T, ep endpoint) endpoint {
-							ep.port = assay.OneOf(
-								assay.Range(-100, 0),
-								assay.Range(65536, 70000),
-							).Draw(t, "bad_port")
-							return ep
-						},
-						Want: errInvalidPort,
-					},
-					law.PureFault("negative-retries", errNegativeRetries, func(ep endpoint) endpoint {
-						ep.retries = -ep.retries
+					law.PureFault("negated-port", errInvalidPort, func(ep endpoint) endpoint {
+						ep.port = -ep.port
 						return ep
 					}).When(func(ep endpoint) bool {
-						return ep.retries > 0
-					}).Check(func(base, _ endpoint, got error) string {
-						wantPrefix := "host " + base.host + ":"
-						if len(got.Error()) < len(wantPrefix) || got.Error()[:len(wantPrefix)] != wantPrefix {
-							return fmt.Sprintf("got %q, missing prefix %q", got.Error(), wantPrefix)
+						return ep.port > 0
+					}).Check(func(base, faulted endpoint, got error) string {
+						var pe *portRangeError
+						if !errors.As(got, &pe) || pe.host != base.host || pe.port != faulted.port {
+							return fmt.Sprintf("got %v, want host=%q port=%d", got, base.host, faulted.port)
 						}
 						return ""
 					}),
@@ -642,7 +560,7 @@ func TestCodecDifferentialAndAlgebraicLaws(t *testing.T) {
 | Variable | Accepted Values | Effect |
 | :--- | :--- | :--- |
 | `ASSAY_REPLAY` | `"assay1:..."` | Replays a single recorded counterexample or prefix token in `Check` |
-| `ASSAY_SEED` | Unsigned base-10 `uint64` or `"random"` | Overrides the default derived root seed when `WithSeed` is not set |
+| `ASSAY_SEED` | Unsigned base-10 `uint64` or `"random"` | Overrides the default derived root seed when `WithSeed` is not set (pass `-count=1` as in `ASSAY_SEED=random go test -count=1 ./...` to bypass Go's test cache across repeated random-seed runs) |
 | `ASSAY_CHECKS` | Unsigned base-10 `int >= 1` | Overrides the target passing trial count in default search mode (default `100`) |
 | `ASSAY_SHRINK_TRIALS` | Unsigned base-10 `int >= 0` | Overrides the shrink candidate trial budget (`0` disables shrinking, default `2000`) |
 | `ASSAY_EAGER_REPRO` | `"0"` or `"1"` | Emits or suppresses per-trial `ASSAY_SEED` headers before each top-level trial |

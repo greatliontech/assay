@@ -372,7 +372,95 @@ func verifyLawDuality(
 	auditLawOutcomeMatrix(t, suiteName, valFailed, valPanicked, valDiag, negOutcomes)
 }
 
-func assertLawPanics(t *testing.T, name string, fn func(), wantSub string) {
+func expectCheckPass(t *testing.T, baseTemp, name string, prop func(*assay.T), opts ...assay.Option) assay.Stats {
+	t.Helper()
+	st, failed, panicked, diag := runIsolatedCheckStats(baseTemp, name, prop, opts)
+	if failed || panicked {
+		t.Fatalf("%s unexpectedly failed (panicked=%v): %s", name, panicked, diag)
+	}
+	return st
+}
+
+func expectCheckFail(
+	t *testing.T,
+	baseTemp, name string,
+	prop func(*assay.T),
+	opts []assay.Option,
+	wantSubs ...string,
+) (assay.Stats, string) {
+	t.Helper()
+	st, failed, panicked, diag := runIsolatedCheckStats(baseTemp, name, prop, opts)
+	if !failed || panicked {
+		t.Fatalf("%s: expected failure without outer panic, got failed=%v panicked=%v diag=%s",
+			name, failed, panicked, diag)
+	}
+	for _, want := range wantSubs {
+		if !strings.Contains(diag, want) {
+			t.Fatalf("%s diagnostic missing %q:\n%s", name, want, diag)
+		}
+	}
+	return st, diag
+}
+
+func findQualifiedSeedFailure(
+	t *testing.T,
+	baseTemp, name string,
+	maxSeed uint64,
+	prop func(*assay.T),
+	baseOpts []assay.Option,
+	reset func(),
+	qualify func(diag string) bool,
+	wantSubs ...string,
+) string {
+	t.Helper()
+	opts := make([]assay.Option, len(baseOpts)+1)
+	copy(opts, baseOpts)
+	for seed := uint64(1); seed <= maxSeed; seed++ {
+		if reset != nil {
+			reset()
+		}
+		opts[len(baseOpts)] = assay.WithSeed(seed)
+		_, diag := expectCheckFail(t, baseTemp, name, prop, opts)
+		if qualify(diag) {
+			for _, want := range wantSubs {
+				if !strings.Contains(diag, want) {
+					t.Fatalf("%s (seed=%d) diagnostic missing %q:\n%s", name, seed, want, diag)
+				}
+			}
+			return diag
+		}
+	}
+	t.Fatalf("%s: no seed in 1..%d satisfied qualifying witness condition", name, maxSeed)
+	return ""
+}
+
+func runExtractedReplayToken(
+	t *testing.T,
+	baseTemp, testName, initDiag string,
+	prop func(*assay.T),
+	wantSubs ...string,
+) (assay.Stats, string) {
+	t.Helper()
+	_, afterPrefix, hasPrefix := strings.Cut(initDiag, `ASSAY_REPLAY="`)
+	tok, _, hasCloseQuote := strings.Cut(afterPrefix, `"`)
+	if !hasPrefix || !hasCloseQuote || !strings.HasPrefix(tok, "assay1:") {
+		t.Fatalf("%s: failed to extract ASSAY_REPLAY token from diagnostic:\n%s", testName, initDiag)
+	}
+	st, diag := expectCheckFail(t, baseTemp, testName, prop, []assay.Option{
+		assay.WithEnv(func(key string) (string, bool) {
+			if key == "ASSAY_REPLAY" {
+				return tok, true
+			}
+			return "", false
+		}),
+	}, wantSubs...)
+	if st.Checks != 1 || st.ShrinkTrials != 0 || st.Discards != 0 {
+		t.Fatalf("%s: ASSAY_REPLAY stats = %+v, want Checks=1 ShrinkTrials=0 Discards=0", testName, st)
+	}
+	return st, diag
+}
+
+func assertPrefixedPanic(t *testing.T, prefix, name string, fn func(), wantSubs ...string) {
 	t.Helper()
 	var recovered any
 	panicked := false
@@ -386,12 +474,22 @@ func assertLawPanics(t *testing.T, name string, fn func(), wantSub string) {
 		fn()
 	}()
 	if !panicked {
-		t.Fatalf("%s: expected panic containing %q, returned normally", name, wantSub)
+		t.Fatalf("%s: expected %q panic containing %v, returned normally", name, prefix, wantSubs)
 	}
 	msg, ok := recovered.(string)
-	if !ok || !strings.HasPrefix(msg, "law: ") || !strings.Contains(msg, wantSub) {
-		t.Fatalf("%s: got panic %T (%v), want \"law: ...\" containing %q", name, recovered, recovered, wantSub)
+	if !ok || !strings.HasPrefix(msg, prefix) {
+		t.Fatalf("%s: got panic %T (%v), want string starting with %q", name, recovered, recovered, prefix)
 	}
+	for _, sub := range wantSubs {
+		if !strings.Contains(msg, sub) {
+			t.Fatalf("%s: panic %q missing expected substring %q", name, msg, sub)
+		}
+	}
+}
+
+func assertLawPanics(t *testing.T, name string, fn func(), wantSub string) {
+	t.Helper()
+	assertPrefixedPanic(t, "law: ", name, fn, wantSub)
 }
 
 // TestLawDualityHarnessDetectsInjectedFaults unit-tests lawSpyTB,

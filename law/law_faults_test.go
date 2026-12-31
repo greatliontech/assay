@@ -82,33 +82,6 @@ func (sliceTB) Fail()                    {}
 func (sliceTB) FailNow()                 {}
 func (sliceTB) Failed() bool             { return false }
 
-func assertAssayPanics(t *testing.T, name string, fn func(), wantSubs ...string) {
-	t.Helper()
-	var recovered any
-	panicked := false
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				panicked = true
-				recovered = r
-			}
-		}()
-		fn()
-	}()
-	if !panicked {
-		t.Fatalf("%s: expected assay panic containing %v, returned normally", name, wantSubs)
-	}
-	msg, ok := recovered.(string)
-	if !ok || !strings.HasPrefix(msg, "assay: ") {
-		t.Fatalf("%s: got panic %T (%v), want string starting with \"assay: \"", name, recovered, recovered)
-	}
-	for _, sub := range wantSubs {
-		if !strings.Contains(msg, sub) {
-			t.Fatalf("%s: panic %q missing expected substring %q", name, msg, sub)
-		}
-	}
-}
-
 func TestLawConstructorNilPanicPreconditionMatrix(t *testing.T) {
 	intGen := assay.Range(0, 10)
 	u64Gen := assay.Int[uint64]()
@@ -130,260 +103,15 @@ func TestLawConstructorNilPanicPreconditionMatrix(t *testing.T) {
 		Encode:       goodCodec.Encode,
 		DecodePrefix: func(b []byte) (int, int, error) { return int(b[0]), 1, nil },
 	}
-	goodCmp := func(a, b int) int { return a - b }
-	goodUnary := law.Pure(func(x int) int { return x })
-	goodBin := law.Pure2(func(a, b int) int { return a + b })
-	goodOracle := law.PureErr(func(x int) (int, error) { return x, nil })
-
-	// SliceDiff & MapDiff
-	assertLawPanics(t, "SliceDiff(nil)", func() {
-		law.SliceDiff[int](nil)
-	}, "SliceDiff requires non-nil Diff")
-	assertLawPanics(t, "MapDiff(nil)", func() {
-		law.MapDiff[string, int](nil)
-	}, "MapDiff requires non-nil Diff")
-
-	// ErrIs & ErrClass
-	wantErr := errors.New("invalid int")
-	assertLawPanics(t, "ErrIs(nil)", func() {
-		law.ErrIs(nil)
-	}, "ErrIs requires non-nil sentinel targets")
-	assertLawPanics(t, "ErrIs(wantErr, nil)", func() {
-		law.ErrIs(wantErr, nil)
-	}, "ErrIs requires non-nil sentinel targets")
-	assertLawPanics(t, "ErrClass(nil)", func() {
-		law.ErrClass[int](nil)
-	}, "ErrClass requires non-nil classify")
-
-	// Pure, Pure2, PureErr
-	assertLawPanics(t, "Pure(nil)", func() {
-		law.Pure[int, int](nil)
-	}, "Pure requires non-nil fn callback")
-	assertLawPanics(t, "Pure2(nil)", func() {
-		law.Pure2[int, int, int](nil)
-	}, "Pure2 requires non-nil fn callback")
-	assertLawPanics(t, "PureErr(nil)", func() {
-		law.PureErr[int, int](nil)
-	}, "PureErr requires non-nil fn callback")
-
-	// PureFault
-	assertLawPanics(t, "PureFault empty name", func() {
-		law.PureFault("", wantErr, func(v int) int { return v })
-	}, "PureFault requires non-empty valid UTF-8 name")
-	assertLawPanics(t, "PureFault invalid UTF-8 name", func() {
-		law.PureFault("bad-\xff-utf8", wantErr, func(v int) int { return v })
-	}, "PureFault requires non-empty valid UTF-8 name")
-	assertLawPanics(t, "PureFault nil apply", func() {
-		law.PureFault[int, error]("neg", wantErr, nil)
-	}, "PureFault requires non-nil apply callback")
-
-	// RoundTrip
-	assertLawPanics(t, "RoundTrip nil gen", func() {
-		law.RoundTrip(nilGen, goodCodec, intDiff)
-	}, "RoundTrip requires non-nil *assay.Gen")
-	assertLawPanics(t, "RoundTrip nil Encode", func() {
-		law.RoundTrip(intGen, law.Codec[int]{Decode: goodCodec.Decode}, intDiff)
-	}, "RoundTrip requires non-nil Codec.Encode")
-	assertLawPanics(t, "RoundTrip nil Decode", func() {
-		law.RoundTrip(intGen, law.Codec[int]{Encode: goodCodec.Encode}, intDiff)
-	}, "RoundTrip requires non-nil Codec.Decode")
-	assertLawPanics(t, "RoundTrip nil Diff", func() {
-		law.RoundTrip(intGen, goodCodec, nilDiff)
-	}, "RoundTrip requires non-nil Diff")
-
-	// BijectionRoundTrip & BijectionCanonical
 	goodBijection := law.Bijection[int, uint64]{
 		Forward: func(v int) (uint64, error) { return uint64(v), nil },
 		Reverse: func(u uint64) (int, error) { return int(u), nil },
 	}
-	assertLawPanics(t, "BijectionRoundTrip nil gen", func() {
-		law.BijectionRoundTrip(nilGen, goodBijection, intDiff)
-	}, "BijectionRoundTrip requires non-nil *assay.Gen")
-	assertLawPanics(t, "BijectionRoundTrip nil Forward", func() {
-		law.BijectionRoundTrip(intGen, law.Bijection[int, uint64]{Reverse: goodBijection.Reverse}, intDiff)
-	}, "BijectionRoundTrip requires non-nil Bijection.Forward")
-	assertLawPanics(t, "BijectionRoundTrip nil Reverse", func() {
-		law.BijectionRoundTrip(intGen, law.Bijection[int, uint64]{Forward: goodBijection.Forward}, intDiff)
-	}, "BijectionRoundTrip requires non-nil Bijection.Reverse")
-	assertLawPanics(t, "BijectionRoundTrip nil Diff", func() {
-		law.BijectionRoundTrip(intGen, goodBijection, nilDiff)
-	}, "BijectionRoundTrip requires non-nil Diff")
-
-	assertLawPanics(t, "BijectionCanonical nil genA", func() {
-		law.BijectionCanonical(nilGen, u64Gen, goodBijection, intDiff, u64Diff)
-	}, "BijectionCanonical requires non-nil *assay.Gen")
-	assertLawPanics(t, "BijectionCanonical nil genB", func() {
-		law.BijectionCanonical(intGen, nilU64Gen, goodBijection, intDiff, u64Diff)
-	}, "BijectionCanonical requires non-nil *assay.Gen")
-	assertLawPanics(t, "BijectionCanonical nil Forward", func() {
-		law.BijectionCanonical(intGen, u64Gen, law.Bijection[int, uint64]{Reverse: goodBijection.Reverse}, intDiff, u64Diff)
-	}, "BijectionCanonical requires non-nil Bijection.Forward")
-	assertLawPanics(t, "BijectionCanonical nil Reverse", func() {
-		law.BijectionCanonical(intGen, u64Gen, law.Bijection[int, uint64]{Forward: goodBijection.Forward}, intDiff, u64Diff)
-	}, "BijectionCanonical requires non-nil Bijection.Reverse")
-	assertLawPanics(t, "BijectionCanonical nil diffA", func() {
-		law.BijectionCanonical(intGen, u64Gen, goodBijection, nilDiff, u64Diff)
-	}, "BijectionCanonical requires non-nil Diff")
-	assertLawPanics(t, "BijectionCanonical nil diffB", func() {
-		law.BijectionCanonical(intGen, u64Gen, goodBijection, intDiff, nilU64Diff)
-	}, "BijectionCanonical requires non-nil Diff")
-
-	// Canonical
-	assertLawPanics(t, "Canonical nil gen", func() {
-		law.Canonical(nilGen, goodCodec)
-	}, "Canonical requires non-nil *assay.Gen")
-	assertLawPanics(t, "Canonical nil Encode", func() {
-		law.Canonical(intGen, law.Codec[int]{Decode: goodCodec.Decode})
-	}, "Canonical requires non-nil Codec.Encode")
-	assertLawPanics(t, "Canonical nil Decode", func() {
-		law.Canonical(intGen, law.Codec[int]{Encode: goodCodec.Encode})
-	}, "Canonical requires non-nil Codec.Decode")
-
-	// OrderPreserving
-	assertLawPanics(t, "OrderPreserving nil gen", func() {
-		law.OrderPreserving(nilGen, goodCodec, goodCmp)
-	}, "OrderPreserving requires non-nil *assay.Gen")
-	assertLawPanics(t, "OrderPreserving nil Encode", func() {
-		law.OrderPreserving(intGen, law.Codec[int]{Decode: goodCodec.Decode}, goodCmp)
-	}, "OrderPreserving requires non-nil Codec.Encode")
-	assertLawPanics(t, "OrderPreserving nil Decode", func() {
-		law.OrderPreserving(intGen, law.Codec[int]{Encode: goodCodec.Encode}, goodCmp)
-	}, "OrderPreserving requires non-nil Codec.Decode")
-	assertLawPanics(t, "OrderPreserving nil cmp", func() {
-		law.OrderPreserving(intGen, goodCodec, nil)
-	}, "OrderPreserving requires non-nil cmp")
-
-	// TrailingGarbageRefused
-	assertLawPanics(t, "TrailingGarbageRefused nil gen", func() {
-		law.TrailingGarbageRefused(nilGen, goodCodec)
-	}, "TrailingGarbageRefused requires non-nil *assay.Gen")
-	assertLawPanics(t, "TrailingGarbageRefused nil Encode", func() {
-		law.TrailingGarbageRefused(intGen, law.Codec[int]{Decode: goodCodec.Decode})
-	}, "TrailingGarbageRefused requires non-nil Codec.Encode")
-	assertLawPanics(t, "TrailingGarbageRefused nil Decode", func() {
-		law.TrailingGarbageRefused(intGen, law.Codec[int]{Encode: goodCodec.Encode})
-	}, "TrailingGarbageRefused requires non-nil Codec.Decode")
-
-	// TruncatedRefused
-	assertLawPanics(t, "TruncatedRefused nil gen", func() {
-		law.TruncatedRefused(nilGen, goodCodec)
-	}, "TruncatedRefused requires non-nil *assay.Gen")
-	assertLawPanics(t, "TruncatedRefused nil Encode", func() {
-		law.TruncatedRefused(intGen, law.Codec[int]{Decode: goodCodec.Decode})
-	}, "TruncatedRefused requires non-nil Codec.Encode")
-	assertLawPanics(t, "TruncatedRefused nil Decode", func() {
-		law.TruncatedRefused(intGen, law.Codec[int]{Encode: goodCodec.Encode})
-	}, "TruncatedRefused requires non-nil Codec.Decode")
-
-	// PrefixFree
-	assertLawPanics(t, "PrefixFree nil gen", func() {
-		law.PrefixFree(nilGen, goodPrefix, intDiff)
-	}, "PrefixFree requires non-nil *assay.Gen")
-	assertLawPanics(t, "PrefixFree nil Encode", func() {
-		law.PrefixFree(intGen, law.PrefixCodec[int]{DecodePrefix: goodPrefix.DecodePrefix}, intDiff)
-	}, "PrefixFree requires non-nil PrefixCodec.Encode")
-	assertLawPanics(t, "PrefixFree nil DecodePrefix", func() {
-		law.PrefixFree(intGen, law.PrefixCodec[int]{Encode: goodPrefix.Encode}, intDiff)
-	}, "PrefixFree requires non-nil PrefixCodec.DecodePrefix")
-	assertLawPanics(t, "PrefixFree nil Diff", func() {
-		law.PrefixFree(intGen, goodPrefix, nilDiff)
-	}, "PrefixFree requires non-nil Diff")
-
-	// DecodeNoPanic
-	assertLawPanics(t, "DecodeNoPanic nil gen", func() {
-		law.DecodeNoPanic(nilGen, goodCodec)
-	}, "DecodeNoPanic requires non-nil *assay.Gen")
-	assertLawPanics(t, "DecodeNoPanic nil Encode", func() {
-		law.DecodeNoPanic(intGen, law.Codec[int]{Decode: goodCodec.Decode})
-	}, "DecodeNoPanic requires non-nil Codec.Encode")
-	assertLawPanics(t, "DecodeNoPanic nil Decode", func() {
-		law.DecodeNoPanic(intGen, law.Codec[int]{Encode: goodCodec.Encode})
-	}, "DecodeNoPanic requires non-nil Codec.Decode")
-
-	// Differential (single-return)
-	assertLawPanics(t, "Differential nil gen", func() {
-		law.Differential(nilGen, goodUnary, goodUnary, intDiff)
-	}, "Differential requires non-nil *assay.Gen")
-	assertLawPanics(t, "Differential nil sut", func() {
-		law.Differential(intGen, nil, goodUnary, intDiff)
-	}, "Differential requires non-nil sut callback")
-	assertLawPanics(t, "Differential nil ref", func() {
-		law.Differential(intGen, goodUnary, nil, intDiff)
-	}, "Differential requires non-nil ref callback")
-	assertLawPanics(t, "Differential nil diff", func() {
-		law.Differential(intGen, goodUnary, goodUnary, nilDiff)
-	}, "Differential requires non-nil Diff")
-
-	// DifferentialErr
-	assertLawPanics(t, "DifferentialErr nil gen", func() {
-		law.DifferentialErr(nilGen, goodOracle, goodOracle, intDiff, errDiff)
-	}, "DifferentialErr requires non-nil *assay.Gen")
-	assertLawPanics(t, "DifferentialErr nil sut", func() {
-		law.DifferentialErr(intGen, nil, goodOracle, intDiff, errDiff)
-	}, "DifferentialErr requires non-nil sut callback")
-	assertLawPanics(t, "DifferentialErr nil ref", func() {
-		law.DifferentialErr(intGen, goodOracle, nil, intDiff, errDiff)
-	}, "DifferentialErr requires non-nil ref callback")
-	assertLawPanics(t, "DifferentialErr nil valDiff", func() {
-		law.DifferentialErr(intGen, goodOracle, goodOracle, nilDiff, errDiff)
-	}, "DifferentialErr requires non-nil Diff")
-	assertLawPanics(t, "DifferentialErr nil errDiff", func() {
-		law.DifferentialErr(intGen, goodOracle, goodOracle, intDiff, nilErrDiff)
-	}, "DifferentialErr requires non-nil ErrDiff")
-
-	// TotalOrder (nil diff is permitted for total preorders)
-	assertLawPanics(t, "TotalOrder nil gen", func() {
-		law.TotalOrder(nilGen, goodCmp, intDiff)
-	}, "TotalOrder requires non-nil *assay.Gen")
-	assertLawPanics(t, "TotalOrder nil cmp", func() {
-		law.TotalOrder(intGen, nil, intDiff)
-	}, "TotalOrder requires non-nil cmp")
-
-	// Idempotent
-	assertLawPanics(t, "Idempotent nil gen", func() {
-		law.Idempotent(nilGen, goodUnary, intDiff)
-	}, "Idempotent requires non-nil *assay.Gen")
-	assertLawPanics(t, "Idempotent nil fn", func() {
-		law.Idempotent(intGen, nil, intDiff)
-	}, "Idempotent requires non-nil fn")
-	assertLawPanics(t, "Idempotent nil diff", func() {
-		law.Idempotent(intGen, goodUnary, nilDiff)
-	}, "Idempotent requires non-nil Diff")
-
-	// Commutative
-	assertLawPanics(t, "Commutative nil gen", func() {
-		law.Commutative(nilGen, goodBin, intDiff)
-	}, "Commutative requires non-nil *assay.Gen")
-	assertLawPanics(t, "Commutative nil op", func() {
-		law.Commutative(intGen, nil, intDiff)
-	}, "Commutative requires non-nil op")
-	assertLawPanics(t, "Commutative nil diff", func() {
-		law.Commutative(intGen, goodBin, nilDiff)
-	}, "Commutative requires non-nil Diff")
-
-	// Associative
-	assertLawPanics(t, "Associative nil gen", func() {
-		law.Associative(nilGen, goodBin, intDiff)
-	}, "Associative requires non-nil *assay.Gen")
-	assertLawPanics(t, "Associative nil op", func() {
-		law.Associative(intGen, nil, intDiff)
-	}, "Associative requires non-nil op")
-	assertLawPanics(t, "Associative nil diff", func() {
-		law.Associative(intGen, goodBin, nilDiff)
-	}, "Associative requires non-nil Diff")
-
-	// JoinSemilattice
-	assertLawPanics(t, "JoinSemilattice nil gen", func() {
-		law.JoinSemilattice(nilGen, goodBin, intDiff)
-	}, "JoinSemilattice requires non-nil *assay.Gen")
-	assertLawPanics(t, "JoinSemilattice nil join", func() {
-		law.JoinSemilattice(intGen, nil, intDiff)
-	}, "JoinSemilattice requires non-nil join")
-	assertLawPanics(t, "JoinSemilattice nil diff", func() {
-		law.JoinSemilattice(intGen, goodBin, nilDiff)
-	}, "JoinSemilattice requires non-nil Diff")
-
-	// SingleFault structural and baseline-distinctness preconditions
+	goodCmp := func(a, b int) int { return a - b }
+	goodUnary := law.Pure(func(x int) int { return x })
+	goodBin := law.Pure2(func(a, b int) int { return a + b })
+	goodOracle := law.PureErr(func(x int) (int, error) { return x, nil })
+	wantErr := errors.New("invalid int")
 	goodEvalErr := law.Pure(func(v int) error {
 		if v < 0 {
 			return wantErr
@@ -393,137 +121,183 @@ func TestLawConstructorNilPanicPreconditionMatrix(t *testing.T) {
 	goodFault := law.PureFault("negative", wantErr, func(int) int { return -1 })
 	goodFaults := []law.Fault[int, error]{goodFault}
 
-	assertLawPanics(t, "SingleFault nil gen", func() {
-		law.SingleFault(nilGen, goodEvalErr, nil, errDiff, goodFaults)
-	}, "SingleFault requires non-nil *assay.Gen")
-	assertLawPanics(t, "SingleFault nil eval", func() {
-		law.SingleFault(intGen, nil, nil, errDiff, goodFaults)
-	}, "SingleFault requires non-nil eval callback")
-	assertLawPanics(t, "SingleFault nil diff", func() {
-		law.SingleFault(intGen, goodEvalErr, nil, nilErrDiff, goodFaults)
-	}, "SingleFault requires non-nil Diff")
-	assertLawPanics(t, "SingleFault nil faults", func() {
-		law.SingleFault(intGen, goodEvalErr, nil, errDiff, nil)
-	}, "SingleFault requires at least one Fault")
-	assertLawPanics(t, "SingleFault empty faults slice", func() {
-		law.SingleFault(intGen, goodEvalErr, nil, errDiff, []law.Fault[int, error]{})
-	}, "SingleFault requires at least one Fault")
-	assertLawPanics(t, "SingleFault empty Fault.Name", func() {
-		law.SingleFault(intGen, goodEvalErr, nil, errDiff, []law.Fault[int, error]{
-			goodFault,
-			{Name: "", Apply: goodFault.Apply, Want: wantErr},
-		})
-	}, "SingleFault requires non-empty valid UTF-8 Fault.Name")
-	assertLawPanics(t, "SingleFault invalid UTF-8 Fault.Name", func() {
-		law.SingleFault(intGen, goodEvalErr, nil, errDiff, []law.Fault[int, error]{
-			goodFault,
-			{Name: "bad-\xff-utf8", Apply: goodFault.Apply, Want: wantErr},
-		})
-	}, "SingleFault requires non-empty valid UTF-8 Fault.Name")
-	assertLawPanics(t, "SingleFault duplicate Fault.Name", func() {
-		law.SingleFault(intGen, goodEvalErr, nil, errDiff, []law.Fault[int, error]{
-			goodFault,
-			goodFault,
-		})
-	}, "SingleFault duplicate Fault.Name: negative")
-	assertLawPanics(t, "SingleFault nil Fault.Apply", func() {
-		law.SingleFault(intGen, goodEvalErr, nil, errDiff, []law.Fault[int, error]{
-			goodFault,
-			{Name: "missing-apply", Want: wantErr},
-		})
-	}, "SingleFault requires non-nil Fault.Apply")
+	// 1. Grouped (gen, Codec) constructors sharing identical nil preconditions.
+	for _, cc := range []struct {
+		name string
+		ctor func(*assay.Gen[int], law.Codec[int]) func(*assay.T)
+	}{
+		{"Canonical", law.Canonical[int]},
+		{"TrailingGarbageRefused", law.TrailingGarbageRefused[int]},
+		{"TruncatedRefused", law.TruncatedRefused[int]},
+		{"DecodeNoPanic", law.DecodeNoPanic[int]},
+	} {
+		assertLawPanics(t, cc.name+" nil gen", func() {
+			cc.ctor(nilGen, goodCodec)
+		}, cc.name+" requires non-nil *assay.Gen")
+		assertLawPanics(t, cc.name+" nil Encode", func() {
+			cc.ctor(intGen, law.Codec[int]{Decode: goodCodec.Decode})
+		}, cc.name+" requires non-nil Codec.Encode")
+		assertLawPanics(t, cc.name+" nil Decode", func() {
+			cc.ctor(intGen, law.Codec[int]{Encode: goodCodec.Encode})
+		}, cc.name+" requires non-nil Codec.Decode")
+	}
 
-	// Baseline-distinctness panics when diff(f.Want, clean) == "" across R = error, []string, bool, and custom diff.
-	assertLawPanics(t, "SingleFault nil error Want matches nil clean", func() {
-		law.SingleFault(intGen, goodEvalErr, nil, errDiff, []law.Fault[int, error]{
-			goodFault,
-			{Name: "nil-want", Apply: goodFault.Apply, Want: nil},
-		})
-	}, "SingleFault Fault.Want matches clean baseline: nil-want")
-	assertLawPanics(t, "SingleFault non-nil error Want matches identical clean", func() {
-		law.SingleFault(intGen, goodEvalErr, wantErr, law.ErrIs(wantErr), []law.Fault[int, error]{
-			{Name: "same-err-want", Apply: goodFault.Apply, Want: wantErr},
-		})
-	}, "SingleFault Fault.Want matches clean baseline: same-err-want")
-	assertLawPanics(t, "SingleFault empty []string Want matches nil clean under SlicesEqual", func() {
-		law.SingleFault(
-			intGen,
-			law.Pure(func(int) []string { return nil }),
-			nil,
-			law.SlicesEqual[string](),
-			[]law.Fault[int, []string]{
-				{Name: "empty-slice-want", Apply: goodFault.Apply, Want: []string{}},
-			},
-		)
-	}, "SingleFault Fault.Want matches clean baseline: empty-slice-want")
-	assertLawPanics(t, "SingleFault empty []string Want matches nil clean under SliceDiff", func() {
-		law.SingleFault(
-			intGen,
-			law.Pure(func(int) []string { return nil }),
-			nil,
-			law.SliceDiff(law.Equal[string]()),
-			[]law.Fault[int, []string]{
-				{Name: "empty-slicediff-want", Apply: goodFault.Apply, Want: []string{}},
-			},
-		)
-	}, "SingleFault Fault.Want matches clean baseline: empty-slicediff-want")
-	assertLawPanics(t, "SingleFault bool Want matches clean true", func() {
-		law.SingleFault(
-			intGen,
-			law.Pure(func(v int) bool { return v >= 0 }),
-			true,
-			law.Equal[bool](),
-			[]law.Fault[int, bool]{
-				{Name: "true-want", Apply: goodFault.Apply, Want: true},
-			},
-		)
-	}, "SingleFault Fault.Want matches clean baseline: true-want")
-	assertLawPanics(t, "SingleFault permissive custom diff Want matches clean", func() {
-		law.SingleFault(
-			intGen,
-			goodEvalErr,
-			nil,
-			func(_, _ error) string { return "" },
-			[]law.Fault[int, error]{
-				{Name: "permissive-diff-want", Apply: goodFault.Apply, Want: wantErr},
-			},
-		)
-	}, "SingleFault Fault.Want matches clean baseline: permissive-diff-want")
+	// 2. Grouped binary algebraic constructors sharing identical (gen, op/join, diff) nil preconditions.
+	for _, bc := range []struct {
+		name    string
+		cbLabel string
+		ctor    func(*assay.Gen[int], func(*assay.T, int, int) int, law.Diff[int]) func(*assay.T)
+	}{
+		{"Commutative", "op", law.Commutative[int, int]},
+		{"Associative", "op", law.Associative[int]},
+		{"JoinSemilattice", "join", law.JoinSemilattice[int]},
+	} {
+		assertLawPanics(t, bc.name+" nil gen", func() {
+			bc.ctor(nilGen, goodBin, intDiff)
+		}, bc.name+" requires non-nil *assay.Gen")
+		assertLawPanics(t, bc.name+" nil "+bc.cbLabel, func() {
+			bc.ctor(intGen, nil, intDiff)
+		}, bc.name+" requires non-nil "+bc.cbLabel)
+		assertLawPanics(t, bc.name+" nil diff", func() {
+			bc.ctor(intGen, goodBin, nilDiff)
+		}, bc.name+" requires non-nil Diff")
+	}
 
-	// Structural-before-semantic ordering proof: Pass 1 validates every structural Fault arm
-	// precondition across the full slice before Pass 2 ever invokes diff(f.Want, clean).
+	// 3. Remaining comparison, adapter, codec, bijection, differential, algebraic, and SingleFault preconditions.
 	panickingDiff := law.ErrDiff(func(_, _ error) string {
 		panic("diff must not execute before structural Fault preconditions pass across all arms")
 	})
-	arm0MatchingClean := law.Fault[int, error]{
-		Name:  "arm-0",
-		Apply: goodFault.Apply,
-		Want:  nil,
+	arm0MatchingClean := law.Fault[int, error]{Name: "arm-0", Apply: goodFault.Apply, Want: nil}
+
+	for _, tc := range []struct {
+		name string
+		fn   func()
+		want string
+	}{
+		{"SliceDiff(nil)", func() { law.SliceDiff[int](nil) }, "SliceDiff requires non-nil Diff"},
+		{"MapDiff(nil)", func() { law.MapDiff[string, int](nil) }, "MapDiff requires non-nil Diff"},
+		{"ErrIs(nil)", func() { law.ErrIs(nil) }, "ErrIs requires non-nil sentinel targets"},
+		{"ErrIs(wantErr, nil)", func() { law.ErrIs(wantErr, nil) }, "ErrIs requires non-nil sentinel targets"},
+		{"ErrClass(nil)", func() { law.ErrClass[int](nil) }, "ErrClass requires non-nil classify"},
+		{"Pure(nil)", func() { law.Pure[int, int](nil) }, "Pure requires non-nil fn callback"},
+		{"Pure2(nil)", func() { law.Pure2[int, int, int](nil) }, "Pure2 requires non-nil fn callback"},
+		{"PureErr(nil)", func() { law.PureErr[int, int](nil) }, "PureErr requires non-nil fn callback"},
+		{"PureFault empty name", func() { law.PureFault("", wantErr, func(v int) int { return v }) }, "PureFault requires non-empty valid UTF-8 name"},
+		{"PureFault invalid UTF-8 name", func() { law.PureFault("bad-\xff-utf8", wantErr, func(v int) int { return v }) }, "PureFault requires non-empty valid UTF-8 name"},
+		{"PureFault nil apply", func() { law.PureFault[int, error]("neg", wantErr, nil) }, "PureFault requires non-nil apply callback"},
+
+		{"RoundTrip nil gen", func() { law.RoundTrip(nilGen, goodCodec, intDiff) }, "RoundTrip requires non-nil *assay.Gen"},
+		{"RoundTrip nil Encode", func() { law.RoundTrip(intGen, law.Codec[int]{Decode: goodCodec.Decode}, intDiff) }, "RoundTrip requires non-nil Codec.Encode"},
+		{"RoundTrip nil Decode", func() { law.RoundTrip(intGen, law.Codec[int]{Encode: goodCodec.Encode}, intDiff) }, "RoundTrip requires non-nil Codec.Decode"},
+		{"RoundTrip nil Diff", func() { law.RoundTrip(intGen, goodCodec, nilDiff) }, "RoundTrip requires non-nil Diff"},
+
+		{"BijectionRoundTrip nil gen", func() { law.BijectionRoundTrip(nilGen, goodBijection, intDiff) }, "BijectionRoundTrip requires non-nil *assay.Gen"},
+		{"BijectionRoundTrip nil Forward", func() {
+			law.BijectionRoundTrip(intGen, law.Bijection[int, uint64]{Reverse: goodBijection.Reverse}, intDiff)
+		}, "BijectionRoundTrip requires non-nil Bijection.Forward"},
+		{"BijectionRoundTrip nil Reverse", func() {
+			law.BijectionRoundTrip(intGen, law.Bijection[int, uint64]{Forward: goodBijection.Forward}, intDiff)
+		}, "BijectionRoundTrip requires non-nil Bijection.Reverse"},
+		{"BijectionRoundTrip nil Diff", func() { law.BijectionRoundTrip(intGen, goodBijection, nilDiff) }, "BijectionRoundTrip requires non-nil Diff"},
+
+		{"BijectionCanonical nil genA", func() { law.BijectionCanonical(nilGen, u64Gen, goodBijection, intDiff, u64Diff) }, "BijectionCanonical requires non-nil *assay.Gen"},
+		{"BijectionCanonical nil genB", func() { law.BijectionCanonical(intGen, nilU64Gen, goodBijection, intDiff, u64Diff) }, "BijectionCanonical requires non-nil *assay.Gen"},
+		{"BijectionCanonical nil Forward", func() {
+			law.BijectionCanonical(intGen, u64Gen, law.Bijection[int, uint64]{Reverse: goodBijection.Reverse}, intDiff, u64Diff)
+		}, "BijectionCanonical requires non-nil Bijection.Forward"},
+		{"BijectionCanonical nil Reverse", func() {
+			law.BijectionCanonical(intGen, u64Gen, law.Bijection[int, uint64]{Forward: goodBijection.Forward}, intDiff, u64Diff)
+		}, "BijectionCanonical requires non-nil Bijection.Reverse"},
+		{"BijectionCanonical nil diffA", func() { law.BijectionCanonical(intGen, u64Gen, goodBijection, nilDiff, u64Diff) }, "BijectionCanonical requires non-nil Diff"},
+		{"BijectionCanonical nil diffB", func() { law.BijectionCanonical(intGen, u64Gen, goodBijection, intDiff, nilU64Diff) }, "BijectionCanonical requires non-nil Diff"},
+
+		{"OrderPreserving nil gen", func() { law.OrderPreserving(nilGen, goodCodec, goodCmp) }, "OrderPreserving requires non-nil *assay.Gen"},
+		{"OrderPreserving nil Encode", func() { law.OrderPreserving(intGen, law.Codec[int]{Decode: goodCodec.Decode}, goodCmp) }, "OrderPreserving requires non-nil Codec.Encode"},
+		{"OrderPreserving nil Decode", func() { law.OrderPreserving(intGen, law.Codec[int]{Encode: goodCodec.Encode}, goodCmp) }, "OrderPreserving requires non-nil Codec.Decode"},
+		{"OrderPreserving nil cmp", func() { law.OrderPreserving(intGen, goodCodec, nil) }, "OrderPreserving requires non-nil cmp"},
+
+		{"PrefixFree nil gen", func() { law.PrefixFree(nilGen, goodPrefix, intDiff) }, "PrefixFree requires non-nil *assay.Gen"},
+		{"PrefixFree nil Encode", func() { law.PrefixFree(intGen, law.PrefixCodec[int]{DecodePrefix: goodPrefix.DecodePrefix}, intDiff) }, "PrefixFree requires non-nil PrefixCodec.Encode"},
+		{"PrefixFree nil DecodePrefix", func() { law.PrefixFree(intGen, law.PrefixCodec[int]{Encode: goodPrefix.Encode}, intDiff) }, "PrefixFree requires non-nil PrefixCodec.DecodePrefix"},
+		{"PrefixFree nil Diff", func() { law.PrefixFree(intGen, goodPrefix, nilDiff) }, "PrefixFree requires non-nil Diff"},
+
+		{"Differential nil gen", func() { law.Differential(nilGen, goodUnary, goodUnary, intDiff) }, "Differential requires non-nil *assay.Gen"},
+		{"Differential nil sut", func() { law.Differential(intGen, nil, goodUnary, intDiff) }, "Differential requires non-nil sut callback"},
+		{"Differential nil ref", func() { law.Differential(intGen, goodUnary, nil, intDiff) }, "Differential requires non-nil ref callback"},
+		{"Differential nil diff", func() { law.Differential(intGen, goodUnary, goodUnary, nilDiff) }, "Differential requires non-nil Diff"},
+
+		{"DifferentialErr nil gen", func() { law.DifferentialErr(nilGen, goodOracle, goodOracle, intDiff, errDiff) }, "DifferentialErr requires non-nil *assay.Gen"},
+		{"DifferentialErr nil sut", func() { law.DifferentialErr(intGen, nil, goodOracle, intDiff, errDiff) }, "DifferentialErr requires non-nil sut callback"},
+		{"DifferentialErr nil ref", func() { law.DifferentialErr(intGen, goodOracle, nil, intDiff, errDiff) }, "DifferentialErr requires non-nil ref callback"},
+		{"DifferentialErr nil valDiff", func() { law.DifferentialErr(intGen, goodOracle, goodOracle, nilDiff, errDiff) }, "DifferentialErr requires non-nil Diff"},
+		{"DifferentialErr nil errDiff", func() { law.DifferentialErr(intGen, goodOracle, goodOracle, intDiff, nilErrDiff) }, "DifferentialErr requires non-nil ErrDiff"},
+
+		{"TotalOrder nil gen", func() { law.TotalOrder(nilGen, goodCmp, intDiff) }, "TotalOrder requires non-nil *assay.Gen"},
+		{"TotalOrder nil cmp", func() { law.TotalOrder(intGen, nil, intDiff) }, "TotalOrder requires non-nil cmp"},
+
+		{"Idempotent nil gen", func() { law.Idempotent(nilGen, goodUnary, intDiff) }, "Idempotent requires non-nil *assay.Gen"},
+		{"Idempotent nil fn", func() { law.Idempotent(intGen, nil, intDiff) }, "Idempotent requires non-nil fn"},
+		{"Idempotent nil diff", func() { law.Idempotent(intGen, goodUnary, nilDiff) }, "Idempotent requires non-nil Diff"},
+
+		{"SingleFault nil gen", func() { law.SingleFault(nilGen, goodEvalErr, nil, errDiff, goodFaults) }, "SingleFault requires non-nil *assay.Gen"},
+		{"SingleFault nil eval", func() { law.SingleFault(intGen, nil, nil, errDiff, goodFaults) }, "SingleFault requires non-nil eval callback"},
+		{"SingleFault nil diff", func() { law.SingleFault(intGen, goodEvalErr, nil, nilErrDiff, goodFaults) }, "SingleFault requires non-nil Diff"},
+		{"SingleFault nil faults", func() { law.SingleFault(intGen, goodEvalErr, nil, errDiff, nil) }, "SingleFault requires at least one Fault"},
+		{"SingleFault empty faults slice", func() { law.SingleFault(intGen, goodEvalErr, nil, errDiff, []law.Fault[int, error]{}) }, "SingleFault requires at least one Fault"},
+		{"SingleFault empty Fault.Name", func() {
+			law.SingleFault(intGen, goodEvalErr, nil, errDiff, []law.Fault[int, error]{goodFault, {Name: "", Apply: goodFault.Apply, Want: wantErr}})
+		}, "SingleFault requires non-empty valid UTF-8 Fault.Name"},
+		{"SingleFault invalid UTF-8 Fault.Name", func() {
+			law.SingleFault(intGen, goodEvalErr, nil, errDiff, []law.Fault[int, error]{goodFault, {Name: "bad-\xff-utf8", Apply: goodFault.Apply, Want: wantErr}})
+		}, "SingleFault requires non-empty valid UTF-8 Fault.Name"},
+		{"SingleFault duplicate Fault.Name", func() {
+			law.SingleFault(intGen, goodEvalErr, nil, errDiff, []law.Fault[int, error]{goodFault, goodFault})
+		}, "SingleFault duplicate Fault.Name: negative"},
+		{"SingleFault nil Fault.Apply", func() {
+			law.SingleFault(intGen, goodEvalErr, nil, errDiff, []law.Fault[int, error]{goodFault, {Name: "missing-apply", Want: wantErr}})
+		}, "SingleFault requires non-nil Fault.Apply"},
+
+		// Baseline-distinctness panics when diff(f.Want, clean) == "" across R = error, []string, bool, and custom diff.
+		{"SingleFault nil error Want matches nil clean", func() {
+			law.SingleFault(intGen, goodEvalErr, nil, errDiff, []law.Fault[int, error]{goodFault, {Name: "nil-want", Apply: goodFault.Apply, Want: nil}})
+		}, "SingleFault Fault.Want matches clean baseline: nil-want"},
+		{"SingleFault non-nil error Want matches identical clean", func() {
+			law.SingleFault(intGen, goodEvalErr, wantErr, law.ErrIs(wantErr), []law.Fault[int, error]{{Name: "same-err-want", Apply: goodFault.Apply, Want: wantErr}})
+		}, "SingleFault Fault.Want matches clean baseline: same-err-want"},
+		{"SingleFault empty []string Want matches nil clean under SlicesEqual", func() {
+			law.SingleFault(intGen, law.Pure(func(int) []string { return nil }), nil, law.SlicesEqual[string](),
+				[]law.Fault[int, []string]{{Name: "empty-slice-want", Apply: goodFault.Apply, Want: []string{}}})
+		}, "SingleFault Fault.Want matches clean baseline: empty-slice-want"},
+		{"SingleFault empty []string Want matches nil clean under SliceDiff", func() {
+			law.SingleFault(intGen, law.Pure(func(int) []string { return nil }), nil, law.SliceDiff(law.Equal[string]()),
+				[]law.Fault[int, []string]{{Name: "empty-slicediff-want", Apply: goodFault.Apply, Want: []string{}}})
+		}, "SingleFault Fault.Want matches clean baseline: empty-slicediff-want"},
+		{"SingleFault bool Want matches clean true", func() {
+			law.SingleFault(intGen, law.Pure(func(v int) bool { return v >= 0 }), true, law.Equal[bool](),
+				[]law.Fault[int, bool]{{Name: "true-want", Apply: goodFault.Apply, Want: true}})
+		}, "SingleFault Fault.Want matches clean baseline: true-want"},
+		{"SingleFault permissive custom diff Want matches clean", func() {
+			law.SingleFault(intGen, goodEvalErr, nil, func(_, _ error) string { return "" },
+				[]law.Fault[int, error]{{Name: "permissive-diff-want", Apply: goodFault.Apply, Want: wantErr}})
+		}, "SingleFault Fault.Want matches clean baseline: permissive-diff-want"},
+
+		// Structural-before-semantic ordering proof: Pass 1 validates every structural Fault arm
+		// precondition across the full slice before Pass 2 ever invokes diff(f.Want, clean).
+		{"SingleFault structural empty Name on arm 1 precedes arm 0 diff", func() {
+			law.SingleFault(intGen, goodEvalErr, nil, panickingDiff, []law.Fault[int, error]{arm0MatchingClean, {Name: "", Apply: goodFault.Apply, Want: wantErr}})
+		}, "SingleFault requires non-empty valid UTF-8 Fault.Name"},
+		{"SingleFault structural invalid UTF-8 Name on arm 1 precedes arm 0 diff", func() {
+			law.SingleFault(intGen, goodEvalErr, nil, panickingDiff, []law.Fault[int, error]{arm0MatchingClean, {Name: "bad-\xff", Apply: goodFault.Apply, Want: wantErr}})
+		}, "SingleFault requires non-empty valid UTF-8 Fault.Name"},
+		{"SingleFault structural duplicate Name on arm 1 precedes arm 0 diff", func() {
+			law.SingleFault(intGen, goodEvalErr, nil, panickingDiff, []law.Fault[int, error]{arm0MatchingClean, {Name: "arm-0", Apply: goodFault.Apply, Want: wantErr}})
+		}, "SingleFault duplicate Fault.Name: arm-0"},
+		{"SingleFault structural nil Apply on arm 1 precedes arm 0 diff", func() {
+			law.SingleFault(intGen, goodEvalErr, nil, panickingDiff, []law.Fault[int, error]{arm0MatchingClean, {Name: "arm-1", Apply: nil, Want: wantErr}})
+		}, "SingleFault requires non-nil Fault.Apply"},
+	} {
+		assertLawPanics(t, tc.name, tc.fn, tc.want)
 	}
-	assertLawPanics(t, "SingleFault structural empty Name on arm 1 precedes arm 0 diff", func() {
-		law.SingleFault(intGen, goodEvalErr, nil, panickingDiff, []law.Fault[int, error]{
-			arm0MatchingClean,
-			{Name: "", Apply: goodFault.Apply, Want: wantErr},
-		})
-	}, "SingleFault requires non-empty valid UTF-8 Fault.Name")
-	assertLawPanics(t, "SingleFault structural invalid UTF-8 Name on arm 1 precedes arm 0 diff", func() {
-		law.SingleFault(intGen, goodEvalErr, nil, panickingDiff, []law.Fault[int, error]{
-			arm0MatchingClean,
-			{Name: "bad-\xff", Apply: goodFault.Apply, Want: wantErr},
-		})
-	}, "SingleFault requires non-empty valid UTF-8 Fault.Name")
-	assertLawPanics(t, "SingleFault structural duplicate Name on arm 1 precedes arm 0 diff", func() {
-		law.SingleFault(intGen, goodEvalErr, nil, panickingDiff, []law.Fault[int, error]{
-			arm0MatchingClean,
-			{Name: "arm-0", Apply: goodFault.Apply, Want: wantErr},
-		})
-	}, "SingleFault duplicate Fault.Name: arm-0")
-	assertLawPanics(t, "SingleFault structural nil Apply on arm 1 precedes arm 0 diff", func() {
-		law.SingleFault(intGen, goodEvalErr, nil, panickingDiff, []law.Fault[int, error]{
-			arm0MatchingClean,
-			{Name: "arm-1", Apply: nil, Want: wantErr},
-		})
-	}, "SingleFault requires non-nil Fault.Apply")
 }
 
 func TestPureAdaptersAndFaultBuilderValueCopyImmutability(t *testing.T) {
@@ -756,15 +530,17 @@ func TestWithoutDrawsContractRefusalMatrixAcrossEvaluatorCallbacks(t *testing.T)
 
 		for _, site := range sites {
 			caseName := site.name + "_" + fa.name
-			st, failed, panicked, diag := runIsolatedCheckStats(
+			st, diag := expectCheckFail(
+				t,
 				baseTemp,
 				"WithoutDraws_"+caseName,
 				site.prop,
 				[]assay.Option{assay.WithChecks(10), assay.WithSeed(1)},
+				fa.want,
 			)
-			if !failed || panicked || st.ShrinkTrials != 0 || strings.Contains(diag, "ASSAY_REPLAY=") || !strings.Contains(diag, fa.want) {
-				t.Fatalf("%s: expected non-shrinkable WithoutDraws contract failure, got failed=%v panicked=%v stats=%+v diag=%s",
-					caseName, failed, panicked, st, diag)
+			if st.ShrinkTrials != 0 || strings.Contains(diag, "ASSAY_REPLAY=") {
+				t.Fatalf("%s: expected non-shrinkable WithoutDraws contract failure, got stats=%+v diag=%s",
+					caseName, st, diag)
 			}
 		}
 	}
@@ -795,15 +571,8 @@ func TestWithoutDrawsContractRefusalMatrixAcrossEvaluatorCallbacks(t *testing.T)
 			},
 		},
 	)
-	stOK, fOK, pOK, dOK := runIsolatedCheckStats(
-		baseTemp,
-		"SingleFault_ApplyDrawsAllowed",
-		applyDrawProp,
-		[]assay.Option{assay.WithChecks(30), assay.WithSeed(7)},
-	)
-	if fOK || pOK || stOK.Checks != 30 {
-		t.Fatalf("SingleFault Apply draws/discards unexpectedly failed: failed=%v panicked=%v stats=%+v diag=%s",
-			fOK, pOK, stOK, dOK)
+	if stOK := expectCheckPass(t, baseTemp, "SingleFault_ApplyDrawsAllowed", applyDrawProp, assay.WithChecks(30), assay.WithSeed(7)); stOK.Checks != 30 {
+		t.Fatalf("SingleFault Apply draws/discards Checks = %d, want 30", stOK.Checks)
 	}
 }
 
@@ -833,11 +602,11 @@ func TestPublicRunnerEntrypointTestingTScopeAndTypedNilPreconditions(t *testing.
 		if stats.Checks != 3 {
 			st.Fatalf("first Check Checks = %d, want 3", stats.Checks)
 		}
-		assertAssayPanics(t, "second Check on live *testing.T", func() {
+		assertPrefixedPanic(t, "assay: ", "second Check on live *testing.T", func() {
 			assay.Check(st, noopProp, assay.WithChecks(3), assay.WithSeed(1), assay.WithEnv(nil))
 		}, "assay: Check called more than once on", "wrap each Check in its own t.Run subtest")
 
-		assertAssayPanics(t, "second Check on live *testing.T with malformed env", func() {
+		assertPrefixedPanic(t, "assay: ", "second Check on live *testing.T with malformed env", func() {
 			assay.Check(st, noopProp, assay.WithEnv(func(key string) (string, bool) {
 				if key == "ASSAY_CHECKS" || key == "ASSAY_REPLAY" {
 					return "malformed", true
@@ -852,7 +621,7 @@ func TestPublicRunnerEntrypointTestingTScopeAndTypedNilPreconditions(t *testing.
 	t.Run("completed-scope", func(st *testing.T) {
 		doneST = st
 	})
-	assertAssayPanics(t, "Check on completed *testing.T", func() {
+	assertPrefixedPanic(t, "assay: ", "Check on completed *testing.T", func() {
 		assay.Check(doneST, noopProp, assay.WithChecks(1), assay.WithEnv(nil))
 	}, "assay: Check called on completed or tearing-down *testing.T")
 
@@ -871,10 +640,10 @@ func TestPublicRunnerEntrypointTestingTScopeAndTypedNilPreconditions(t *testing.
 	}
 	intGen := assay.Range(0, 10)
 	for _, tc := range typedNilTBs {
-		assertAssayPanics(t, "Check "+tc.name, func() {
+		assertPrefixedPanic(t, "assay: ", "Check "+tc.name, func() {
 			assay.Check(tc.tb, noopProp)
 		}, "assay: Check requires non-nil TB")
-		assertAssayPanics(t, "AssertShrinks "+tc.name, func() {
+		assertPrefixedPanic(t, "assay: ", "AssertShrinks "+tc.name, func() {
 			assay.AssertShrinks(
 				tc.tb,
 				intGen,
