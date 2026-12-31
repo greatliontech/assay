@@ -1099,6 +1099,78 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 		},
 	)
 
+	// 1c. DifferentialErr with ErrAs[*testCoordErr]: valid structured error coordinate agreement
+	//     + 5 single-axiom negative controls (coordinate mismatch, SUT non-matching error,
+	//     both SUT and Ref non-matching error failing closed, and typed-nil pointer failing closed).
+	refCoordOracle := law.PureErr(func(x int) (int, error) {
+		if x < 0 {
+			return 0, &testCoordErr{Kind: "neg", Path: "/num", Offset: x}
+		}
+		return x * 2, nil
+	})
+	verifyLawDuality(t, "DifferentialErr_ErrAs",
+		law.DifferentialErr(inGen, law.PureErr(func(x int) (int, error) {
+			if x < 0 {
+				return -1, fmt.Errorf("sut wrap: %w", &testCoordErr{Kind: "neg", Path: "/num", Offset: x})
+			}
+			return x + x, nil
+		}), refCoordOracle, law.Equal[int](), testCoordErrDiff()),
+		[]lawAxiomFault{
+			{
+				axiom: "error-presence-agreement",
+				prop: law.DifferentialErr(inGen, law.PureErr(func(x int) (int, error) {
+					return x * 2, nil
+				}), refCoordOracle, law.Equal[int](), testCoordErrDiff()),
+				wantSubstring: "error presence mismatch:",
+			},
+			{
+				axiom: "structured-coordinate-agreement",
+				prop: law.DifferentialErr(inGen, law.PureErr(func(x int) (int, error) {
+					if x < 0 {
+						return 0, &testCoordErr{Kind: "neg", Path: "/num", Offset: x - 1}
+					}
+					return x * 2, nil
+				}), refCoordOracle, law.Equal[int](), testCoordErrDiff()),
+				wantSubstring: "DifferentialErr: error mismatch",
+			},
+			{
+				axiom: "sut-error-type-matches-target",
+				prop: law.DifferentialErr(inGen, law.PureErr(func(x int) (int, error) {
+					if x < 0 {
+						return 0, errUnclassifiedSUT
+					}
+					return x * 2, nil
+				}), refCoordOracle, law.Equal[int](), testCoordErrDiff()),
+				wantSubstring: "does not match target type",
+			},
+			{
+				axiom: "both-unmatched-errors-fail-closed",
+				prop: law.DifferentialErr(inGen, law.PureErr(func(x int) (int, error) {
+					if x < 0 {
+						return 0, errUnclassifiedSUT
+					}
+					return x * 2, nil
+				}), law.PureErr(func(x int) (int, error) {
+					if x < 0 {
+						return 0, errUnclassifiedSUT
+					}
+					return x * 2, nil
+				}), law.Equal[int](), testCoordErrDiff()),
+				wantSubstring: "does not match target type",
+			},
+			{
+				axiom: "typed-nil-target-fails-closed",
+				prop: law.DifferentialErr(inGen, law.PureErr(func(x int) (int, error) {
+					if x < 0 {
+						return 0, error((*testCoordErr)(nil))
+					}
+					return x * 2, nil
+				}), refCoordOracle, law.Equal[int](), testCoordErrDiff()),
+				wantSubstring: "nil target:",
+			},
+		},
+	)
+
 	// 2. TotalOrder (with diff != nil) and TotalOrder preorder (with diff == nil):
 	smallDom := assay.Sample(0, 1, 2)
 	stdIntCmp := func(a, b int) int {
@@ -1511,6 +1583,142 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 			{
 				axiom:         "dynamic-post-coordinate-check",
 				prop:          law.SingleFault(winGen, evalStructured("wrong_field"), nil, law.ErrTarget(), structuredFaults),
+				wantSubstring: "Post(",
+			},
+		},
+		assay.WithChecks(50),
+		assay.WithSeed(19),
+	)
+
+	// 7a3. SingleFault with ErrAs[*testCoordErr] and PureFaultFn + static PureFault:
+	//      baseline-derived dynamic target coordinates, dynamic WantFn clean-baseline refusal,
+	//      formatted dynamic want on clean match, ErrAs fail-closed non-matching and typed-nil checks,
+	//      and optional Post invariant check.
+	var errZeroLimitCoord error = &testCoordErr{Kind: "non-positive-limit", Path: "window.limit", Offset: 0}
+	evalWindowCoord := law.Pure(func(w boundedWindow) error {
+		if w.Lo < 0 {
+			return fmt.Errorf("window: %w", &testCoordErr{Kind: "negative-lo", Path: "window.lo", Offset: w.Lo})
+		}
+		if w.Lo > w.Hi {
+			return fmt.Errorf("window: %w", &testCoordErr{Kind: "inverted-bounds", Path: fmt.Sprintf("hi=%d", w.Hi), Offset: w.Lo})
+		}
+		if w.Limit <= 0 {
+			return fmt.Errorf("window: %w", errZeroLimitCoord)
+		}
+		return nil
+	})
+	windowCoordFaults := []law.Fault[boundedWindow, error]{
+		law.PureFaultFn(
+			"neg-lo",
+			func(w boundedWindow) boundedWindow {
+				w.Lo = -1 - w.Limit
+				return w
+			},
+			func(_, faulted boundedWindow) error {
+				return &testCoordErr{Kind: "negative-lo", Path: "window.lo", Offset: faulted.Lo}
+			},
+		),
+		law.PureFaultFn(
+			"inverted",
+			func(w boundedWindow) boundedWindow {
+				w.Lo = w.Hi + 1
+				return w
+			},
+			func(base, faulted boundedWindow) error {
+				return &testCoordErr{Kind: "inverted-bounds", Path: fmt.Sprintf("hi=%d", base.Hi), Offset: faulted.Lo}
+			},
+		).When(func(w boundedWindow) bool {
+			return w.Hi >= 0
+		}).Check(func(base, faulted boundedWindow, _ error) string {
+			if faulted.Lo != base.Hi+1 {
+				return "unexpected faulted lo"
+			}
+			return ""
+		}),
+		law.PureFault("zero-limit", errZeroLimitCoord, func(w boundedWindow) boundedWindow {
+			w.Limit = 0
+			return w
+		}),
+	}
+	verifyLawDuality(t, "SingleFault_ErrAsAndPureFaultFn",
+		law.SingleFault(winGen, evalWindowCoord, nil, testCoordErrDiff(), windowCoordFaults),
+		[]lawAxiomFault{
+			{
+				axiom: "baseline-clean",
+				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) error {
+					if w.Hi >= 2 {
+						return errZeroLimitCoord
+					}
+					return evalWindowCoord(nil, w)
+				}), nil, testCoordErrDiff(), windowCoordFaults),
+				wantSubstring: "SingleFault: baseline eval",
+			},
+			{
+				axiom: "dynamic-wantfn-distinct-from-clean",
+				prop: law.SingleFault(winGen, evalWindowCoord, nil, testCoordErrDiff(), []law.Fault[boundedWindow, error]{
+					windowCoordFaults[0],
+					law.PureFaultFn(
+						"clean-returning-wantfn",
+						func(w boundedWindow) boundedWindow {
+							w.Lo = -99
+							return w
+						},
+						func(_, _ boundedWindow) error {
+							return nil
+						},
+					),
+				}),
+				wantSubstring: "WantFn(",
+			},
+			{
+				axiom: "fault-refused-formats-dynamic-want",
+				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) error {
+					if w.Lo < 0 {
+						return nil
+					}
+					return evalWindowCoord(nil, w)
+				}), nil, testCoordErrDiff(), windowCoordFaults),
+				wantSubstring: `matched clean baseline nil, want &law_test.testCoordErr{Kind: "negative-lo"`,
+			},
+			{
+				axiom: "dynamic-coordinate-agreement",
+				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) error {
+					if w.Lo > w.Hi {
+						return &testCoordErr{Kind: "inverted-bounds", Path: fmt.Sprintf("hi=%d", w.Hi), Offset: w.Hi}
+					}
+					return evalWindowCoord(nil, w)
+				}), nil, testCoordErrDiff(), windowCoordFaults),
+				wantSubstring: "outcome mismatch:",
+			},
+			{
+				axiom: "erras-rejects-unrelated-sentinel",
+				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) error {
+					if w.Lo < 0 {
+						return errWinNegative
+					}
+					return evalWindowCoord(nil, w)
+				}), nil, testCoordErrDiff(), windowCoordFaults),
+				wantSubstring: "does not match target type",
+			},
+			{
+				axiom: "erras-rejects-typed-nil-pointer",
+				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) error {
+					if w.Lo < 0 {
+						return error((*testCoordErr)(nil))
+					}
+					return evalWindowCoord(nil, w)
+				}), nil, testCoordErrDiff(), windowCoordFaults),
+				wantSubstring: "nil target:",
+			},
+			{
+				axiom: "post-invariant-after-wantfn",
+				prop: law.SingleFault(winGen, evalWindowCoord, nil, testCoordErrDiff(), []law.Fault[boundedWindow, error]{
+					windowCoordFaults[0],
+					windowCoordFaults[1].Check(func(_, _ boundedWindow, _ error) string {
+						return "post-hook-rejected"
+					}),
+					windowCoordFaults[2],
+				}),
 				wantSubstring: "Post(",
 			},
 		},

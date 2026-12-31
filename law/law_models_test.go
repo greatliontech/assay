@@ -463,6 +463,90 @@ type identFormatKey struct {
 	id int
 }
 
+type testCoordErr struct {
+	Kind   string
+	Path   string
+	Offset int
+}
+
+func (e *testCoordErr) Error() string {
+	return fmt.Sprintf("%s: %s:%d", e.Kind, e.Path, e.Offset)
+}
+
+func testCoordErrDiff() law.ErrDiff {
+	return law.ErrAs(func(got, want *testCoordErr) string {
+		if got == nil || want == nil {
+			panic("ErrAs must never invoke diff with nil pointer target")
+		}
+		return law.Equal[testCoordErr]()(*got, *want)
+	})
+}
+
+type valCoordErr struct {
+	Code string
+	Span [2]int
+}
+
+func (e valCoordErr) Error() string {
+	return fmt.Sprintf("%s[%d:%d]", e.Code, e.Span[0], e.Span[1])
+}
+
+type codedTargetErr interface {
+	error
+	code() int
+}
+
+type ptrCodedTargetErr struct {
+	c   int
+	msg string
+}
+
+func (e *ptrCodedTargetErr) Error() string { return e.msg }
+func (e *ptrCodedTargetErr) code() int     { return e.c }
+
+type valCodedTargetErr struct {
+	c   int
+	msg string
+}
+
+func (e valCodedTargetErr) Error() string { return e.msg }
+func (e valCodedTargetErr) code() int     { return e.c }
+
+type nilTargetAsErr struct{}
+
+func (nilTargetAsErr) Error() string { return "custom-as-nil-target" }
+func (nilTargetAsErr) As(target any) bool {
+	p, ok := target.(*codedTargetErr)
+	if !ok {
+		return false
+	}
+	*p = nil
+	return true
+}
+
+type silentTypedNilWrapErr struct {
+	cause error
+}
+
+func (silentTypedNilWrapErr) Error() string   { return "silent-typed-nil-wrapper" }
+func (w silentTypedNilWrapErr) Unwrap() error { return w.cause }
+
+type (
+	chanTargetErr  chan string
+	funcTargetErr  func() string
+	mapTargetErr   map[string]string
+	sliceTargetErr []string
+)
+
+func (chanTargetErr) Error() string  { return "chan-err" }
+func (chanTargetErr) code() int      { return 701 }
+func (funcTargetErr) Error() string  { return "func-err" }
+func (funcTargetErr) code() int      { return 702 }
+func (mapTargetErr) Error() string   { return "map-err" }
+func (mapTargetErr) code() int       { return 703 }
+func (sliceTargetErr) Error() string { return "slice-err" }
+func (sliceTargetErr) code() int     { return 704 }
+
 func TestDiffAndErrDiffBuiltInConstructorsDuality(t *testing.T) {
 	// 1. Equal[V comparable]()
 	auditDiffDuality(t, "Equal[int]", law.Equal[int](),
@@ -1119,6 +1203,193 @@ func TestDiffAndErrDiffBuiltInConstructorsDuality(t *testing.T) {
 	if msg := et(wrapA, errors.Join(sentA, sentB)); !strings.Contains(msg, "does not match target sentinel-B") {
 		t.Fatalf("ErrTarget partial conjunction miss = %q, want missed sentinel-B", msg)
 	}
+
+	// 12. ErrAs[E error](diff Diff[E]) across pointer structured errors, value-struct errors,
+	//     and interface error targets (including fail-closed non-matching and typed-nil targets).
+	coordDiff := testCoordErrDiff()
+	cA := &testCoordErr{Kind: "range", Path: "/api/v1", Offset: 12}
+	cACopy := &testCoordErr{Kind: "range", Path: "/api/v1", Offset: 12}
+	cWrap := fmt.Errorf("request failed: %w", &testCoordErr{Kind: "range", Path: "/api/v1", Offset: 12})
+	cJoin := errors.Join(e1, &testCoordErr{Kind: "range", Path: "/api/v1", Offset: 12})
+	cKindMis := &testCoordErr{Kind: "syntax", Path: "/api/v1", Offset: 12}
+	cPathMis := &testCoordErr{Kind: "range", Path: "/api/v2", Offset: 12}
+	cOffMis := &testCoordErr{Kind: "range", Path: "/api/v1", Offset: 99}
+	var typedNilCoord error = (*testCoordErr)(nil)
+	wrappedTypedNilCoord := silentTypedNilWrapErr{cause: typedNilCoord}
+
+	auditDiffDuality(t, "ErrAs[*testCoordErr]", coordDiff,
+		[][2]error{
+			{nil, nil},
+			{cA, cACopy},
+			{cWrap, cA},
+			{cA, cWrap},
+			{cJoin, cA},
+		},
+		[][2]error{
+			{nil, cA},
+			{cA, nil},
+			{cA, cKindMis},
+			{cA, cPathMis},
+			{cA, cOffMis},
+			{e1, cA},
+			{cA, e1},
+			{e1, e2},
+			{e1, e1},
+			{typedNilCoord, cA},
+			{cA, typedNilCoord},
+			{typedNilCoord, typedNilCoord},
+			{wrappedTypedNilCoord, cA},
+			{cA, wrappedTypedNilCoord},
+		},
+	)
+	for _, diagTC := range []struct {
+		name      string
+		got, want error
+		wantSub   string
+	}{
+		{"nil-vs-non-nil", nil, cA, "error presence mismatch:"},
+		{"non-nil-vs-nil", cA, nil, "error presence mismatch:"},
+		{"want-non-matching", cA, e1, "want *errors.errorString (e1) does not match target type"},
+		{"both-non-matching", e2, e1, "want *errors.errorString (e1) does not match target type"},
+		{"got-non-matching", e1, cA, "got *errors.errorString (e1) does not match target type"},
+		{"want-typed-nil", cA, typedNilCoord, "nil target: want *law_test.testCoordErr resolved to nil *law_test.testCoordErr"},
+		{"both-typed-nil", typedNilCoord, typedNilCoord, "nil target: want *law_test.testCoordErr resolved to nil *law_test.testCoordErr"},
+		{"got-typed-nil", typedNilCoord, cA, "nil target: got *law_test.testCoordErr resolved to nil *law_test.testCoordErr"},
+		{"got-wrapped-typed-nil", wrappedTypedNilCoord, cA, "nil target: got law_test.silentTypedNilWrapErr resolved to nil *law_test.testCoordErr"},
+	} {
+		if msg := coordDiff(diagTC.got, diagTC.want); !strings.Contains(msg, diagTC.wantSub) {
+			t.Fatalf("ErrAs[*testCoordErr] %s = %q, want substring %q", diagTC.name, msg, diagTC.wantSub)
+		}
+	}
+
+	valErrDiff := law.ErrAs(law.Equal[valCoordErr]())
+	vA := valCoordErr{Code: "E_SPAN", Span: [2]int{4, 18}}
+	vWrap := fmt.Errorf("parse: %w", vA)
+	vMis := valCoordErr{Code: "E_SPAN", Span: [2]int{4, 19}}
+	auditDiffDuality(t, "ErrAs[valCoordErr]", valErrDiff,
+		[][2]error{
+			{nil, nil},
+			{vA, vA},
+			{vWrap, vA},
+			{vA, vWrap},
+			{valCoordErr{}, valCoordErr{}},
+		},
+		[][2]error{
+			{nil, vA},
+			{vA, nil},
+			{vA, vMis},
+			{e1, vA},
+			{vA, e1},
+			{e1, valCoordErr{}},
+			{valCoordErr{}, e1},
+			{e1, e1},
+		},
+	)
+
+	// Precomputed canBeNil == false on value-struct E performs zero isNilErrorTarget boxing
+	// or reflection on comparison (allocating strictly the 2 target boxes for errors.As).
+	boxedValGot := error(vA)
+	boxedValWant := error(vA)
+	if allocs := testing.AllocsPerRun(50, func() {
+		if d := valErrDiff(boxedValGot, boxedValWant); d != "" {
+			t.Fatal(d)
+		}
+	}); allocs != 2 {
+		t.Fatalf("ErrAs[valCoordErr] allocs = %.1f, want exact 2 (zero extra interface boxing or reflection)", allocs)
+	}
+
+	dirValErrDiff := law.ErrAs(func(got, want valCoordErr) string {
+		if strings.HasPrefix(got.Code, want.Code) && got.Span == want.Span {
+			return ""
+		}
+		return fmt.Sprintf("got %v, want prefix %v", got, want)
+	})
+	if d := dirValErrDiff(valCoordErr{Code: "E_SYNTAX_EOF", Span: [2]int{1, 2}}, valCoordErr{Code: "E_SYNTAX", Span: [2]int{1, 2}}); d != "" {
+		t.Fatalf("ErrAs directional forward unexpected mismatch: %q", d)
+	}
+	if d := dirValErrDiff(valCoordErr{Code: "E_SYNTAX", Span: [2]int{1, 2}}, valCoordErr{Code: "E_SYNTAX_EOF", Span: [2]int{1, 2}}); d == "" {
+		t.Fatalf("ErrAs directional reverse silently matched")
+	}
+
+	ifaceErrDiff := law.ErrAs(func(got, want codedTargetErr) string {
+		if got == nil || want == nil {
+			panic("ErrAs must never invoke diff with nil interface target")
+		}
+		return law.Equal[int]()(got.code(), want.code())
+	})
+	var typedNilCodedPtr error = (*ptrCodedTargetErr)(nil)
+	wrappedTypedNilCodedPtr := silentTypedNilWrapErr{cause: typedNilCodedPtr}
+	auditDiffDuality(t, "ErrAs[codedTargetErr]", ifaceErrDiff,
+		[][2]error{
+			{nil, nil},
+			{&ptrCodedTargetErr{c: 404, msg: "not found a"}, &ptrCodedTargetErr{c: 404, msg: "not found b"}},
+			{valCodedTargetErr{c: 404, msg: "val a"}, &ptrCodedTargetErr{c: 404, msg: "ptr b"}},
+			{fmt.Errorf("wrap: %w", valCodedTargetErr{c: 201, msg: "created"}), valCodedTargetErr{c: 201, msg: "want"}},
+		},
+		[][2]error{
+			{nil, valCodedTargetErr{c: 200}},
+			{valCodedTargetErr{c: 200}, nil},
+			{&ptrCodedTargetErr{c: 404, msg: "nf"}, &ptrCodedTargetErr{c: 500, msg: "se"}},
+			{valCodedTargetErr{c: 400, msg: "bad"}, valCodedTargetErr{c: 403, msg: "forbid"}},
+			{e1, valCodedTargetErr{c: 200}},
+			{valCodedTargetErr{c: 200}, e1},
+			{e1, e1},
+			{typedNilCodedPtr, valCodedTargetErr{c: 200}},
+			{valCodedTargetErr{c: 200}, typedNilCodedPtr},
+			{typedNilCodedPtr, typedNilCodedPtr},
+			{wrappedTypedNilCodedPtr, valCodedTargetErr{c: 200}},
+			{valCodedTargetErr{c: 200}, wrappedTypedNilCodedPtr},
+			{nilTargetAsErr{}, valCodedTargetErr{c: 200}},
+			{valCodedTargetErr{c: 200}, nilTargetAsErr{}},
+			{nilTargetAsErr{}, nilTargetAsErr{}},
+			{error(chanTargetErr(nil)), valCodedTargetErr{c: 701}},
+			{error(funcTargetErr(nil)), valCodedTargetErr{c: 702}},
+			{error(mapTargetErr(nil)), valCodedTargetErr{c: 703}},
+			{error(sliceTargetErr(nil)), valCodedTargetErr{c: 704}},
+		},
+	)
+
+	// Verify all remaining nilable error kinds (Chan, Func, Map, Slice) fail closed on typed-nil E.
+	chErrA := make(chanTargetErr)
+	auditDiffDuality(t, "ErrAs[chanTargetErr]", law.ErrAs(func(got, want chanTargetErr) string {
+		if got == nil || want == nil {
+			panic("ErrAs[chanTargetErr] leaked nil chan")
+		}
+		return law.Equal[chanTargetErr]()(got, want)
+	}),
+		[][2]error{{nil, nil}, {chErrA, chErrA}},
+		[][2]error{{error(chanTargetErr(nil)), chErrA}, {chErrA, error(chanTargetErr(nil))}},
+	)
+	fnErrA := funcTargetErr(func() string { return "a" })
+	auditDiffDuality(t, "ErrAs[funcTargetErr]", law.ErrAs(func(got, want funcTargetErr) string {
+		if got == nil || want == nil {
+			panic("ErrAs[funcTargetErr] leaked nil func")
+		}
+		return law.Equal[string]()(got(), want())
+	}),
+		[][2]error{{nil, nil}, {fnErrA, fnErrA}},
+		[][2]error{{error(funcTargetErr(nil)), fnErrA}, {fnErrA, error(funcTargetErr(nil))}},
+	)
+	mpErrA := mapTargetErr{"k": "v"}
+	auditDiffDuality(t, "ErrAs[mapTargetErr]", law.ErrAs(func(got, want mapTargetErr) string {
+		if got == nil || want == nil {
+			panic("ErrAs[mapTargetErr] leaked nil map")
+		}
+		return law.MapsEqual[string, string]()(got, want)
+	}),
+		[][2]error{{nil, nil}, {mpErrA, mapTargetErr{"k": "v"}}},
+		[][2]error{{error(mapTargetErr(nil)), mpErrA}, {mpErrA, error(mapTargetErr(nil))}},
+	)
+	slErrA := sliceTargetErr{"x"}
+	auditDiffDuality(t, "ErrAs[sliceTargetErr]", law.ErrAs(func(got, want sliceTargetErr) string {
+		if got == nil || want == nil {
+			panic("ErrAs[sliceTargetErr] leaked nil slice")
+		}
+		return law.SlicesEqual[string]()(got, want)
+	}),
+		[][2]error{{nil, nil}, {slErrA, sliceTargetErr{"x"}}},
+		[][2]error{{error(sliceTargetErr(nil)), slErrA}, {slErrA, error(sliceTargetErr(nil))}},
+	)
 }
 
 func TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels(t *testing.T) {
@@ -1856,6 +2127,58 @@ func TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels(t *testing.T) {
 			opts: []assay.Option{assay.MustExhaust(10)},
 		},
 		{
+			name: "SingleFault_WantFnAllDiffSitesDirectionalOrder",
+			prop: func() func(*assay.T) {
+				inTrial := false
+				p := law.SingleFault(
+					assay.Range(1, 3),
+					law.Pure(func(x int) string {
+						if x < 0 {
+							return "eval-fault"
+						}
+						return "eval-baseline"
+					}),
+					"clean-ref",
+					func(got, want string) string {
+						if !inTrial {
+							panic("SingleFault must not invoke diff at construction for WantFn != nil arm")
+						}
+						switch {
+						case got == "eval-baseline" && want == "clean-ref":
+							return ""
+						case got == "wantfn-arm" && want == "clean-ref":
+							return "wantfn-distinct-from-clean"
+						case got == "clean-ref" && want == "wantfn-arm":
+							return ""
+						case got == "eval-fault" && want == "clean-ref":
+							return "fault-distinct-from-clean"
+						case got == "clean-ref" && want == "eval-fault":
+							return ""
+						case got == "eval-fault" && want == "wantfn-arm":
+							return ""
+						default:
+							return fmt.Sprintf("wrong SingleFault WantFn diff order: got=%q want=%q", got, want)
+						}
+					},
+					[]law.Fault[int, string]{
+						law.PureFaultFn(
+							"negate-dyn",
+							func(x int) int { return -x },
+							func(base, faulted int) string {
+								if faulted != -base {
+									return "bad-coords"
+								}
+								return "wantfn-arm"
+							},
+						),
+					},
+				)
+				inTrial = true
+				return p
+			}(),
+			opts: []assay.Option{assay.MustExhaust(10)},
+		},
+		{
 			name: "BijectionCanonical_AllFourDiffSitesDirectionalOrder",
 			prop: dirBijCanonicalProp,
 			opts: []assay.Option{assay.WithChecks(3)},
@@ -2521,21 +2844,28 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 		}
 	}
 
-	// 11. Distinct failure-site verdicts (outcome mismatch, clean-baseline match, and Fault.Post)
-	//     stay isolated from one another across shrinking at baseline = 12.
+	// 11. Distinct failure-site verdicts (outcome mismatch, clean-baseline match, WantFn clean-baseline match,
+	//     and Fault.Post) stay isolated from one another across shrinking at baseline = 12.
 	for _, vtc := range []struct {
 		name        string
+		wantFn      func(base, faulted int) string
 		evalFaulted func(v int) string
 		post        func(base, faulted int, got string) string
 		wantVerdict string
 	}{
 		{
 			name: "SingleFault_VerdictPreservedMismatch",
+			wantFn: func(base, _ int) string {
+				if base >= 8 && base < 12 {
+					return "OK"
+				}
+				return "E_WANT"
+			},
 			evalFaulted: func(v int) string {
 				if v >= 12 {
 					return "E_WRONG"
 				}
-				if v >= 5 {
+				if v >= 5 && v < 8 {
 					return "OK"
 				}
 				return "E_WANT"
@@ -2544,11 +2874,17 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 		},
 		{
 			name: "SingleFault_VerdictPreservedCleanMatch",
+			wantFn: func(base, _ int) string {
+				if base >= 8 && base < 12 {
+					return "OK"
+				}
+				return "E_WANT"
+			},
 			evalFaulted: func(v int) string {
 				if v >= 12 {
 					return "OK"
 				}
-				if v >= 5 {
+				if v >= 5 && v < 8 {
 					return "E_WRONG"
 				}
 				return "E_WANT"
@@ -2556,15 +2892,40 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 			wantVerdict: "matched clean baseline",
 		},
 		{
+			name: "SingleFault_VerdictPreservedWantFnClean",
+			wantFn: func(base, _ int) string {
+				if base >= 12 {
+					return "OK"
+				}
+				return "E_WANT"
+			},
+			evalFaulted: func(v int) string {
+				if v >= 6 && v < 12 {
+					return "E_WRONG"
+				}
+				if v >= 3 && v < 6 {
+					return "OK"
+				}
+				return "E_WANT"
+			},
+			wantVerdict: `WantFn(12, -13) returned "OK" matching clean baseline "OK"`,
+		},
+		{
 			name: "SingleFault_VerdictPreservedPost",
+			wantFn: func(base, _ int) string {
+				if base >= 9 && base < 12 {
+					return "OK"
+				}
+				return "E_WANT"
+			},
 			evalFaulted: func(v int) string {
 				if v >= 12 {
 					return "E_WANT"
 				}
-				if v >= 6 {
+				if v >= 6 && v < 9 {
 					return "E_WRONG"
 				}
-				if v >= 3 {
+				if v >= 3 && v < 6 {
 					return "OK"
 				}
 				return "E_WANT"
@@ -2597,8 +2958,15 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 			"OK",
 			law.Equal[string](),
 			[]law.Fault[int, string]{
-				law.PureFault("fault-verdict", "E_WANT", func(v int) int {
+				law.PureFaultFn("fault-verdict", func(v int) int {
 					return -(v + 1)
+				}, func(base, faulted int) string {
+					mu.Lock()
+					if base >= 12 {
+						hitHigh = true
+					}
+					mu.Unlock()
+					return vtc.wantFn(base, faulted)
 				}).Check(vtc.post),
 			},
 		)
@@ -2717,5 +3085,180 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 	)
 	if stRep60.Labels["arm-47"] != 1 {
 		t.Fatalf("60-arm ASSAY_REPLAY labels = %+v, want arm-47=1", stRep60.Labels)
+	}
+
+	// 13. Mixed static PureFault (Want) + dynamic PureFaultFn (WantFn) + draw-bearing Fault{Apply, WantFn}
+	//     table paired with ErrAs[*testCoordErr], WantFn precedence over Want, dynamic Want formatting
+	//     when eval matches clean, WantFn-returning-clean pre-eval refusal, shrinking, and ASSAY_REPLAY.
+	type sourceSpec struct {
+		Path string
+		Line int
+	}
+	specGen := assay.Custom(func(at *assay.T) sourceSpec {
+		return sourceSpec{
+			Path: "/" + assay.String(1, 6, assay.Alphabet("abc")).Draw(at, "seg"),
+			Line: assay.Range(1, 20).Draw(at, "line"),
+		}
+	})
+	var errStaticEmptyPath error = &testCoordErr{Kind: "empty-path", Path: "", Offset: 0}
+	validateSourceSpec := func(s sourceSpec) error {
+		if s.Path == "" {
+			return fmt.Errorf("validate: %w", errStaticEmptyPath)
+		}
+		if s.Line <= 0 {
+			return fmt.Errorf("validate: %w", &testCoordErr{Kind: "bad-line", Path: s.Path, Offset: s.Line})
+		}
+		return nil
+	}
+	mixedCoordFaults := []law.Fault[sourceSpec, error]{
+		law.PureFault("static-empty-path", errStaticEmptyPath, func(s sourceSpec) sourceSpec {
+			s.Path = ""
+			return s
+		}),
+		law.PureFaultFn(
+			"pure-negated-line",
+			func(s sourceSpec) sourceSpec {
+				s.Line = -s.Line
+				return s
+			},
+			func(base, faulted sourceSpec) error {
+				return &testCoordErr{Kind: "bad-line", Path: base.Path, Offset: faulted.Line}
+			},
+		),
+		{
+			Name: "drawn-line-underflow",
+			Pre:  func(s sourceSpec) bool { return s.Line >= 2 },
+			Apply: func(at *assay.T, s sourceSpec) sourceSpec {
+				delta := assay.Range(0, 5).Draw(at, "delta")
+				s.Line = -delta
+				return s
+			},
+			// Set stale static Want alongside WantFn to prove WantFn takes precedence when non-nil.
+			Want: &testCoordErr{Kind: "stale-static-want", Path: "/stale", Offset: 999},
+			WantFn: func(base, faulted sourceSpec) error {
+				return &testCoordErr{Kind: "bad-line", Path: base.Path, Offset: faulted.Line}
+			},
+		},
+	}
+
+	mixedValidProp := law.SingleFault(specGen, law.Pure(validateSourceSpec), nil, testCoordErrDiff(), mixedCoordFaults)
+	for _, mode := range []struct {
+		name string
+		opts []assay.Option
+	}{
+		{"Auto", []assay.Option{assay.WithChecks(30), assay.WithSeed(11)}},
+		{"WithSwarm", []assay.Option{assay.WithSwarm(), assay.WithChecks(30), assay.WithSeed(11)}},
+	} {
+		stMixed := expectCheckPass(t, baseTemp, "SingleFault_MixedWantAndWantFn_"+mode.name, mixedValidProp, mode.opts...)
+		if len(stMixed.Labels) != 3 {
+			t.Fatalf("mixed Want/WantFn (%s) reached labels = %+v, want 3 arms", mode.name, stMixed.Labels)
+		}
+	}
+
+	// Dynamic WantFn returning clean fails immediately with its distinct verdict even when
+	// eval(faulted) would have panicked or returned a non-clean error.
+	evalCalledAfterCleanWantFn := false
+	expectCheckFail(
+		t,
+		baseTemp,
+		"SingleFault_DynamicWantFnReturningCleanStopsBeforeFaultedEval",
+		law.SingleFault(
+			assay.Range(1, 5),
+			law.Pure(func(v int) error {
+				if v < 0 {
+					evalCalledAfterCleanWantFn = true
+					return &testCoordErr{Kind: "non-clean", Path: "/x", Offset: v}
+				}
+				return nil
+			}),
+			nil,
+			testCoordErrDiff(),
+			[]law.Fault[int, error]{
+				law.PureFaultFn(
+					"accidental-clean-wantfn",
+					func(v int) int { return -v },
+					func(_, _ int) error { return nil },
+				),
+			},
+		),
+		[]assay.Option{assay.WithChecks(5), assay.WithShrinkTrials(0)},
+		"SingleFault (accidental-clean-wantfn): WantFn(",
+		"returned nil matching clean baseline nil",
+	)
+	if evalCalledAfterCleanWantFn {
+		t.Fatalf("SingleFault invoked faulted eval after WantFn returned clean baseline")
+	}
+
+	// When eval(faulted) wrongly matches clean on a PureFaultFn arm, the diagnostic formats
+	// the resolved dynamic want value rather than zero f.Want (<nil>).
+	expectCheckFail(
+		t,
+		baseTemp,
+		"SingleFault_CleanMatchDiagnosticFormatsResolvedWantFnTarget",
+		law.SingleFault(
+			assay.Just(sourceSpec{Path: "/cfg", Line: 7}),
+			law.Pure(func(sourceSpec) error { return nil }),
+			nil,
+			testCoordErrDiff(),
+			[]law.Fault[sourceSpec, error]{
+				law.PureFaultFn(
+					"negate-line",
+					func(s sourceSpec) sourceSpec {
+						s.Line = -s.Line
+						return s
+					},
+					func(base, faulted sourceSpec) error {
+						return &testCoordErr{Kind: "bad-line", Path: base.Path, Offset: faulted.Line}
+					},
+				),
+			},
+		),
+		[]assay.Option{assay.WithChecks(1)},
+		`matched clean baseline nil, want &law_test.testCoordErr{Kind: "bad-line", Path: "/cfg", Offset: -7}`,
+	)
+
+	// Shrinking + ASSAY_REPLAY across a mixed PureFault + PureFaultFn + drawn Fault{Apply, WantFn} table.
+	const mixedReplayName = "TestSingleFaultMixedWantFnReplay/Subcase"
+	mixedShrinkProp := law.SingleFault(
+		specGen,
+		law.Pure(func(s sourceSpec) error {
+			if s.Path == "" {
+				return errStaticEmptyPath
+			}
+			if s.Line <= 0 {
+				// Bug: reports wrong Offset when Line <= -3 and len(Path) >= 3 ("/aa" or longer).
+				if s.Line <= -3 && len(s.Path) >= 3 {
+					return &testCoordErr{Kind: "bad-line", Path: s.Path, Offset: 0}
+				}
+				return &testCoordErr{Kind: "bad-line", Path: s.Path, Offset: s.Line}
+			}
+			return nil
+		}),
+		nil,
+		testCoordErrDiff(),
+		mixedCoordFaults,
+	)
+	_, dMixedShrink := expectCheckFail(
+		t,
+		baseTemp,
+		mixedReplayName,
+		mixedShrinkProp,
+		[]assay.Option{assay.WithChecks(80), assay.WithSeed(19)},
+		`Path: "/aa", Line: 3`,
+		"Offset: 0",
+		"Offset: -3",
+	)
+	stMixedRep, _ := runExtractedReplayToken(
+		t,
+		baseTemp,
+		mixedReplayName,
+		dMixedShrink,
+		mixedShrinkProp,
+		`Path: "/aa", Line: 3`,
+		"Offset: 0",
+		"Offset: -3",
+	)
+	if stMixedRep.Checks != 1 {
+		t.Fatalf("mixed WantFn ASSAY_REPLAY Checks = %d, want 1", stMixedRep.Checks)
 	}
 }

@@ -18,7 +18,7 @@
 - **Targeted score maximization and Swarm subset masking**: Guides search toward higher non-`NaN` objective scores via `T.Target` and varies active branch and operation subsets per trial via `WithSwarm`.
 - **Native `testing.F` fuzzing bridge (`MakeFuzz`)**: Adapts any `func(*assay.T)` property into a deterministic `func(*testing.T, []byte)` fuzz target for `go test -fuzz`.
 - **Typed model-isolated state-machine testing (`NewDriver`)**: Constructs immutable state-machine drivers over `Op`, `OpOut`, `OpIn`, and `OpInOut` (with `WithRequireOpsReached` operation-coverage enforcement) where executors and `WithInvariant` checks never receive access to the mutable model pointer `*M`.
-- **Reusable codec, bijection, differential, algebraic, and single-fault law kits (`assay/law`)**: Verifies complete-frame and prefix-delimited codecs, typed in-memory domain bijections (`BijectionRoundTrip`, `BijectionCanonical`, `Bijection.Inverse`), draw-locked trial-scoped implementation-versus-reference equivalence (`Differential`, `DifferentialErr`, `Pure`, `Pure2`, `PureErr`), total orders, algebraic identities, and paired single-fault negative attribution (`Fault`, `PureFault`, `SingleFault`, `ErrTarget`).
+- **Reusable codec, bijection, differential, algebraic, and single-fault law kits (`assay/law`)**: Verifies complete-frame and prefix-delimited codecs, typed in-memory domain bijections (`BijectionRoundTrip`, `BijectionCanonical`, `Bijection.Inverse`), draw-locked trial-scoped implementation-versus-reference equivalence (`Differential`, `DifferentialErr`, `Pure`, `Pure2`, `PureErr`), total orders, algebraic identities, and paired single-fault negative attribution (`Fault`, `PureFault`, `PureFaultFn`, `SingleFault`, `ErrTarget`, `ErrAs`).
 - **`testing/synctest` bubble compatibility**: Performs zero ambient wall-clock reads and zero unsolicited filesystem reads, executing deterministically inside `testing/synctest` bubbles.
 
 ## Installation
@@ -363,7 +363,7 @@ func FuzzSplitHostPort(f *testing.F) {
 
 ### Codec, Bijection, Differential, Algebraic, and Single-Fault Laws
 
-Companion package `github.com/greatliontech/assay/law` provides ready-to-run `func(*assay.T)` properties backed by typed `Diff` (`ErrDiff = Diff[error]`, `SliceDiff`, `MapsEqual`, `MapDiff`, `ErrIs`, `ErrTarget`) comparison seams. It covers byte codecs, typed in-memory bijections (`BijectionRoundTrip`, `BijectionCanonical`, `Bijection.Inverse`), single-return and error-returning differential equivalence (`Differential`, `DifferentialErr`), order and algebraic identities, and paired single-fault negative attribution (`Fault`, `PureFault`, `SingleFault`, which automatically requires every declared fault arm to be reached via pre-draw `(*assay.T).RequireReached` and biases search toward unreached arms via `(*assay.T).HasReached`). Evaluator and operator callbacks receive the draw-locked trial-scoped `*assay.T` inside `(*assay.T).WithoutDraws` for `TempDir`, `Context`, `Cleanup`, and `TestingTB` lifecycle access, while `law.Pure`, `law.Pure2`, and `law.PureErr` adapt stateless functions with full type inference. No function in `assay/law` accepts `*testing.T` or creates `t.Run` subtests internally, so wrap each `assay.Check` call in its own `t.Run` subtest when grouping multiple laws in one test:
+Companion package `github.com/greatliontech/assay/law` provides ready-to-run `func(*assay.T)` properties backed by typed `Diff` (`ErrDiff = Diff[error]`, `SliceDiff`, `MapsEqual`, `MapDiff`, `ErrIs`, `ErrTarget`, `ErrAs`) comparison seams. It covers byte codecs, typed in-memory bijections (`BijectionRoundTrip`, `BijectionCanonical`, `Bijection.Inverse`), single-return and error-returning differential equivalence (`Differential`, `DifferentialErr`), order and algebraic identities, and paired single-fault negative attribution (`Fault`, `PureFault`, `PureFaultFn`, `SingleFault`, which automatically requires every declared fault arm to be reached via pre-draw `(*assay.T).RequireReached` and biases search 32:1 toward unreached arms via `(*assay.T).HasReached`, so expensive evaluators can group arms into one table or size `assay.WithChecks` modestly above `len(faults)`). Evaluator and operator callbacks receive the draw-locked trial-scoped `*assay.T` inside `(*assay.T).WithoutDraws` for `TempDir`, `Context`, `Cleanup`, and `TestingTB` lifecycle access, while `law.Pure`, `law.Pure2`, and `law.PureErr` adapt stateless functions with full type inference. No function in `assay/law` accepts `*testing.T` or creates `t.Run` subtests internally, so wrap each `assay.Check` call in its own `t.Run` subtest when grouping multiple laws in one test:
 
 ```go
 package wire_test
@@ -385,17 +385,18 @@ var (
 	errNegative    = errors.New("negative input")
 )
 
-type portRangeError struct {
+type endpointError struct {
+	kind error
 	host string
 	port int
 }
 
-func (e *portRangeError) Error() string {
-	return fmt.Sprintf("host %s: port %d out of range", e.host, e.port)
+func (e *endpointError) Error() string {
+	return fmt.Sprintf("host %s (port %d): %v", e.host, e.port, e.kind)
 }
 
-func (e *portRangeError) Is(target error) bool {
-	return target == errInvalidPort
+func (e *endpointError) Unwrap() error {
+	return e.kind
 }
 
 func TestCodecDifferentialAndAlgebraicLaws(t *testing.T) {
@@ -508,10 +509,10 @@ func TestCodecDifferentialAndAlgebraicLaws(t *testing.T) {
 		}
 		validateEndpoint := func(ep endpoint) error {
 			if ep.host == "" {
-				return errEmptyHost
+				return &endpointError{kind: errEmptyHost}
 			}
 			if ep.port < 1 || ep.port > 65535 {
-				return &portRangeError{host: ep.host, port: ep.port}
+				return &endpointError{kind: errInvalidPort, host: ep.host, port: ep.port}
 			}
 			return nil
 		}
@@ -521,6 +522,12 @@ func TestCodecDifferentialAndAlgebraicLaws(t *testing.T) {
 				port: assay.Range(1, 65535).Draw(t, "port"),
 			}
 		})
+		endpointErrDiff := law.ErrAs(func(got, want *endpointError) string {
+			if *got == *want {
+				return ""
+			}
+			return fmt.Sprintf("got %+v, want %+v", *got, *want)
+		})
 
 		assay.Check(
 			t,
@@ -528,26 +535,27 @@ func TestCodecDifferentialAndAlgebraicLaws(t *testing.T) {
 				endpointGen,
 				law.Pure(validateEndpoint),
 				nil,
-				law.ErrTarget(),
+				endpointErrDiff,
 				[]law.Fault[endpoint, error]{
-					law.PureFault("empty-host", errEmptyHost, func(ep endpoint) endpoint {
+					law.PureFault("empty-host", error(&endpointError{kind: errEmptyHost}), func(ep endpoint) endpoint {
 						ep.host = ""
 						return ep
 					}),
-					law.PureFault("negated-port", errInvalidPort, func(ep endpoint) endpoint {
-						ep.port = -ep.port
-						return ep
-					}).When(func(ep endpoint) bool {
+					law.PureFaultFn(
+						"negated-port",
+						func(ep endpoint) endpoint {
+							ep.port = -ep.port
+							return ep
+						},
+						func(base, faulted endpoint) error {
+							return &endpointError{kind: errInvalidPort, host: base.host, port: faulted.port}
+						},
+					).When(func(ep endpoint) bool {
 						return ep.port > 0
-					}).Check(func(base, faulted endpoint, got error) string {
-						var pe *portRangeError
-						if !errors.As(got, &pe) || pe.host != base.host || pe.port != faulted.port {
-							return fmt.Sprintf("got %v, want host=%q port=%d", got, base.host, faulted.port)
-						}
-						return ""
 					}),
 				},
 			),
+			assay.WithChecks(20),
 			assay.WithSwarm(),
 		)
 	})

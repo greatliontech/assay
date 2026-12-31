@@ -1626,9 +1626,9 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 	wantLawExports := []string{
 		"Associative", "Bijection", "BijectionCanonical", "BijectionRoundTrip", "BytesEqual", "Canonical", "Codec", "Commutative",
 		"DecodeNoPanic", "Diff", "Differential", "DifferentialErr", "Equal", "Equaler",
-		"ErrClass", "ErrDiff", "ErrIs", "ErrPresence", "ErrTarget", "Fault",
+		"ErrAs", "ErrClass", "ErrDiff", "ErrIs", "ErrPresence", "ErrTarget", "Fault",
 		"Idempotent", "JoinSemilattice", "MapDiff", "MapsEqual", "OrderPreserving", "PrefixCodec", "PrefixFree",
-		"Pure", "Pure2", "PureErr", "PureFault",
+		"Pure", "Pure2", "PureErr", "PureFault", "PureFaultFn",
 		"RoundTrip", "SingleFault", "SliceDiff", "SlicesEqual", "TotalOrder", "TrailingGarbageRefused",
 		"TruncatedRefused",
 	}
@@ -1799,6 +1799,7 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		{"Pre", types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", faultV)), types.NewTuple(types.NewVar(0, nil, "", types.Typ[types.Bool])), false)},
 		{"Apply", types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", assayTPtr), types.NewVar(0, nil, "", faultV)), types.NewTuple(types.NewVar(0, nil, "", faultV)), false)},
 		{"Want", faultR},
+		{"WantFn", types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", faultV), types.NewVar(0, nil, "", faultV)), types.NewTuple(types.NewVar(0, nil, "", faultR)), false)},
 		{"Post", types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", faultV), types.NewVar(0, nil, "", faultV), types.NewVar(0, nil, "", faultR)), types.NewTuple(types.NewVar(0, nil, "", types.Typ[types.String])), false)},
 	}); err != nil {
 		return err

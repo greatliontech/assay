@@ -31,6 +31,8 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 	sentCause := errors.New("shared-cause")
 	isDiff := law.ErrIs(sentErr, sentCause)
 	targetDiff := law.ErrTarget()
+	asPtrDiff := testCoordErrDiff()
+	asValDiff := law.ErrAs(law.Equal[valCoordErr]())
 	classDiff := law.ErrClass(func(err error) string { return err.Error() })
 
 	u16Bij := law.Bijection[uint16, [2]byte]{
@@ -119,6 +121,26 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 				},
 			},
 		)},
+		{"SingleFaultErrAsPureFaultFn", law.SingleFault(
+			assay.Range(0, 100),
+			law.Pure(func(v int) error {
+				if v < 0 {
+					return &testCoordErr{Kind: "underflow", Path: "/shared", Offset: v}
+				}
+				return nil
+			}),
+			nil,
+			asPtrDiff,
+			[]law.Fault[int, error]{
+				law.PureFaultFn(
+					"underflow-coord",
+					func(v int) int { return -1 - v },
+					func(_, faulted int) error {
+						return &testCoordErr{Kind: "underflow", Path: "/shared", Offset: faulted}
+					},
+				),
+			},
+		)},
 		{"SingleFaultSlice", law.SingleFault(
 			assay.Range(0, 100),
 			law.Pure(func(v int) []caseInsensitiveText {
@@ -189,6 +211,13 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 			if targetDiff(errors.Join(sentErr, sentCause), sentErr) != "" ||
 				targetDiff(sentErr, errors.Join(sentErr, sentCause)) == "" {
 				errCh <- "ErrTarget race mismatch"
+				return
+			}
+			if asPtrDiff(&testCoordErr{Kind: "k", Path: "p", Offset: 1}, &testCoordErr{Kind: "k", Path: "p", Offset: 1}) != "" ||
+				asPtrDiff(&testCoordErr{Kind: "k", Path: "p", Offset: 1}, sentErr) == "" ||
+				asValDiff(valCoordErr{Code: "C", Span: [2]int{1, 2}}, valCoordErr{Code: "C", Span: [2]int{1, 2}}) != "" ||
+				asValDiff(valCoordErr{Code: "C", Span: [2]int{1, 2}}, sentErr) == "" {
+				errCh <- "ErrAs race mismatch"
 				return
 			}
 			if classDiff(sentErr, sentErr) != "" || classDiff(sentErr, errors.New("other")) == "" {

@@ -117,6 +117,21 @@ func BenchmarkErrIsAndErrTarget(b *testing.B) {
 	runtime.KeepAlive(sink)
 }
 
+func BenchmarkErrAsPointerAndValue(b *testing.B) {
+	ptrDiff := testCoordErrDiff()
+	valDiff := law.ErrAs(law.Equal[valCoordErr]())
+	gotPtr := fmt.Errorf("op: %w", &testCoordErr{Kind: "range", Path: "/api/v1", Offset: 42})
+	wantPtr := error(&testCoordErr{Kind: "range", Path: "/api/v1", Offset: 42})
+	gotVal := error(valCoordErr{Code: "E_SPAN", Span: [2]int{4, 18}})
+	wantVal := error(valCoordErr{Code: "E_SPAN", Span: [2]int{4, 18}})
+	b.ReportAllocs()
+	var sink int
+	for b.Loop() {
+		sink ^= len(ptrDiff(gotPtr, wantPtr)) ^ len(valDiff(gotVal, wantVal))
+	}
+	runtime.KeepAlive(sink)
+}
+
 func BenchmarkSingleFault60Arms(b *testing.B) {
 	const numArms = 60
 	errCat := errors.New("cat")

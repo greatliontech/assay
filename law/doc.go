@@ -30,16 +30,18 @@
 //   - Error comparisons: [ErrPresence] for symmetric nilness agreement, [ErrIs]
 //     for symmetric nilness plus fail-closed [errors.Is] agreement across
 //     non-nil target sentinels, [ErrTarget] for directional target matching
-//     including [errors.Join] multi-sentinel conjunctions, and [ErrClass] for
-//     symmetric nilness plus equivalence under a classifier function.
+//     including [errors.Join] multi-sentinel conjunctions, [ErrAs] for
+//     fail-closed structured target extraction via [errors.As] under a typed
+//     [Diff], and [ErrClass] for symmetric nilness plus equivalence under a
+//     classifier function.
 //
 // Symmetric equivalence comparisons ([Equal], [BytesEqual], [SlicesEqual],
 // [MapsEqual], [ErrPresence], [ErrIs], [ErrClass], and symmetric [Equaler],
-// [SliceDiff], or [MapDiff] instances) are suitable for all laws including
-// algebraic laws ([TotalOrder], [Commutative], [Associative], and
-// [JoinSemilattice]). Directional matchers such as [ErrTarget] check got
-// against target specification want and are designed for [SingleFault],
-// [Differential], and [DifferentialErr].
+// [SliceDiff], [MapDiff], or [ErrAs] instances) are suitable for all laws
+// including algebraic laws ([TotalOrder], [Commutative], [Associative], and
+// [JoinSemilattice]). Directional matchers such as [ErrTarget] (or [ErrAs]
+// wrapping a directional [Diff]) check got against target specification want
+// and are designed for [SingleFault], [Differential], and [DifferentialErr].
 //
 // # Codec and Bijection Laws
 //
@@ -104,15 +106,22 @@
 //
 // [SingleFault] pairs valid-baseline agreement with targeted single-fault
 // attribution over a slice of [Fault] specifications (constructed directly or
-// via [PureFault] and refined with [Fault.When] and [Fault.Check]) for a
-// draw-locked trial-scoped evaluation function returning any outcome type R
-// compared against a clean baseline outcome under a [Diff]. Each trial
-// registers every declared fault name via [assay.T.RequireReached] in the
-// pre-draw prologue, verifies that a drawn baseline value matches the clean
-// outcome, discards via [assay.T.Discard] when no fault is eligible, biases
-// search selection toward unreached fault arms via [assay.T.HasReached], runs
-// the chosen fault mutation (which may draw fault parameters), records its name
-// via [assay.T.Event], and checks with distinct failure verdicts that the
-// faulted outcome differs from the clean baseline, matches Fault.Want, and
-// satisfies optional Fault.Post invariants.
+// via [PureFault] or [PureFaultFn] and refined with [Fault.When] and
+// [Fault.Check]) for a draw-locked trial-scoped evaluation function returning
+// any outcome type R compared against a clean baseline outcome under a [Diff].
+// Each trial registers every declared fault name via [assay.T.RequireReached]
+// in the pre-draw prologue, verifies that a drawn baseline value matches the
+// clean outcome, discards via [assay.T.Discard] when no fault is eligible,
+// biases search selection 32:1 toward unreached fault arms via
+// [assay.T.HasReached], runs the chosen fault mutation (which may draw fault
+// parameters), records its name via [assay.T.Event], resolves the expected
+// target outcome from static [Fault.Want] or dynamic [Fault.WantFn] inside
+// [assay.T.WithoutDraws], and checks with distinct failure verdicts that the
+// faulted outcome differs from the clean baseline, matches the resolved target
+// outcome, and satisfies optional [Fault.Post] invariants. Because each trial
+// runs two eval calls (one clean baseline and one chosen fault) with 32:1
+// unreached-arm bias, expensive compiler or workspace evaluators can group all
+// fault arms of one eval into a single [SingleFault] table or pass
+// [assay.WithChecks] sized modestly above len(faults) rather than running 100
+// default checks per small sub-table.
 package law

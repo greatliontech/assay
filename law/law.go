@@ -574,6 +574,68 @@ func ErrTarget() ErrDiff {
 	}
 }
 
+func isNilableErrorKind(k reflect.Kind) bool {
+	switch k {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		return true
+	default:
+		return false
+	}
+}
+
+func isNilErrorTarget(v any) bool {
+	if v == nil {
+		return true
+	}
+	switch rv := reflect.ValueOf(v); rv.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Map, reflect.Pointer, reflect.Slice:
+		return rv.IsNil()
+	default:
+		return false
+	}
+}
+
+// ErrAs returns an [ErrDiff] that enforces nilness agreement first without
+// invoking diff, extracts target error type E from both got and want via
+// [errors.As] when both are non-nil, fails closed with a non-empty diagnostic
+// without invoking diff if either error does not match E or resolves to a nil
+// or typed-nil E, and otherwise returns diff(gotE, wantE). ErrAs is symmetric
+// whenever diff is symmetric and directional whenever diff is directional.
+// ErrAs panics if diff is nil.
+func ErrAs[E error](diff Diff[E]) ErrDiff {
+	requireDiff("ErrAs", diff)
+	targetType := reflect.TypeFor[E]()
+	canBeNil := isNilableErrorKind(targetType.Kind())
+	return func(got, want error) string {
+		if d := errPresenceDiff(got, want); d != "" || got == nil {
+			return d
+		}
+		var gotE E
+		gotOK := errors.As(got, &gotE)
+		var wantE E
+		wantOK := errors.As(want, &wantE)
+		if !wantOK {
+			return fmt.Sprintf("errors.As(%s) mismatch: want %T (%v) does not match target type",
+				targetType, want, want)
+		}
+		if !gotOK {
+			return fmt.Sprintf("errors.As(%s) mismatch: got %T (%v) does not match target type",
+				targetType, got, got)
+		}
+		if canBeNil {
+			if isNilErrorTarget(wantE) {
+				return fmt.Sprintf("errors.As(%s) nil target: want %T resolved to nil %s",
+					targetType, want, targetType)
+			}
+			if isNilErrorTarget(gotE) {
+				return fmt.Sprintf("errors.As(%s) nil target: got %T resolved to nil %s",
+					targetType, got, targetType)
+			}
+		}
+		return diff(gotE, wantE)
+	}
+}
+
 // ErrClass returns a symmetric [ErrDiff] requiring nilness agreement first and
 // comparing classify(got) == classify(want) only when both errors are non-nil.
 // ErrClass formats classifier keys via [assay.FormatValue], never invokes
@@ -1325,15 +1387,17 @@ type Fault[V, R any] struct {
 	Pre func(V) bool
 	// Apply returns a faulted copy of a valid baseline value without mutating shared baseline state in place.
 	Apply func(*assay.T, V) V
-	// Want specifies the expected evaluation outcome compared against got via [Diff].
+	// Want specifies the static expected evaluation outcome compared against got via [Diff] when WantFn is nil.
 	Want R
-	// Post optionally checks dynamic baseline-dependent or fault-dependent invariants on got after Want matches, returning "" on success or a diagnostic message on mismatch.
+	// WantFn optionally computes the dynamic expected evaluation outcome from (base, faulted) inside [assay.T.WithoutDraws], taking precedence over Want when non-nil.
+	WantFn func(base, faulted V) R
+	// Post optionally checks dynamic baseline-dependent or fault-dependent invariants on got after the target outcome matches, returning "" on success or a diagnostic message on mismatch.
 	Post func(base, faulted V, got R) string
 }
 
-// PureFault constructs a [Fault] from a deterministic mutation function
-// requiring no [*assay.T] draws. PureFault panics if name is empty or invalid
-// UTF-8 or if apply is nil.
+// PureFault constructs a static-target [Fault] from a deterministic mutation
+// function requiring no [*assay.T] draws. PureFault panics if name is empty or
+// invalid UTF-8 or if apply is nil.
 func PureFault[V, R any](name string, want R, apply func(V) V) Fault[V, R] {
 	requireValidName("PureFault", "name", name)
 	requireCallback("PureFault", "apply", apply != nil)
@@ -1343,6 +1407,24 @@ func PureFault[V, R any](name string, want R, apply func(V) V) Fault[V, R] {
 			return apply(v)
 		},
 		Want: want,
+	}
+}
+
+// PureFaultFn constructs a dynamic-target [Fault] from a deterministic mutation
+// function requiring no [*assay.T] draws and a target callback computing the
+// expected outcome from (base, faulted) inside [assay.T.WithoutDraws].
+// PureFaultFn panics if name is empty or invalid UTF-8 or if apply or wantFn
+// is nil.
+func PureFaultFn[V, R any](name string, apply func(V) V, wantFn func(base, faulted V) R) Fault[V, R] {
+	requireValidName("PureFaultFn", "name", name)
+	requireCallback("PureFaultFn", "apply", apply != nil)
+	requireCallback("PureFaultFn", "wantFn", wantFn != nil)
+	return Fault[V, R]{
+		Name: name,
+		Apply: func(_ *assay.T, v V) V {
+			return apply(v)
+		},
+		WantFn: wantFn,
 	}
 }
 
@@ -1367,16 +1449,28 @@ func (f Fault[V, R]) Check(post func(base, faulted V, got R) string) Fault[V, R]
 // inside [assay.T.WithoutDraws] and requires diff(eval(t, v), clean) == "" on
 // the baseline value, discards the trial via [assay.T.Discard] when no fault
 // satisfies Pre == nil || Pre(v), selects one eligible fault over fixed
-// full-slice arm indices biasing unreached arms via [assay.T.HasReached], runs
-// Fault.Apply outside [assay.T.WithoutDraws] so fault mutations may draw
-// parameters, records [assay.T.Event] with the chosen fault Name, evaluates
-// got := eval(t, faulted) inside [assay.T.WithoutDraws], and checks with
-// distinct failure verdicts that diff(got, clean) != "", diff(got, fault.Want) == "",
-// and optional Fault.Post(v, faulted, got) == "" inside [assay.T.WithoutDraws].
+// full-slice arm indices biasing unreached arms 32:1 via [assay.T.HasReached],
+// runs Fault.Apply outside [assay.T.WithoutDraws] so fault mutations may draw
+// parameters, records [assay.T.Event] with the chosen fault Name, resolves the
+// target outcome from Fault.Want or Fault.WantFn(v, faulted) inside
+// [assay.T.WithoutDraws] (failing immediately if a dynamic Fault.WantFn target
+// matches clean), evaluates got := eval(t, faulted) inside
+// [assay.T.WithoutDraws], and checks with distinct failure verdicts that
+// diff(got, clean) != "", diff(got, want) == "", and optional
+// Fault.Post(v, faulted, got) == "" inside [assay.T.WithoutDraws].
+//
+// Because each trial executes two eval calls (one clean baseline and one
+// chosen fault) and biases unreached arms 32:1 via [assay.T.HasReached],
+// expensive compiler or workspace evaluators can group all fault arms of one
+// eval into a single SingleFault table or pass [assay.WithChecks] sized
+// modestly above len(faults) rather than running 100 default checks per small
+// sub-table.
+//
 // SingleFault clones faults at construction, validates structural preconditions
 // first (panicking on nil gen, nil eval, nil diff, empty faults, empty or
 // invalid UTF-8 Fault.Name, duplicate Fault.Name, or nil Fault.Apply), and then
-// panics if any Fault satisfies diff(fault.Want, clean) == "".
+// panics if any static-target Fault (Fault.WantFn == nil) satisfies
+// diff(fault.Want, clean) == "".
 func SingleFault[V, R any](
 	gen *assay.Gen[V],
 	eval func(*assay.T, V) R,
@@ -1403,7 +1497,7 @@ func SingleFault[V, R any](
 		faultNames[i] = f.Name
 	}
 	for _, f := range fs {
-		if diff(f.Want, clean) == "" {
+		if f.WantFn == nil && diff(f.Want, clean) == "" {
 			panic("law: SingleFault Fault.Want matches clean baseline: " + f.Name)
 		}
 	}
@@ -1443,15 +1537,26 @@ func SingleFault[V, R any](
 		faulted := assay.Weighted(alts...).Draw(t, "fault")
 		f := fs[chosenIdx]
 		t.Event(f.Name)
+		want := f.Want
+		if f.WantFn != nil {
+			t.WithoutDraws(func(_ *assay.T) {
+				want = f.WantFn(v, faulted)
+			})
+			if diff(want, clean) == "" {
+				t.Fatalf("SingleFault (%s): WantFn(%s, %s) returned %s matching clean baseline %s",
+					f.Name, assay.FormatValue(v), assay.FormatValue(faulted),
+					assay.FormatValue(want), assay.FormatValue(clean))
+			}
+		}
 		var got R
 		t.WithoutDraws(func(t *assay.T) {
 			got = eval(t, faulted)
 		})
 		if diff(got, clean) == "" {
 			t.Fatalf("SingleFault (%s): eval(%s) matched clean baseline %s, want %s",
-				f.Name, assay.FormatValue(faulted), assay.FormatValue(clean), assay.FormatValue(f.Want))
+				f.Name, assay.FormatValue(faulted), assay.FormatValue(clean), assay.FormatValue(want))
 		}
-		if d := diff(got, f.Want); d != "" {
+		if d := diff(got, want); d != "" {
 			t.Fatalf("SingleFault (%s): eval(%s) outcome mismatch: %s",
 				f.Name, assay.FormatValue(faulted), d)
 		}

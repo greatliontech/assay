@@ -178,6 +178,7 @@ func TestLawConstructorNilPanicPreconditionMatrix(t *testing.T) {
 		{"MapDiff(nil)", func() { law.MapDiff[string, int](nil) }, "MapDiff requires non-nil Diff"},
 		{"ErrIs(nil)", func() { law.ErrIs(nil) }, "ErrIs requires non-nil sentinel targets"},
 		{"ErrIs(wantErr, nil)", func() { law.ErrIs(wantErr, nil) }, "ErrIs requires non-nil sentinel targets"},
+		{"ErrAs(nil)", func() { law.ErrAs[*codedErr](nil) }, "ErrAs requires non-nil Diff"},
 		{"ErrClass(nil)", func() { law.ErrClass[int](nil) }, "ErrClass requires non-nil classify"},
 		{"Pure(nil)", func() { law.Pure[int, int](nil) }, "Pure requires non-nil fn callback"},
 		{"Pure2(nil)", func() { law.Pure2[int, int, int](nil) }, "Pure2 requires non-nil fn callback"},
@@ -185,6 +186,18 @@ func TestLawConstructorNilPanicPreconditionMatrix(t *testing.T) {
 		{"PureFault empty name", func() { law.PureFault("", wantErr, func(v int) int { return v }) }, "PureFault requires non-empty valid UTF-8 name"},
 		{"PureFault invalid UTF-8 name", func() { law.PureFault("bad-\xff-utf8", wantErr, func(v int) int { return v }) }, "PureFault requires non-empty valid UTF-8 name"},
 		{"PureFault nil apply", func() { law.PureFault[int, error]("neg", wantErr, nil) }, "PureFault requires non-nil apply callback"},
+		{"PureFaultFn empty name", func() {
+			law.PureFaultFn("", func(v int) int { return v }, func(_, _ int) error { return wantErr })
+		}, "PureFaultFn requires non-empty valid UTF-8 name"},
+		{"PureFaultFn invalid UTF-8 name", func() {
+			law.PureFaultFn("bad-\xff-utf8", func(v int) int { return v }, func(_, _ int) error { return wantErr })
+		}, "PureFaultFn requires non-empty valid UTF-8 name"},
+		{"PureFaultFn nil apply", func() {
+			law.PureFaultFn[int, error]("neg", nil, func(_, _ int) error { return wantErr })
+		}, "PureFaultFn requires non-nil apply callback"},
+		{"PureFaultFn nil wantFn", func() {
+			law.PureFaultFn[int, error]("neg", func(v int) int { return v }, nil)
+		}, "PureFaultFn requires non-nil wantFn callback"},
 
 		{"RoundTrip nil gen", func() { law.RoundTrip(nilGen, goodCodec, intDiff) }, "RoundTrip requires non-nil *assay.Gen"},
 		{"RoundTrip nil Encode", func() { law.RoundTrip(intGen, law.Codec[int]{Decode: goodCodec.Decode}, intDiff) }, "RoundTrip requires non-nil Codec.Encode"},
@@ -295,8 +308,24 @@ func TestLawConstructorNilPanicPreconditionMatrix(t *testing.T) {
 		{"SingleFault structural nil Apply on arm 1 precedes arm 0 diff", func() {
 			law.SingleFault(intGen, goodEvalErr, nil, panickingDiff, []law.Fault[int, error]{arm0MatchingClean, {Name: "arm-1", Apply: nil, Want: wantErr}})
 		}, "SingleFault requires non-nil Fault.Apply"},
+		{"SingleFault mixed dynamic WantFn arm + static Want matching clean still panics", func() {
+			dynArm := law.PureFaultFn("dyn-ok", func(v int) int { return -v }, func(_, _ int) error { return wantErr })
+			law.SingleFault(intGen, goodEvalErr, nil, errDiff, []law.Fault[int, error]{dynArm, {Name: "static-nil-want", Apply: goodFault.Apply, Want: nil}})
+		}, "SingleFault Fault.Want matches clean baseline: static-nil-want"},
 	} {
 		assertLawPanics(t, tc.name, tc.fn, tc.want)
+	}
+
+	// Dynamic WantFn != nil arm whose zero Want matches clean (nil == nil) MUST NOT invoke diff
+	// or panic at construction because clean-baseline distinctness is validated per trial.
+	ctorNeverDiff := law.ErrDiff(func(_, _ error) string {
+		panic("SingleFault must not invoke diff at construction for Fault.WantFn != nil arms")
+	})
+	dynProp := law.SingleFault(intGen, goodEvalErr, nil, ctorNeverDiff, []law.Fault[int, error]{
+		law.PureFaultFn("dyn-arm", func(v int) int { return -v }, func(_, _ int) error { return wantErr }),
+	})
+	if dynProp == nil {
+		t.Fatalf("SingleFault returned nil property for dynamic PureFaultFn arm")
 	}
 }
 
@@ -351,6 +380,30 @@ func TestPureAdaptersAndFaultBuilderValueCopyImmutability(t *testing.T) {
 	f2Cleared := (&f2).Check(nil)
 	if f2.Post == nil || f2Cleared.Post != nil || f2Cleared.Pre == nil {
 		t.Fatalf("(*Fault).Check(nil) did not clear Post without mutating f2")
+	}
+
+	fn0 := law.PureFaultFn(
+		"negate-dynamic",
+		func(v int) int { return -v },
+		func(base, faulted int) int { return base - faulted },
+	)
+	if fn0.Name != "negate-dynamic" || fn0.Want != 0 || fn0.WantFn == nil || fn0.Pre != nil || fn0.Post != nil || fn0.Apply == nil {
+		t.Fatalf("PureFaultFn initial struct fields mismatch: %+v", fn0)
+	}
+	if got := fn0.Apply(nil, 9); got != -9 {
+		t.Fatalf("PureFaultFn Apply(9) = %d, want -9", got)
+	}
+	if gotWant := fn0.WantFn(9, -9); gotWant != 18 {
+		t.Fatalf("PureFaultFn WantFn(9, -9) = %d, want 18", gotWant)
+	}
+	fn1 := fn0.When(func(v int) bool { return v > 0 }).Check(func(base, faulted, got int) string {
+		if got != base-faulted {
+			return "bad dynamic post"
+		}
+		return ""
+	})
+	if fn0.Pre != nil || fn0.Post != nil || fn1.WantFn == nil || fn1.Pre == nil || fn1.Post == nil || fn1.WantFn(5, -5) != 10 {
+		t.Fatalf("PureFaultFn When/Check copy semantics mismatch")
 	}
 
 	bij := law.Bijection[int, string]{
@@ -500,6 +553,30 @@ func TestWithoutDrawsContractRefusalMatrixAcrossEvaluatorCallbacks(t *testing.T)
 				}, nil, errDiff, []law.Fault[int, error]{
 					law.PureFault("neg", wantErr, func(v int) int { return -v }),
 				}),
+			},
+			{
+				name: "SingleFault_FaultWantFn",
+				prop: func() func(*assay.T) {
+					var capturedT *assay.T
+					return law.SingleFault(intGen, law.Pure(func(v int) error {
+						if v < 0 {
+							return wantErr
+						}
+						return nil
+					}), nil, errDiff, []law.Fault[int, error]{
+						{
+							Name: "neg-with-wantfn",
+							Apply: func(at *assay.T, v int) int {
+								capturedT = at
+								return -v
+							},
+							WantFn: func(_, _ int) error {
+								fa.act(capturedT)
+								return wantErr
+							},
+						},
+					})
+				}(),
 			},
 			{
 				name: "SingleFault_FaultPost",
