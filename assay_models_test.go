@@ -267,7 +267,7 @@ func TestCheckAutoMustExhaustSwarmAndTargetModels(t *testing.T) {
 
 	// 5. Recursion depth 4..15 linear bias and depth-16 deterministic forcing inside SpanRecursive (with Swarm active!).
 	var recTreeGen *Gen[int]
-	recInst := new(byte)
+	recInst := &swarmInst{}
 	recTreeGen = Custom(func(at *T) int {
 		at.pushSpan(ir.SpanRecursive, "Node", shrink.RecursiveMeta(0x11))
 		// Arm 0 is terminal leaf (depth 1) and Arm 1 recurses with huge weight 1000 so depth 16 MUST force Arm 0!
@@ -1172,7 +1172,7 @@ func TestConfigPrecedenceSeedingEagerAndAssertShrinksModels(t *testing.T) {
 		}
 		_ = testIntGen(0, 5, 0).Filter(func(v int64) bool { return v%2 == 0 }).Draw(at, "ev")
 		at.Event("cont_ok")
-	}, WithSeed(stRand.Seed), MustExhaust(10), WithMinChecks(50),
+	}, WithSeed(424242), MustExhaust(10), WithMinChecks(50),
 		RequireReached("never_hit_in_replay"), RequireCoverage("never_hit_in_replay", 100),
 		WithEagerRepro(), WithEagerOutput(&eagerBuf), mapEnv(map[string]string{
 			"ASSAY_REPLAY":  flushedPreTok,
@@ -1193,8 +1193,8 @@ func TestConfigPrecedenceSeedingEagerAndAssertShrinksModels(t *testing.T) {
 		at.Classify("discarded_replay_class", true)
 		p := at.noteDriverPhase("cont_disc_drv:1", nil, 3)
 		at.noteDriverStepExecuted(p, "discarded_replay_op")
-		at.noteDriverOpIneligible("discarded_replay_inelig")
-		at.noteDriverEarlyStop()
+		at.noteDriverOpIneligible(p, "discarded_replay_inelig")
+		at.noteDriverEarlyStop(p)
 		_ = testIntGen(0, 10, 0).Filter(func(int64) bool { return false }).Draw(at, "after_eof_cap")
 	}, WithSeed(42), mapEnv(map[string]string{
 		"ASSAY_REPLAY":  flushedMidTok,
@@ -1328,8 +1328,8 @@ func TestConfigPrecedenceSeedingEagerAndAssertShrinksModels(t *testing.T) {
 		if v%2 == 1 {
 			at.Event("discard_only_label")
 			at.noteDriverStepExecuted(p, "discard_op")
-			at.noteDriverOpIneligible("discard_inelig")
-			at.noteDriverEarlyStop()
+			at.noteDriverOpIneligible(p, "discard_inelig")
+			at.noteDriverEarlyStop(p)
 			at.Discard("odd")
 		}
 		at.noteDriverStepExecuted(p, "pass_op")
@@ -3757,8 +3757,8 @@ func TestFilterRollbackPreservationDiscardTaintAndDriverSeamModels(t *testing.T)
 						at.filterRetry(discardOrigin{reason: "matrix-retry-match", taintID: "matrix-retry-match"}, func() bool {
 							p := at.noteDriverPhase(drvSite, nil, 3)
 							at.noteDriverStepExecuted(p, "attempt_op")
-							at.noteDriverOpIneligible("attempt_inelig")
-							at.noteDriverEarlyStop()
+							at.noteDriverOpIneligible(p, "attempt_inelig")
+							at.noteDriverEarlyStop(p)
 							if !panickedOnce && (at.mode == modeAuto || (at.mode == modeStrictReplay && at.strict.inContinuation())) {
 								panickedOnce = true
 								func() {
@@ -5379,24 +5379,21 @@ func TestHasReachedMakeFuzzCaptureRecursiveCeilingAndUndoRollbackModels(t *testi
 	//    First verify sequentially nested tighter ceiling (WithMaxDepth(8), biasStart=2) entered at outer
 	//    SpanRecursive depth d == 3 inside WithMaxDepth(16) rebases origin = d - 1 so its root draw runs
 	//    at unbiased (effRecDepth=1, effMaxDepth=8).
-	innerUnbiasedRoot8 := Recursive(func(*Gen[int]) *Gen[int] {
-		return OneOf(Just(10), Just(20))
+	innerUnbiasedRoot8 := Recursive(Just(10), func(*Gen[int]) *Gen[int] {
+		return Just(20)
 	}, WithMaxDepth(8))
 	spyOriginRebase := newSpyTB(t, "TestNestedTighterCeilingOriginRebaseUnbiasedRoot")
 	var gotOriginRebase int
 	runMakeFuzzTarget(spyOriginRebase, func(at *T) {
 		outerStep := 0
-		outer16 := Recursive(func(self *Gen[int]) *Gen[int] {
-			return OneOf(
-				Just(-1),
-				Custom(func(inner *T) int {
-					outerStep++
-					if outerStep < 3 {
-						return self.draw(inner)
-					}
-					return innerUnbiasedRoot8.draw(inner)
-				}),
-			)
+		outer16 := Recursive(Just(-1), func(self *Gen[int]) *Gen[int] {
+			return Custom(func(inner *T) int {
+				outerStep++
+				if outerStep < 3 {
+					return self.draw(inner)
+				}
+				return innerUnbiasedRoot8.draw(inner)
+			})
 		}, WithMaxDepth(16))
 		gotOriginRebase = outer16.Draw(at, "rebased")
 	}, []byte{0x01, 0x01, 0x01, 0x01})
@@ -5411,17 +5408,14 @@ func TestHasReachedMakeFuzzCaptureRecursiveCeilingAndUndoRollbackModels(t *testi
 	var gotOriginEqualCeil int
 	runMakeFuzzTarget(spyOriginEqualCeil, func(at *T) {
 		outerStep := 0
-		outer16Eq := Recursive(func(self *Gen[int]) *Gen[int] {
-			return OneOf(
-				Just(-1),
-				Custom(func(inner *T) int {
-					outerStep++
-					if outerStep < 8 {
-						return self.draw(inner)
-					}
-					return innerUnbiasedRoot8.draw(inner)
-				}),
-			)
+		outer16Eq := Recursive(Just(-1), func(self *Gen[int]) *Gen[int] {
+			return Custom(func(inner *T) int {
+				outerStep++
+				if outerStep < 8 {
+					return self.draw(inner)
+				}
+				return innerUnbiasedRoot8.draw(inner)
+			})
 		}, WithMaxDepth(16))
 		gotOriginEqualCeil = outer16Eq.Draw(at, "equal_ceil")
 	}, []byte{0x01, 25, 25, 25, 25, 25, 0x01, 0x01, 0x01})
@@ -5431,12 +5425,12 @@ func TestHasReachedMakeFuzzCaptureRecursiveCeilingAndUndoRollbackModels(t *testi
 			gotOriginEqualCeil)
 	}
 
-	recExprGen := Recursive(func(self *Gen[recLiftExpr]) *Gen[recLiftExpr] {
-		return Weighted(
-			Alt(1, Map(Range(0, 20), func(n int) recLiftExpr { return recLiftExpr{Leaf: n} })),
-			Alt(4, Map(Slice(self, 1, 2), func(ch []recLiftExpr) recLiftExpr { return recLiftExpr{Children: ch} })),
-		)
-	})
+	recExprGen := Recursive(
+		Map(Range(0, 20), func(n int) recLiftExpr { return recLiftExpr{Leaf: n} }),
+		func(self *Gen[recLiftExpr]) *Gen[recLiftExpr] {
+			return Map(Slice(self, 1, 2), func(ch []recLiftExpr) recLiftExpr { return recLiftExpr{Children: ch} })
+		},
+	)
 	var exprMaxLeaf func(e recLiftExpr) int
 	exprMaxLeaf = func(e recLiftExpr) int {
 		best := e.Leaf
@@ -5456,12 +5450,14 @@ func TestHasReachedMakeFuzzCaptureRecursiveCeilingAndUndoRollbackModels(t *testi
 
 	// Left-to-right last-wins precedence on WithMaxDepth and direct depth=64 support:
 	chainDepthGen := func(opts ...DeferredOption) *Gen[int] {
-		return Recursive(func(self *Gen[int]) *Gen[int] {
+		var self *Gen[int]
+		self = Deferred(func() *Gen[int] {
 			return Weighted(
 				Alt(1, Just(1)),
 				Alt(1000, Map(self, func(d int) int { return d + 1 })),
 			)
 		}, opts...)
+		return self
 	}
 	gLast3 := chainDepthGen(WithMaxDepth(12), WithMaxDepth(3))
 	gLast40 := chainDepthGen(WithMaxDepth(2), WithMaxDepth(40))
@@ -5516,7 +5512,7 @@ func TestHasReachedMakeFuzzCaptureRecursiveCeilingAndUndoRollbackModels(t *testi
 		sub5AtEnd  int
 	}
 	var outer6 *Gen[nestedBudgets]
-	outer6 = Recursive(func(self *Gen[nestedBudgets]) *Gen[nestedBudgets] {
+	outer6 = Deferred(func() *Gen[nestedBudgets] {
 		return Weighted(
 			Alt(1, Custom(func(at *T) nestedBudgets {
 				// At outer terminal forced base arm (d == 6, outer ceiling == 6), remaining outer budget is 0,
@@ -5526,7 +5522,7 @@ func TestHasReachedMakeFuzzCaptureRecursiveCeilingAndUndoRollbackModels(t *testi
 			})),
 			Alt(1000, Custom(func(at *T) nestedBudgets {
 				s3 := filteredField3.draw(at)
-				ch := self.draw(at)
+				ch := outer6.draw(at)
 				return nestedBudgets{
 					outerDepth: ch.outerDepth + 1,
 					sub3:       max(s3, ch.sub3),
@@ -7254,5 +7250,1469 @@ func TestDriverWithRequireOpsReachedBiasPreMutationSnapshotAndStepAttributionMod
 				t.Fatalf("missing nested standalone level %d error %q in:\n%s", lvl, want, spDeepHelper.joinedErrors())
 			}
 		}
+	}
+}
+
+func consumeTestingTBHelper(tb testing.TB, tag string) string {
+	tb.Helper()
+	if tb.Name() == "" {
+		tb.Fatalf("empty Name() on testing.TB bridge")
+	}
+	dir := tb.TempDir()
+	_, _ = tb.Output().Write([]byte("out:" + tag + "\n"))
+	tb.Log("log:" + tag)
+	tb.Logf("logf:%s", tag)
+	return dir
+}
+
+func failViaTestingTBHelper(tb testing.TB, mode string) {
+	tb.Helper()
+	switch mode {
+	case "error":
+		tb.Error("bridge-error")
+	case "errorf":
+		tb.Errorf("bridge-errorf-%d", 7)
+	case "fail":
+		tb.Fail()
+	case "failnow":
+		tb.FailNow()
+	case "fatal":
+		tb.Fatal("bridge-fatal")
+	case "fatalf":
+		tb.Fatalf("bridge-fatalf-%d", 9)
+	}
+}
+
+func twoLevelTestingTBHelper(tb testing.TB, mode string) {
+	tb.Helper()
+	failViaTestingTBHelper(tb, mode)
+}
+
+func invokeTestingTBAtDepth(tb testing.TB, depthName string) {
+	tb.Helper()
+	if depthName == "1lvl" {
+		failViaTestingTBHelper(tb, "error")
+		return
+	}
+	twoLevelTestingTBHelper(tb, "errorf")
+}
+
+func requireSpyEventAtExactSite(t *testing.T, spy *spyTB, wantKind, wantSite string) {
+	t.Helper()
+	spy.mu.Lock()
+	evs := slices.Clone(spy.events)
+	spy.mu.Unlock()
+	wantSuffix := "@" + wantSite
+	for _, ev := range evs {
+		if ev.kind == wantKind && strings.HasSuffix(ev.site, wantSuffix) {
+			return
+		}
+	}
+	t.Fatalf("spyTB %q events %+v missing kind=%q at exact caller site %q", spy.name, evs, wantKind, wantSite)
+}
+
+func TestTestingTBBridgeForwardingLifecycleAndDriverAttributionModel(t *testing.T) {
+	// 1. Active trial forwarding across all 15 assay.TB methods: isolated per-trial TempDir,
+	//    Context cancellation before LIFO Cleanup, Helper caller-frame skipping, Output/Log/Logf,
+	//    and Failed/Skipped outcome lattice across pass, unshadowed Discard, and failure-shadowed Discard.
+	var trialDirs []string
+	var cleanupOrder []string
+	var activeBodySkipped, unshadowedDiscardCleanupSkipped, unshadowedDiscardCleanupFailed bool
+	var shadowedCleanupSkipped, shadowedCleanupFailed bool
+	var postDiscardTB, postPassTB testing.TB
+
+	spyPassAndDisc := newSpyTB(t, "TestTestingTBBridgePassAndDiscard")
+	trialNum := 0
+	stBridge := Check(spyPassAndDisc, func(at *T) {
+		trialNum++
+		_ = Range(1, 5).Draw(at, "x")
+		tb := at.TestingTB()
+		if tb.Skipped() || tb.Failed() {
+			at.Fatalf("fresh trial bridge reported Skipped=%v Failed=%v", tb.Skipped(), tb.Failed())
+		}
+		activeBodySkipped = activeBodySkipped || tb.Skipped()
+		ctx := tb.Context()
+		if ctx.Err() != nil {
+			at.Fatalf("active trial Context already cancelled: %v", ctx.Err())
+		}
+		dir := consumeTestingTBHelper(tb, "pass")
+		if err := os.WriteFile(filepath.Join(dir, "probe.txt"), []byte("ok"), 0o600); err != nil {
+			at.Fatalf("WriteFile in TestingTB().TempDir(): %v", err)
+		}
+		trialDirs = append(trialDirs, dir)
+
+		isDiscardTrial := trialNum == 1
+		tb.Cleanup(func() {
+			cleanupOrder = append(cleanupOrder, "first")
+			if ctx.Err() == nil {
+				t.Errorf("trial Context was not cancelled before TestingTB().Cleanup ran")
+			}
+			if isDiscardTrial {
+				unshadowedDiscardCleanupSkipped = tb.Skipped()
+				unshadowedDiscardCleanupFailed = tb.Failed()
+			}
+		})
+		tb.Cleanup(func() {
+			cleanupOrder = append(cleanupOrder, "second")
+		})
+		if isDiscardTrial {
+			postDiscardTB = tb
+			at.Discard("unmet-precondition")
+		}
+		postPassTB = tb
+	}, WithChecks(2), WithSeed(3), WithEnv(nil))
+	spyPassAndDisc.requirePass(t)
+	spyPassAndDisc.requireCallerSitesExternal(t)
+	if stBridge.Checks != 2 || stBridge.Discards != 1 {
+		t.Fatalf("unexpected bridge stats: %+v", stBridge)
+	}
+	if activeBodySkipped || !unshadowedDiscardCleanupSkipped || unshadowedDiscardCleanupFailed {
+		t.Fatalf("Discard Skipped/Failed lattice mismatch: activeSkipped=%v discCleanupSkipped=%v discCleanupFailed=%v",
+			activeBodySkipped, unshadowedDiscardCleanupSkipped, unshadowedDiscardCleanupFailed)
+	}
+	if postDiscardTB == nil || !postDiscardTB.Skipped() || postDiscardTB.Failed() {
+		t.Fatalf("post-trial discarded TestingTB handle Skipped/Failed mismatch")
+	}
+	if postPassTB == nil || postPassTB.Skipped() || postPassTB.Failed() {
+		t.Fatalf("post-trial passed TestingTB handle Skipped/Failed mismatch")
+	}
+	if len(cleanupOrder) < 2 || cleanupOrder[0] != "second" || cleanupOrder[1] != "first" {
+		t.Fatalf("TestingTB.Cleanup did not run in LIFO order: %v", cleanupOrder)
+	}
+	for _, d := range trialDirs {
+		if _, err := os.Stat(d); !os.IsNotExist(err) {
+			t.Fatalf("per-trial TestingTB().TempDir() %q was not cleaned up: err=%v", d, err)
+		}
+	}
+
+	// Failure-shadowed Discard: Error before Discard resolves to Failed() == true and Skipped() == false in Cleanup.
+	spyShadowed := newSpyTB(t, "TestTestingTBShadowedDiscard")
+	Check(spyShadowed, func(at *T) {
+		_ = Bool().Draw(at, "b")
+		tb := at.TestingTB()
+		tb.Cleanup(func() {
+			shadowedCleanupSkipped = tb.Skipped()
+			shadowedCleanupFailed = tb.Failed()
+		})
+		failViaTestingTBHelper(tb, "error")
+		if !tb.Failed() || tb.Skipped() {
+			t.Errorf("after tb.Error: Failed=%v Skipped=%v, want true/false", tb.Failed(), tb.Skipped())
+		}
+		at.Discard("shadowed-by-error")
+	}, WithChecks(1), WithShrinkTrials(0), WithEnv(nil))
+	spyShadowed.requireFail(t, spyFailProperty, "bridge-error")
+	if shadowedCleanupSkipped || !shadowedCleanupFailed {
+		t.Fatalf("failure-shadowed Discard in Cleanup gave Skipped=%v Failed=%v, want false/true",
+			shadowedCleanupSkipped, shadowedCleanupFailed)
+	}
+
+	// UnexpectedGoexit-shadowed Discard: raw runtime.Goexit() in a later-registered LIFO Cleanup
+	// after Discard leaves t.failed == false, t.unexpectedGoexit == true, and t.discarded == true,
+	// resolving to Failed() == true and Skipped() == false in outer Cleanup and post-trial.
+	var goexitShadowedCleanupSkipped, goexitShadowedCleanupFailed, goexitOuterCleanupRan bool
+	var postGoexitShadowedTB testing.TB
+	spyGoexitShadowed := newSpyTB(t, "TestTestingTBGoexitShadowedDiscard")
+	Check(spyGoexitShadowed, func(at *T) {
+		_ = Bool().Draw(at, "b")
+		tb := at.TestingTB()
+		postGoexitShadowedTB = tb
+		tb.Cleanup(func() {
+			goexitOuterCleanupRan = true
+			goexitShadowedCleanupSkipped = tb.Skipped()
+			goexitShadowedCleanupFailed = tb.Failed()
+		})
+		tb.Cleanup(func() {
+			runtime.Goexit()
+		})
+		at.Discard("shadowed-by-goexit")
+	}, WithChecks(1), WithShrinkTrials(0), WithEnv(nil))
+	spyGoexitShadowed.requireFail(t, spyFailProperty, "unexpected runtime.Goexit() in trial or cleanup")
+	if !goexitOuterCleanupRan || goexitShadowedCleanupSkipped || !goexitShadowedCleanupFailed {
+		t.Fatalf("UnexpectedGoexit-shadowed Discard in outer Cleanup gave ran=%v Skipped=%v Failed=%v, want true/false/true",
+			goexitOuterCleanupRan, goexitShadowedCleanupSkipped, goexitShadowedCleanupFailed)
+	}
+	if postGoexitShadowedTB == nil || postGoexitShadowedTB.Skipped() || !postGoexitShadowedTB.Failed() {
+		t.Fatalf("post-trial UnexpectedGoexit-shadowed TestingTB handle gave Skipped=%v Failed=%v, want false/true",
+			postGoexitShadowedTB != nil && postGoexitShadowedTB.Skipped(),
+			postGoexitShadowedTB != nil && postGoexitShadowedTB.Failed())
+	}
+
+	// Exercise Errorf, Fail, FailNow, Fatal, and Fatalf via TestingTB() across trial and Driver attribution scopes.
+	for _, fc := range []struct {
+		mode string
+		want string
+	}{
+		{"errorf", "bridge-errorf-7"},
+		{"fail", "property failed"},
+		{"failnow", "property failed"},
+		{"fatal", "bridge-fatal"},
+		{"fatalf", "bridge-fatalf-9"},
+	} {
+		sp := newSpyTB(t, "TestTestingTBFailMode_"+fc.mode)
+		Check(sp, func(at *T) {
+			_ = Bool().Draw(at, "b")
+			tb := at.TestingTB()
+			_ = consumeTestingTBHelper(tb, fc.mode)
+			failViaTestingTBHelper(tb, fc.mode)
+			if fc.mode == "failnow" || fc.mode == "fatal" || fc.mode == "fatalf" {
+				t.Errorf("%s via TestingTB() returned instead of aborting trial", fc.mode)
+			}
+		}, WithChecks(1), WithShrinkTrials(0), WithEnv(nil))
+		out := sp.requireFail(t, spyFailProperty, fc.want)
+		if !strings.Contains(out, "out:"+fc.mode) || !strings.Contains(out, "log:"+fc.mode) || !strings.Contains(out, "logf:"+fc.mode) {
+			t.Fatalf("%s failure report missing Output/Log/Logf lines:\n%s", fc.mode, out)
+		}
+	}
+
+	// 2. Driver [init invariant] and [step #k: ...] attribution + Helper() frame skipping
+	//    across BOTH active trial Driver.Run and standalone Driver.Replay bridges.
+	invCheckInit := false
+	stepOp := Op("StepBridgeOp", func(m *int) { *m++ }, func(et *T, _ *int) {
+		tb := et.TestingTB()
+		_ = consumeTestingTBHelper(tb, "step")
+		failViaTestingTBHelper(tb, "errorf")
+	})
+	drv := WithInvariant(
+		NewDriver([]Operation[int, *int]{stepOp}, WithSteps(1, 1)),
+		func(m *int) int { return *m },
+		func(et *T, _ *int, snap int) {
+			if invCheckInit && snap == 0 {
+				failViaTestingTBHelper(et.TestingTB(), "error")
+			}
+		},
+	)
+	invCheckInit = true
+	spyDrvTrial := newSpyTB(t, "TestTestingTBDriverTrialAttribution")
+	Check(spyDrvTrial, func(at *T) {
+		m, s := 0, 0
+		drv.Run(at, &m, &s)
+	}, WithChecks(1), WithShrinkTrials(0), WithEnv(nil))
+	spyDrvTrial.requireFail(t, spyFailProperty,
+		"[init invariant] bridge-error",
+		"[step #0: StepBridgeOp()] bridge-errorf-7",
+	)
+
+	spyDrvStandalone := newSpyTB(t, "TestTestingTBDriverStandaloneAttribution")
+	standaloneCleanupRan := false
+	stepOpClean := Op("StepBridgeOp", func(m *int) { *m++ }, func(et *T, _ *int) {
+		tb := et.TestingTB()
+		tb.Cleanup(func() { standaloneCleanupRan = true })
+		_ = consumeTestingTBHelper(tb, "step")
+		failViaTestingTBHelper(tb, "errorf")
+	})
+	drvSt := WithInvariant(
+		NewDriver([]Operation[int, *int]{stepOpClean}, WithSteps(1, 1)),
+		func(m *int) int { return *m },
+		func(et *T, _ *int, snap int) {
+			if invCheckInit && snap == 0 {
+				failViaTestingTBHelper(et.TestingTB(), "error")
+			}
+		},
+	)
+	mSt, sSt := 0, 0
+	drvSt.Replay(spyDrvStandalone, &mSt, &sSt, stepOpClean.Call())
+	spyDrvStandalone.runCleanups()
+	spyDrvStandalone.requireCallerSitesExternal(t)
+	if !standaloneCleanupRan ||
+		!strings.Contains(spyDrvStandalone.joinedErrors(), "[init invariant] bridge-error") ||
+		!strings.Contains(spyDrvStandalone.joinedErrors(), "[step #0: StepBridgeOp()] bridge-errorf-7") {
+		t.Fatalf("standalone Driver.Replay TestingTB attribution/cleanup mismatch (cleaned=%v):\n%s",
+			standaloneCleanupRan, spyDrvStandalone.joinedErrors())
+	}
+
+	// Standalone Fail, FailNow, Fatal, Fatalf, and Skipped() delegation on nonExitingTB / spyTB.
+	for _, stMode := range []string{"fail", "failnow", "fatal", "fatalf"} {
+		ne := nonExitingTB{spyTB: newSpyTB(t, "StandaloneMode_"+stMode)}
+		opSt := Op("StOp", func(*int) {}, func(et *T, _ *int) {
+			failViaTestingTBHelper(et.TestingTB(), stMode)
+		})
+		m, s := 0, 0
+		NewDriver([]Operation[int, *int]{opSt}).Replay(ne, &m, &s, opSt.Call())
+		ne.requireCallerSitesExternal(t)
+		if !ne.Failed() {
+			t.Fatalf("standalone %s did not mark outer TB failed", stMode)
+		}
+	}
+
+	spySkipOuter := newSpyTB(t, "StandaloneSkippedDelegation")
+	spySkipOuter.skipped = true
+	var gotSkipBeforeFail, gotSkipAfterFail bool
+	opSkipCheck := Op("SkipCheck", func(*int) {}, func(et *T, _ *int) {
+		tb := et.TestingTB()
+		gotSkipBeforeFail = tb.Skipped()
+		tb.Fail()
+		gotSkipAfterFail = tb.Skipped()
+	})
+	mSk, sSk := 0, 0
+	NewDriver([]Operation[int, *int]{opSkipCheck}).Replay(spySkipOuter, &mSk, &sSk, opSkipCheck.Call())
+	spySkipOuter.requireCallerSitesExternal(t)
+	if !gotSkipBeforeFail || gotSkipAfterFail {
+		t.Fatalf("standalone Skipped() lattice = (before=%v, after=%v), want (true, false)",
+			gotSkipBeforeFail, gotSkipAfterFail)
+	}
+	if (testingTBBridge{at: &T{standalone: true}}).Skipped() {
+		t.Fatalf("standalone TestingTB with non-Skipped outerTB returned true")
+	}
+
+	// 3. Exact caller file:line attribution across 1-level and 2-level nested Helper() chains
+	//    in active trial mode (body, Cleanup, and child goroutine) and standalone Driver.Replay,
+	//    Plan.Run, Plan.CheckInit, and Step.Exec modes (body, Cleanup, and child goroutine).
+	for _, depthName := range []string{"1lvl", "2lvl"} {
+		// (a) Active trial body exact file:line display site.
+		var wantBodySite string
+		spTrialBody := newSpyTB(t, "TestExactHelperSiteTrialBody_"+depthName)
+		Check(spTrialBody, func(at *T) {
+			_ = Bool().Draw(at, "b")
+			tb := at.TestingTB()
+			_, f, l, _ := runtime.Caller(0)
+			wantBodySite = filepath.Base(f) + ":" + strconv.Itoa(l+2)
+			invokeTestingTBAtDepth(tb, depthName)
+		}, WithChecks(1), WithShrinkTrials(0), WithEnv(nil))
+		spTrialBody.requireFail(t, spyFailProperty, "at "+wantBodySite)
+
+		// (b) Active trial Cleanup exact file:line display site.
+		var wantCleanSite string
+		spTrialClean := newSpyTB(t, "TestExactHelperSiteTrialCleanup_"+depthName)
+		Check(spTrialClean, func(at *T) {
+			_ = Bool().Draw(at, "b")
+			tb := at.TestingTB()
+			tb.Cleanup(func() {
+				_, f, l, _ := runtime.Caller(0)
+				wantCleanSite = filepath.Base(f) + ":" + strconv.Itoa(l+2)
+				invokeTestingTBAtDepth(tb, depthName)
+			})
+		}, WithChecks(1), WithShrinkTrials(0), WithEnv(nil))
+		spTrialClean.requireFail(t, spyFailProperty, "at "+wantCleanSite)
+
+		// (c) Active trial child goroutine exact file:line display site.
+		var wantChildSite string
+		spTrialChild := newSpyTB(t, "TestExactHelperSiteTrialChild_"+depthName)
+		Check(spTrialChild, func(at *T) {
+			_ = Bool().Draw(at, "b")
+			tb := at.TestingTB()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_, f, l, _ := runtime.Caller(0)
+				wantChildSite = filepath.Base(f) + ":" + strconv.Itoa(l+2)
+				invokeTestingTBAtDepth(tb, depthName)
+			}()
+			<-done
+		}, WithChecks(1), WithShrinkTrials(0), WithEnv(nil))
+		spTrialChild.requireFail(t, spyFailProperty, "at "+wantChildSite)
+
+		// (d) Standalone Driver.Replay, Plan.Run, Plan.CheckInit, and Step.Exec exact file:line sites,
+		//     plus standalone Cleanup and standalone child goroutine exact file:line attribution.
+		var siteStepBody, siteInitBody, siteCleanBody, siteChildBody string
+		opAttr := Op("AttrStep", func(m *int) { *m++ }, func(et *T, _ *int) {
+			tb := et.TestingTB()
+			_, f, l, _ := runtime.Caller(0)
+			siteStepBody = filepath.Base(f) + ":" + strconv.Itoa(l+2)
+			invokeTestingTBAtDepth(tb, depthName)
+
+			tb.Cleanup(func() {
+				_, cf, cl, _ := runtime.Caller(0)
+				siteCleanBody = filepath.Base(cf) + ":" + strconv.Itoa(cl+2)
+				invokeTestingTBAtDepth(tb, depthName)
+			})
+
+			ch := make(chan struct{})
+			go func() {
+				defer close(ch)
+				_, gf, gl, _ := runtime.Caller(0)
+				siteChildBody = filepath.Base(gf) + ":" + strconv.Itoa(gl+2)
+				invokeTestingTBAtDepth(tb, depthName)
+			}()
+			<-ch
+		})
+		drvAttr := WithInvariant(
+			NewDriver([]Operation[int, *int]{opAttr}, WithSteps(1, 1)),
+			func(m *int) int { return *m },
+			func(et *T, _ *int, snap int) {
+				if snap == 0 {
+					tb := et.TestingTB()
+					_, f, l, _ := runtime.Caller(0)
+					siteInitBody = filepath.Base(f) + ":" + strconv.Itoa(l+2)
+					invokeTestingTBAtDepth(tb, depthName)
+				}
+			},
+		)
+
+		spStReplay := newSpyTB(t, "TestExactHelperSiteStandaloneReplay_"+depthName)
+		mr, sr := 0, 0
+		drvAttr.Replay(spStReplay, &mr, &sr, opAttr.Call())
+		spStReplay.runCleanups()
+		spStReplay.requireCallerSitesExternal(t)
+		requireSpyEventAtExactSite(t, spStReplay, "error", siteInitBody)
+		requireSpyEventAtExactSite(t, spStReplay, "error", siteStepBody)
+		requireSpyEventAtExactSite(t, spStReplay, "error", siteCleanBody)
+		requireSpyEventAtExactSite(t, spStReplay, "error", siteChildBody)
+
+		var attrPlan Plan[int, *int]
+		spBuildPlan := newSpyTB(t, "BuildExactAttrPlan_"+depthName)
+		Check(spBuildPlan, func(at *T) {
+			attrPlan = drvAttr.GenPlan(func() int { return 0 }).Draw(at, "ap")
+		}, WithChecks(1), WithEnv(nil))
+		spBuildPlan.requirePass(t)
+
+		spStPlanInit := newSpyTB(t, "TestExactHelperSiteStandalonePlanCheckInit_"+depthName)
+		si := 0
+		attrPlan.CheckInit(spStPlanInit, &si)
+		spStPlanInit.requireCallerSitesExternal(t)
+		requireSpyEventAtExactSite(t, spStPlanInit, "error", siteInitBody)
+
+		spStPlanRun := newSpyTB(t, "TestExactHelperSiteStandalonePlanRun_"+depthName)
+		sp := 0
+		attrPlan.Run(spStPlanRun, &sp)
+		spStPlanRun.runCleanups()
+		spStPlanRun.requireCallerSitesExternal(t)
+		requireSpyEventAtExactSite(t, spStPlanRun, "error", siteInitBody)
+		requireSpyEventAtExactSite(t, spStPlanRun, "error", siteStepBody)
+		requireSpyEventAtExactSite(t, spStPlanRun, "error", siteCleanBody)
+		requireSpyEventAtExactSite(t, spStPlanRun, "error", siteChildBody)
+
+		spStStepExec := newSpyTB(t, "TestExactHelperSiteStandaloneStepExec_"+depthName)
+		se := 0
+		attrPlan.Steps()[0].Exec(spStStepExec, &se)
+		spStStepExec.runCleanups()
+		spStStepExec.requireCallerSitesExternal(t)
+		requireSpyEventAtExactSite(t, spStStepExec, "error", siteStepBody)
+		requireSpyEventAtExactSite(t, spStStepExec, "error", siteCleanBody)
+		requireSpyEventAtExactSite(t, spStStepExec, "error", siteChildBody)
+	}
+
+	// Standalone unrecovered panic caller-site attribution across Driver.Replay, Plan.CheckInit,
+	// Plan.Run (both init and nested Step.Exec), Step.Exec, and nested Plan.Run(et.TestingTB()).
+	{
+		opStPanic := Op("StPanicStep", func(m *int) { *m++ }, func(et *T, mode *int) {
+			et.TestingTB().Helper()
+			if *mode == 2 {
+				panic("st-step-panic")
+			}
+		})
+		drvStPanic := WithInvariant(
+			NewDriver([]Operation[int, *int]{opStPanic}, WithSteps(1, 1)),
+			func(m *int) int { return *m },
+			func(et *T, mode *int, snap int) {
+				et.TestingTB().Helper()
+				if snap == 0 && *mode == 1 {
+					panic("st-init-panic")
+				}
+			},
+		)
+		var stPanicPlan Plan[int, *int]
+		spBuildStP := newSpyTB(t, "BuildStPanicPlan")
+		Check(spBuildStP, func(at *T) {
+			stPanicPlan = drvStPanic.GenPlan(func() int { return 0 }).Draw(at, "spp")
+		}, WithChecks(1), WithEnv(nil))
+		spBuildStP.requirePass(t)
+
+		spRepP := newSpyTB(t, "TestStPanicCallerSiteReplay")
+		var siteRepP string
+		panRep, _ := catchPanicForTest(func() {
+			m, mode := 0, 2
+			_, f, l, _ := runtime.Caller(0)
+			siteRepP = filepath.Base(f) + ":" + strconv.Itoa(l+2)
+			drvStPanic.Replay(spRepP, &m, &mode, opStPanic.Call())
+		})
+		if !panRep {
+			t.Fatal("expected Replay panic")
+		}
+		spRepP.requireCallerSitesExternal(t)
+		requireSpyEventAtExactSite(t, spRepP, "error", siteRepP)
+
+		spInitP := newSpyTB(t, "TestStPanicCallerSitePlanCheckInit")
+		var siteInitP string
+		panInit, _ := catchPanicForTest(func() {
+			mode := 1
+			_, f, l, _ := runtime.Caller(0)
+			siteInitP = filepath.Base(f) + ":" + strconv.Itoa(l+2)
+			stPanicPlan.CheckInit(spInitP, &mode)
+		})
+		if !panInit {
+			t.Fatal("expected Plan.CheckInit panic")
+		}
+		spInitP.requireCallerSitesExternal(t)
+		requireSpyEventAtExactSite(t, spInitP, "error", siteInitP)
+
+		spRunInitP := newSpyTB(t, "TestStPanicCallerSitePlanRunInit")
+		var siteRunInitP string
+		panRunInit, _ := catchPanicForTest(func() {
+			mode := 1
+			_, f, l, _ := runtime.Caller(0)
+			siteRunInitP = filepath.Base(f) + ":" + strconv.Itoa(l+2)
+			stPanicPlan.Run(spRunInitP, &mode)
+		})
+		if !panRunInit {
+			t.Fatal("expected Plan.Run init panic")
+		}
+		spRunInitP.requireCallerSitesExternal(t)
+		requireSpyEventAtExactSite(t, spRunInitP, "error", siteRunInitP)
+
+		spRunStepP := newSpyTB(t, "TestStPanicCallerSitePlanRunStep")
+		var siteRunStepP string
+		panRunStep, _ := catchPanicForTest(func() {
+			mode := 2
+			_, f, l, _ := runtime.Caller(0)
+			siteRunStepP = filepath.Base(f) + ":" + strconv.Itoa(l+2)
+			stPanicPlan.Run(spRunStepP, &mode)
+		})
+		if !panRunStep {
+			t.Fatal("expected Plan.Run step panic")
+		}
+		spRunStepP.requireCallerSitesExternal(t)
+		requireSpyEventAtExactSite(t, spRunStepP, "error", siteRunStepP)
+
+		spStepP := newSpyTB(t, "TestStPanicCallerSiteStepExec")
+		var siteStepP string
+		panStep, _ := catchPanicForTest(func() {
+			mode := 2
+			_, f, l, _ := runtime.Caller(0)
+			siteStepP = filepath.Base(f) + ":" + strconv.Itoa(l+2)
+			stPanicPlan.Steps()[0].Exec(spStepP, &mode)
+		})
+		if !panStep {
+			t.Fatal("expected Step.Exec panic")
+		}
+		spStepP.requireCallerSitesExternal(t)
+		requireSpyEventAtExactSite(t, spStepP, "error", siteStepP)
+	}
+
+	// 4. Passing active at.TestingTB() into Plan.Run, Plan.CheckInit, Step.Exec, and Driver.Replay
+	//    unwraps directly into the active trial *T: forwarding Event, Classify, HasReached, Target,
+	//    FlushRepro, Verdict, OnFailure, single-diagnostic [step #k] verdictPanic latching, and
+	//    draw-lock contract refusals without creating a standalone modeStandaloneBridge wrapper.
+	{
+		var eagerBuf bytes.Buffer
+		var sawHasReached [4]bool
+		opForward := Op("FwdStep", func(m *int) { *m++ }, func(et *T, mode *int) {
+			switch *mode {
+			case 0:
+				if et.HasReached("step_ev") {
+					sawHasReached[0] = true
+				}
+				et.Event("step_ev")
+				et.Classify("step_cls", true)
+				et.Target("step_tgt", 12.5)
+				et.FlushRepro()
+				et.OnFailure(func() string { return "passing-trial-never-emitted" })
+			case 1:
+				if et.HasReached("rp_ev") {
+					sawHasReached[1] = true
+				}
+				et.Event("rp_ev")
+				et.Classify("rp_cls", true)
+				et.Target("rp_tgt", 25.0)
+				et.FlushRepro()
+			}
+		})
+		drvForward := WithInvariant(
+			NewDriver([]Operation[int, *int]{opForward}, WithSteps(1, 1)),
+			func(m *int) int { return *m },
+			func(et *T, mode *int, snap int) {
+				if snap == 0 && *mode == 2 {
+					if et.HasReached("init_ev") {
+						sawHasReached[2] = true
+					}
+					et.Event("init_ev")
+					et.Classify("init_cls", true)
+					et.Target("init_tgt", 7.5)
+					et.FlushRepro()
+				}
+				if snap == 1 && *mode == 3 {
+					if et.HasReached("plan_ev") {
+						sawHasReached[3] = true
+					}
+					et.Event("plan_ev")
+					et.Classify("plan_cls", true)
+					et.Target("plan_tgt", 50.0)
+					et.FlushRepro()
+				}
+			},
+		)
+
+		spUnwrapPass := newSpyTB(t, "TestActiveTestingTBUnwrapsAcrossAllFourDriverEntrypoints")
+		stUnwrap := Check(spUnwrapPass, func(at *T) {
+			_ = Range(0, 100).Draw(at, "trial_seq")
+			plan := drvForward.GenPlan(func() int { return 0 }).Draw(at, "p")
+			tb := at.TestingTB()
+
+			mStep := 0
+			plan.Steps()[0].Exec(tb, &mStep)
+
+			mRepModel, mRepSUT := 0, 1
+			drvForward.Replay(tb, &mRepModel, &mRepSUT, opForward.Call())
+
+			mInit := 2
+			plan.CheckInit(tb, &mInit)
+
+			mPlan := 3
+			plan.Run(tb, &mPlan)
+		}, WithChecks(2), WithSeed(19), WithEagerOutput(&eagerBuf), WithEnv(nil))
+		spUnwrapPass.requirePass(t)
+		if strings.Contains(spUnwrapPass.joinedLogs(), "passing-trial-never-emitted") {
+			t.Fatalf("passing active TestingTB trial flushed standalone OnFailure to logs: %q", spUnwrapPass.joinedLogs())
+		}
+		for i, hit := range sawHasReached {
+			if !hit {
+				t.Fatalf("entrypoint #%d never observed HasReached==true on trial 2 via active TestingTB()", i)
+			}
+		}
+		for _, lbl := range []string{"step_ev", "step_cls", "rp_ev", "rp_cls", "init_ev", "init_cls", "plan_ev", "plan_cls"} {
+			if stUnwrap.Labels[lbl] != 2 {
+				t.Fatalf("active TestingTB() label %q count = %d, want 2 (labels=%v)", lbl, stUnwrap.Labels[lbl], stUnwrap.Labels)
+			}
+		}
+		if stUnwrap.Targets["step_tgt"] != 12.5 || stUnwrap.Targets["rp_tgt"] != 25.0 ||
+			stUnwrap.Targets["init_tgt"] != 7.5 || stUnwrap.Targets["plan_tgt"] != 50.0 {
+			t.Fatalf("active TestingTB() Targets = %v", stUnwrap.Targets)
+		}
+		if strings.Count(eagerBuf.String(), "assay: flush repro: ASSAY_REPLAY=") != 8 {
+			t.Fatalf("active TestingTB() FlushRepro count = %d, want 8:\n%s",
+				strings.Count(eagerBuf.String(), "assay: flush repro: ASSAY_REPLAY="), eagerBuf.String())
+		}
+
+		// Verdict, OnFailure, and single-diagnostic [step #0] panic verdict latching across
+		// Plan.Run(at.TestingTB()), Step.Exec(at.TestingTB()), and Driver.Replay(at.TestingTB()).
+		opVerdictAndDiag := Op("VerdictStep", func(m *int) { *m++ }, func(et *T, v *int) {
+			if *v >= 5 {
+				et.Verdict("custom-bridge-verdict")
+				et.OnFailure(func() string { return fmt.Sprintf("bridge-on-fail-val=%d", *v) })
+				et.Errorf("verdict-step-failed-%d", *v)
+			}
+		})
+		drvVerdict := NewDriver([]Operation[int, *int]{opVerdictAndDiag}, WithSteps(1, 1))
+		spVerdict := newSpyTB(t, "TestActiveTestingTBForwardsVerdictAndOnFailureAcrossShrinking")
+		Check(spVerdict, func(at *T) {
+			v := Range(0, 20).Draw(at, "v")
+			plan := drvVerdict.GenPlan(func() int { return 0 }).Draw(at, "vp")
+			plan.Run(at.TestingTB(), &v)
+		}, WithChecks(30), WithSeed(7), WithEnv(nil))
+		spVerdict.requireFail(t, spyFailProperty,
+			"[step #0: VerdictStep()] verdict-step-failed-5",
+			"bridge-on-fail-val=5",
+		)
+
+		opPanicStep := Op("BoomStep", func(m *int) { *m++ }, func(_ *T, shouldPanic *bool) {
+			if *shouldPanic {
+				panic("active-bridge-step-boom")
+			}
+		})
+		drvPanic := NewDriver([]Operation[int, *bool]{opPanicStep}, WithSteps(1, 1))
+		for _, panicEntry := range []string{"Plan.Run", "Step.Exec", "Driver.Replay"} {
+			spPanic := newSpyTB(t, "TestActiveTestingTBPanicLatch_"+panicEntry)
+			Check(spPanic, func(at *T) {
+				n := Range(5, 20).Draw(at, "n")
+				plan := drvPanic.GenPlan(func() int { return 0 }).Draw(at, "bp")
+				fire := n >= 5
+				tb := at.TestingTB()
+				switch panicEntry {
+				case "Plan.Run":
+					plan.Run(tb, &fire)
+				case "Step.Exec":
+					plan.Steps()[0].Exec(tb, &fire)
+				case "Driver.Replay":
+					m := 0
+					drvPanic.Replay(tb, &m, &fire, opPanicStep.Call())
+				}
+			}, WithChecks(5), WithSeed(3), WithShrinkTrials(5), WithEnv(nil))
+			outPanic := spPanic.requireFail(t, spyFailProperty,
+				"[step #0: BoomStep()] panic: active-bridge-step-boom",
+				"draw n = 5",
+			)
+			if strings.Count(outPanic, "active-bridge-step-boom") != 1 {
+				t.Fatalf("%s via active TestingTB() emitted duplicate standalone Errorf before panic:\n%s",
+					panicEntry, outPanic)
+			}
+		}
+
+		// Draw-lock refusal inside Plan.CheckInit, Plan.Run, Step.Exec, and Driver.Replay when
+		// invoked with at.TestingTB() fails the enclosing Check trial as a non-shrinkable contract error.
+		opIllegalDraw := Op("IllegalDrawStep", func(m *int) { *m++ }, func(et *T, kind *int) {
+			switch *kind {
+			case 0:
+				_ = Bool().Draw(et, "forbidden_draw")
+			case 1:
+				et.Discard("forbidden_discard")
+			default:
+				et.RequireReached("forbidden_req")
+			}
+		})
+		drvIllegal := WithInvariant(
+			NewDriver([]Operation[int, *int]{opIllegalDraw}, WithSteps(1, 1)),
+			func(m *int) int { return *m },
+			func(et *T, kind *int, snap int) {
+				if snap == 0 && *kind == 3 {
+					_ = Bool().Draw(et, "forbidden_init_draw")
+				}
+			},
+		)
+		for _, guardCase := range []struct {
+			name string
+			kind int
+			mode string
+			want string
+		}{
+			{"PlanCheckInit_Draw", 3, "CheckInit", "Draw is forbidden inside Driver executor or invariant callback"},
+			{"PlanRun_Draw", 0, "Run", "Draw is forbidden inside Driver executor or invariant callback"},
+			{"StepExec_Discard", 1, "Exec", "Discard is forbidden inside Driver executor or invariant callback"},
+			{"DriverReplay_RequireReached", 2, "Replay", "RequireReached must be called in the trial prologue"},
+		} {
+			spGuard := newSpyTB(t, "TestActiveTestingTBDrawLock_"+guardCase.name)
+			stGuard := Check(spGuard, func(at *T) {
+				_ = Range(0, 50).Draw(at, "x")
+				plan := drvIllegal.GenPlan(func() int { return 0 }).Draw(at, "gp")
+				k := guardCase.kind
+				tb := at.TestingTB()
+				switch guardCase.mode {
+				case "CheckInit":
+					plan.CheckInit(tb, &k)
+				case "Run":
+					plan.Run(tb, &k)
+				case "Exec":
+					plan.Steps()[0].Exec(tb, &k)
+				case "Replay":
+					m := 0
+					drvIllegal.Replay(tb, &m, &k, opIllegalDraw.Call())
+				}
+			}, WithChecks(5), WithSeed(11), WithEnv(nil))
+			spGuard.requireFail(t, spyFailContract, guardCase.want)
+			if stGuard.ShrinkTrials != 0 {
+				t.Fatalf("%s via active TestingTB() ran %d shrink trials, want 0", guardCase.name, stGuard.ShrinkTrials)
+			}
+		}
+	}
+}
+
+func TestWithSwarmDynamicTrialLocalVsHoistedCallSiteIdentityModel(t *testing.T) {
+	// 1. Dynamic inline Sample, OneOf, and Weighted constructed inside Custom on the active trial
+	//    goroutine share one per-trial Swarm mask per (trialCtorStack, arity), frequently locking
+	//    a 20-element draw sequence onto 1 or 2 of the 4 arms (which has probability < 6e-6 per
+	//    trial under uniform independent re-rolling).
+	countDistinct := func(xs []string) int {
+		seen := make(map[string]struct{}, len(xs))
+		for _, x := range xs {
+			seen[x] = struct{}{}
+		}
+		return len(seen)
+	}
+
+	inlineSampleTrialsSubset := 0
+	inlineOneOfTrialsSubset := 0
+	inlineWeightedTrialsSubset := 0
+	spyInlineSwarm := newSpyTB(t, "TestWithSwarmInlineDynamicChoiceLocksSubset")
+	Check(spyInlineSwarm, func(at *T) {
+		xsSample := Slice(Custom(func(inner *T) string {
+			return Sample("A", "B", "C", "D").Draw(inner, "sym")
+		}), 20, 20).Draw(at, "xs_sample")
+		if countDistinct(xsSample) <= 2 {
+			inlineSampleTrialsSubset++
+		}
+
+		xsOneOf := Slice(Custom(func(inner *T) string {
+			return OneOf(Just("A"), Just("B"), Just("C"), Just("D")).Draw(inner, "one")
+		}), 20, 20).Draw(at, "xs_oneof")
+		if countDistinct(xsOneOf) <= 2 {
+			inlineOneOfTrialsSubset++
+		}
+
+		xsWeighted := Slice(Custom(func(inner *T) string {
+			return Weighted(Alt(1, Just("A")), Alt(1, Just("B")), Alt(1, Just("C")), Alt(1, Just("D"))).Draw(inner, "wt")
+		}), 20, 20).Draw(at, "xs_weighted")
+		if countDistinct(xsWeighted) <= 2 {
+			inlineWeightedTrialsSubset++
+		}
+	}, WithChecks(40), WithSeed(11), WithSwarm(), WithEnv(nil))
+	spyInlineSwarm.requirePass(t)
+	if inlineSampleTrialsSubset < 10 || inlineOneOfTrialsSubset < 10 || inlineWeightedTrialsSubset < 10 {
+		t.Fatalf("inline dynamic choice generators failed to lock per-trial Swarm subset: sample=%d oneOf=%d weighted=%d (out of 40)",
+			inlineSampleTrialsSubset, inlineOneOfTrialsSubset, inlineWeightedTrialsSubset)
+	}
+
+	// Deep (>= 24 stack frames) inline dynamic Sample inside Check(..., WithSwarm()) overflows
+	// the 24-PC fast buffer onto collectOverflowCallerPCs and still locks one per-trial subset.
+	var drawDeepInlineSample func(depth int, inner *T) string
+	drawDeepInlineSample = func(depth int, inner *T) string {
+		if depth <= 0 {
+			return Sample("A", "B", "C", "D").Draw(inner, "deep_sym")
+		}
+		res := drawDeepInlineSample(depth-1, inner)
+		runtime.KeepAlive(depth)
+		return res
+	}
+	deepInlineSubsetTrials := 0
+	spyDeepInline := newSpyTB(t, "TestWithSwarmDeepOverflowDynamicSampleLocksSubset")
+	Check(spyDeepInline, func(at *T) {
+		xsDeep := Slice(Custom(func(inner *T) string {
+			return drawDeepInlineSample(30, inner)
+		}), 20, 20).Draw(at, "xs_deep")
+		if countDistinct(xsDeep) <= 2 {
+			deepInlineSubsetTrials++
+		}
+	}, WithChecks(40), WithSeed(13), WithSwarm(), WithEnv(nil))
+	spyDeepInline.requirePass(t)
+	if deepInlineSubsetTrials < 10 {
+		t.Fatalf("deep (>=24 frame) inline Sample locked <=2 symbols on only %d/40 trials", deepInlineSubsetTrials)
+	}
+
+	// AssertShrinks(..., WithSwarm()) also anchors trial-local constructor stacks on its trial goroutine.
+	type swarmShrinkSample struct {
+		extra int
+		syms  []int
+	}
+	allThrees := func(xs []int) bool {
+		if len(xs) != 12 {
+			return false
+		}
+		for _, v := range xs {
+			if v != 3 {
+				return false
+			}
+		}
+		return true
+	}
+	spyASSwarm := newSpyTB(t, "TestAssertShrinksWithSwarmDynamicCallSite")
+	AssertShrinks(spyASSwarm,
+		Custom(func(at *T) swarmShrinkSample {
+			extra := Range(0, 100).Draw(at, "extra")
+			syms := Slice(Custom(func(inner *T) int {
+				return Sample(0, 1, 2, 3).Draw(inner, "d")
+			}), 12, 12).Draw(at, "syms")
+			return swarmShrinkSample{extra: extra, syms: syms}
+		}),
+		func(v swarmShrinkSample) bool {
+			return v.extra >= 7 && allThrees(v.syms)
+		},
+		func(v swarmShrinkSample) bool {
+			return v.extra == 7 && allThrees(v.syms)
+		},
+		WithChecks(200), WithSeed(5), WithSwarm(), WithEnv(nil),
+	)
+	spyASSwarm.requirePass(t)
+
+	// Dynamic trial-local Deferred and Recursive generators constructed inside unanchored
+	// AssertShrinks(..., WithSwarm()) capture non-zero trial-local constructor stack hashes,
+	// lock stable per-trial Swarm subsets across repeated inline constructions, and assign
+	// independent masks across distinct inline construction sites.
+	{
+		defSubsetTrials := 0
+		recSubsetTrials := 0
+		disjointDefSingletons := 0
+		disjointRecSingletons := 0
+		var sawDefHashA, sawDefHashB, sawRecHashA, sawRecHashB uint64
+
+		// (a) Dynamic Deferred inside AssertShrinks(..., WithSwarm()) locks a per-trial subset and shrinks cleanly.
+		spyASDef := newSpyTB(t, "TestAssertShrinksWithSwarmDynamicDeferred")
+		AssertShrinks(spyASDef,
+			Custom(func(at *T) swarmShrinkSample {
+				extra := Range(0, 100).Draw(at, "extra")
+				syms := Slice(Custom(func(inner *T) int {
+					return Deferred(func() *Gen[int] {
+						return Sample(0, 1, 2, 3)
+					}).Draw(inner, "dd")
+				}), 12, 12).Draw(at, "syms")
+				return swarmShrinkSample{extra: extra, syms: syms}
+			}),
+			func(v swarmShrinkSample) bool {
+				return v.extra >= 9 && allThrees(v.syms)
+			},
+			func(v swarmShrinkSample) bool {
+				return v.extra == 9 && allThrees(v.syms)
+			},
+			WithChecks(200), WithSeed(5), WithSwarm(), WithEnv(nil),
+		)
+		spyASDef.requirePass(t)
+
+		// (b) Dynamic Recursive inside AssertShrinks(..., WithSwarm()) locks a per-trial step subset
+		//     and shrinks excess recursive step arms down to base leaves (exact 4 threes and 4 zeros).
+		countThreesNoOneTwo := func(xs []int) (threes int, pure bool) {
+			for _, x := range xs {
+				switch x {
+				case 0:
+				case 3:
+					threes++
+				default:
+					return 0, false
+				}
+			}
+			return threes, true
+		}
+		spyASRec := newSpyTB(t, "TestAssertShrinksWithSwarmDynamicRecursive")
+		AssertShrinks(spyASRec,
+			Custom(func(at *T) swarmShrinkSample {
+				extra := Range(0, 100).Draw(at, "extra")
+				syms := Slice(Custom(func(inner *T) int {
+					return Recursive(Just(0), func(*Gen[int]) *Gen[int] {
+						return Sample(1, 2, 3)
+					}).Draw(inner, "rd")
+				}), 8, 8).Draw(at, "rec_syms")
+				return swarmShrinkSample{extra: extra, syms: syms}
+			}),
+			func(v swarmShrinkSample) bool {
+				c3, pure := countThreesNoOneTwo(v.syms)
+				return v.extra >= 9 && pure && c3 >= 3
+			},
+			func(v swarmShrinkSample) bool {
+				c3, pure := countThreesNoOneTwo(v.syms)
+				return v.extra == 9 && pure && c3 == 3
+			},
+			WithChecks(200), WithSeed(17), WithSwarm(), WithEnv(nil),
+		)
+		spyASRec.requirePass(t)
+
+		// (c) Multi-site trial-local hash distinctness and subset masking across two inline Deferred
+		//     sites and two inline Recursive sites inside unanchored AssertShrinks(..., WithSwarm()).
+		for _, seed := range []uint64{19, 23, 29, 31} {
+			spSites := newSpyTB(t, "TestAssertShrinksWithSwarmMultiSiteHashes")
+			AssertShrinks(spSites,
+				Custom(func(at *T) int {
+					gate := Range(0, 19, ShrinkTo(19), Uniform()).Draw(at, "gate")
+					extra := Range(0, 50).Draw(at, "extra")
+					defSymsA := make([]string, 16)
+					defSymsB := make([]string, 16)
+					recSymsA := make([]string, 16)
+					recSymsB := make([]string, 16)
+					for i := range 16 {
+						defSymsA[i] = Deferred(func() *Gen[string] {
+							sawDefHashA = captureTrialLocalCtorHash()
+							return Sample("A", "B", "C", "D")
+						}).Draw(at, "da")
+						defSymsB[i] = Deferred(func() *Gen[string] {
+							sawDefHashB = captureTrialLocalCtorHash()
+							return Sample("A", "B", "C", "D")
+						}).Draw(at, "db")
+						recSymsA[i] = Recursive(Just("Z"), func(*Gen[string]) *Gen[string] {
+							sawRecHashA = captureTrialLocalCtorHash()
+							return Sample("A", "B", "C", "D")
+						}, WithMaxDepth(2)).Draw(at, "ra")
+						recSymsB[i] = Recursive(Just("Z"), func(*Gen[string]) *Gen[string] {
+							sawRecHashB = captureTrialLocalCtorHash()
+							return Sample("A", "B", "C", "D")
+						}, WithMaxDepth(2)).Draw(at, "rb")
+					}
+					if at.mode == modeAuto {
+						if countDistinct(defSymsA) <= 2 {
+							defSubsetTrials++
+						}
+						var nonZA, nonZB []string
+						for _, s := range recSymsA {
+							if s != "Z" {
+								nonZA = append(nonZA, s)
+							}
+						}
+						for _, s := range recSymsB {
+							if s != "Z" {
+								nonZB = append(nonZB, s)
+							}
+						}
+						if len(nonZA) >= 6 && countDistinct(nonZA) <= 2 {
+							recSubsetTrials++
+						}
+						if countDistinct(defSymsA) == 1 && countDistinct(defSymsB) == 1 && defSymsA[0] != defSymsB[0] {
+							disjointDefSingletons++
+						}
+						if len(nonZA) >= 4 && len(nonZB) >= 4 && countDistinct(nonZA) == 1 && countDistinct(nonZB) == 1 && nonZA[0] != nonZB[0] {
+							disjointRecSingletons++
+						}
+					}
+					if gate == 19 {
+						return 100 + extra
+					}
+					return 0
+				}),
+				func(v int) bool { return v >= 109 },
+				func(v int) bool { return v == 109 },
+				WithChecks(200), WithSeed(seed), WithSwarm(), WithEnv(nil),
+			)
+			spSites.requirePass(t)
+		}
+		if sawDefHashA == 0 || sawDefHashB == 0 || sawDefHashA == sawDefHashB {
+			t.Fatalf("AssertShrinks dynamic Deferred trialCtorHash = (0x%x, 0x%x), want distinct non-zero",
+				sawDefHashA, sawDefHashB)
+		}
+		if sawRecHashA == 0 || sawRecHashB == 0 || sawRecHashA == sawRecHashB {
+			t.Fatalf("AssertShrinks dynamic Recursive trialCtorHash = (0x%x, 0x%x), want distinct non-zero",
+				sawRecHashA, sawRecHashB)
+		}
+		if defSubsetTrials == 0 || recSubsetTrials == 0 || disjointDefSingletons == 0 || disjointRecSingletons == 0 {
+			t.Fatalf("AssertShrinks dynamic Deferred/Recursive Swarm masking failed: defSub=%d recSub=%d disjDef=%d disjRec=%d",
+				defSubsetTrials, recSubsetTrials, disjointDefSingletons, disjointRecSingletons)
+		}
+	}
+
+	// 2. Dynamic inline Sample inside Driver OpIn genFn under WithSwarm() locks a per-trial
+	//    subset across all 20 steps.
+	drvInlineSubsetTrials := 0
+	putInlineOp := OpIn("PutSym",
+		func(*[]string) *Gen[string] {
+			return Sample("A", "B", "C", "D")
+		},
+		func(m *[]string, sym string) { *m = append(*m, sym) },
+		func(_ *T, s *[]string, sym string) { *s = append(*s, sym) },
+	)
+	drvInlineSwarm := NewDriver([]Operation[[]string, *[]string]{putInlineOp}, WithSteps(20, 20), WithSwarm())
+	spyDrvSwarm := newSpyTB(t, "TestDriverWithSwarmOpInGenFnDynamicSubset")
+	Check(spyDrvSwarm, func(at *T) {
+		var m, s []string
+		drvInlineSwarm.Run(at, &m, &s)
+		if countDistinct(s) <= 2 {
+			drvInlineSubsetTrials++
+		}
+	}, WithChecks(40), WithSeed(29), WithSwarm(), WithEnv(nil))
+	spyDrvSwarm.requirePass(t)
+	if drvInlineSubsetTrials < 10 {
+		t.Fatalf("Driver WithSwarm OpIn genFn locked <=2 symbols on only %d/40 trials", drvInlineSubsetTrials)
+	}
+
+	// Variable-arity dynamic inline Sample inside Driver OpIn genFn under WithSwarm()
+	// (len(pool) == 2 on step 0, then len(pool) == 4 across steps 1..20) caches distinct
+	// masks per (trialCtorStack, arity) so the 4-arm draws receive a 4-arm Swarm mask.
+	type varArityState struct {
+		pool   []string
+		picks4 []string
+	}
+	varAritySubsetTrials := 0
+	varArityOp := OpIn("SamplePool",
+		func(m *varArityState) *Gen[string] {
+			return Sample(m.pool...)
+		},
+		func(m *varArityState, sym string) {
+			if len(m.pool) == 2 {
+				m.pool = []string{"A", "B", "C", "D"}
+				return
+			}
+			m.picks4 = append(m.picks4, sym)
+		},
+		func(_ *T, s *varArityState, sym string) {
+			if len(s.pool) == 2 {
+				s.pool = []string{"A", "B", "C", "D"}
+				return
+			}
+			s.picks4 = append(s.picks4, sym)
+		},
+	)
+	drvVarAritySwarm := NewDriver([]Operation[varArityState, *varArityState]{varArityOp}, WithSteps(21, 21), WithSwarm())
+	spyDrvVarArity := newSpyTB(t, "TestDriverWithSwarmOpInVariableArityDynamicSubset")
+	Check(spyDrvVarArity, func(at *T) {
+		m := varArityState{pool: []string{"A", "B"}}
+		s := varArityState{pool: []string{"A", "B"}}
+		drvVarAritySwarm.Run(at, &m, &s)
+		if len(s.picks4) == 20 && countDistinct(s.picks4) <= 2 {
+			varAritySubsetTrials++
+		}
+	}, WithChecks(40), WithSeed(37), WithSwarm(), WithEnv(nil))
+	spyDrvVarArity.requirePass(t)
+	if varAritySubsetTrials < 10 {
+		t.Fatalf("variable-arity Driver OpIn genFn locked <=2 of 4 symbols on only %d/40 trials", varAritySubsetTrials)
+	}
+
+	// 3. Two inline Sample sites on consecutive lines inside the same callback receive independent
+	//    per-trial Swarm masks (frequently locking onto distinct singletons in the same trial).
+	disjointInlineSingletons := 0
+	spyTwoInline := newSpyTB(t, "TestTwoConsecutiveInlineSampleSitesIndependentMasks")
+	Check(spyTwoInline, func(at *T) {
+		var xs1, xs2 []string
+		for range 12 {
+			xs1 = append(xs1, Sample("A", "B", "C", "D").Draw(at, "s1"))
+			xs2 = append(xs2, Sample("A", "B", "C", "D").Draw(at, "s2"))
+		}
+		if countDistinct(xs1) == 1 && countDistinct(xs2) == 1 && xs1[0] != xs2[0] {
+			disjointInlineSingletons++
+		}
+	}, WithChecks(80), WithSeed(41), WithSwarm(), WithEnv(nil))
+	spyTwoInline.requirePass(t)
+	if disjointInlineSingletons == 0 {
+		t.Fatalf("two consecutive inline Sample sites never drew disjoint singletons across 80 Swarm trials")
+	}
+
+	// 4. Two hoisted Sample generators (and two hoisted Deferred Sample generators) constructed
+	//    inside a setup loop share identical lexical construction PCs outside the trial goroutine
+	//    (trialCtorHash == 0) and MUST keep independent pointer-keyed per-trial Swarm masks.
+	var hoistedLoop [2]*Gen[string]
+	var hoistedDefLoop [2]*Gen[string]
+	for i := range 2 {
+		hoistedLoop[i] = Sample("A", "B", "C", "D")
+		hoistedDefLoop[i] = Deferred(func() *Gen[string] {
+			return Sample("A", "B", "C", "D")
+		})
+	}
+	disjointHoistedSingletons := 0
+	disjointHoistedDefSingletons := 0
+	spyHoistedLoop := newSpyTB(t, "TestHoistedLoopSampleAndDeferredIndependentSwarmMasks")
+	Check(spyHoistedLoop, func(at *T) {
+		a := Slice(hoistedLoop[0], 12, 12).Draw(at, "h0")
+		b := Slice(hoistedLoop[1], 12, 12).Draw(at, "h1")
+		if countDistinct(a) == 1 && countDistinct(b) == 1 && a[0] != b[0] {
+			disjointHoistedSingletons++
+		}
+		da := Slice(hoistedDefLoop[0], 12, 12).Draw(at, "hd0")
+		db := Slice(hoistedDefLoop[1], 12, 12).Draw(at, "hd1")
+		if countDistinct(da) == 1 && countDistinct(db) == 1 && da[0] != db[0] {
+			disjointHoistedDefSingletons++
+		}
+	}, WithChecks(80), WithSeed(53), WithSwarm(), WithEnv(nil))
+	spyHoistedLoop.requirePass(t)
+	if disjointHoistedSingletons == 0 || disjointHoistedDefSingletons == 0 {
+		t.Fatalf("hoisted setup-loop generators shared Swarm masks: direct=%d deferred=%d",
+			disjointHoistedSingletons, disjointHoistedDefSingletons)
+	}
+}
+
+func TestVerboseSummaryDriverStatsLoggingModel(t *testing.T) {
+	// 1. When a Driver executes during Check under ASSAY_VERBOSE=1, logVerboseSummary emits
+	//    sorted per-op executed and ineligible counts alongside early_stops.
+	openOp := Op("Open", func(m *int) { *m = 1 }, func(*T, *int) {}).
+		Pre(func(m *int) bool { return *m == 0 })
+	closeOp := Op("Close", func(m *int) { *m = 2 }, func(*T, *int) {}).
+		Pre(func(m *int) bool { return *m == 1 })
+	drv := NewDriver([]Operation[int, *int]{openOp, closeOp}, WithSteps(1, 3))
+
+	spyVerbDrv := newSpyTB(t, "TestVerboseSummaryLogsDriverStats")
+	stVerbDrv := Check(spyVerbDrv, func(at *T) {
+		m, s := 0, 0
+		drv.Run(at, &m, &s)
+	}, WithChecks(10), WithSeed(17), mapEnv(map[string]string{"ASSAY_VERBOSE": "1"}))
+	spyVerbDrv.requirePass(t)
+	logs := spyVerbDrv.joinedLogs()
+	wantHeader := fmt.Sprintf("assay: driver (early_stops=%d):", stVerbDrv.Driver.EarlyStops)
+	wantClose := fmt.Sprintf("  Close: executed=%d ineligible=%d",
+		stVerbDrv.Driver.Executed["Close"], stVerbDrv.Driver.Ineligible["Close"])
+	wantOpen := fmt.Sprintf("  Open: executed=%d ineligible=%d",
+		stVerbDrv.Driver.Executed["Open"], stVerbDrv.Driver.Ineligible["Open"])
+	if stVerbDrv.Driver.EarlyStops == 0 ||
+		!strings.Contains(logs, wantHeader) ||
+		!strings.Contains(logs, wantClose+"\n"+wantOpen) {
+		t.Fatalf("ASSAY_VERBOSE=1 Driver summary mismatch: stats=%+v\nlogs:\n%s", stVerbDrv.Driver, logs)
+	}
+
+	// 2. Negative control confirming non-Driver Check omits "assay: driver".
+	spyNoDrv := newSpyTB(t, "TestVerboseSummaryNoDriverOmitsBlock")
+	Check(spyNoDrv, func(at *T) {
+		_ = Bool().Draw(at, "b")
+	}, WithChecks(3), mapEnv(map[string]string{"ASSAY_VERBOSE": "1"}))
+	spyNoDrv.requirePass(t)
+	if strings.Contains(spyNoDrv.joinedLogs(), "assay: driver") {
+		t.Fatalf("non-Driver Check logged unexpected driver summary: %q", spyNoDrv.joinedLogs())
+	}
+}
+
+func TestRecursiveWithSwarmSuspendedAndEnclosingBranchCeilingModel(t *testing.T) {
+	// 1. Top-level Recursive(base, step, WithMaxDepth(4)) suspends its own frame's branch ceiling
+	//    while evaluating base and step so WithSwarm() can mask out arm 0 (lit0 and op0) on both
+	//    OneOf and Weighted across multi-node trees while every trial terminates within depth 4.
+	type recSwarmTree struct {
+		kind     string
+		children []recSwarmTree
+	}
+	var measureTree func(n recSwarmTree) (depth, leaves, internals, lit0s, op0s int)
+	measureTree = func(n recSwarmTree) (depth, leaves, internals, lit0s, op0s int) {
+		if len(n.children) == 0 {
+			if n.kind == "lit0" {
+				lit0s = 1
+			}
+			return 1, 1, 0, lit0s, 0
+		}
+		if n.kind == "op0" {
+			op0s = 1
+		}
+		maxChildDepth := 0
+		for _, ch := range n.children {
+			cd, cl, ci, c0, co0 := measureTree(ch)
+			maxChildDepth = max(maxChildDepth, cd)
+			leaves += cl
+			internals += ci
+			lit0s += c0
+			op0s += co0
+		}
+		return 1 + maxChildDepth, leaves, 1 + internals, lit0s, op0s
+	}
+	makeTriOp := func(kind string, self *Gen[recSwarmTree]) *Gen[recSwarmTree] {
+		return Custom(func(at *T) recSwarmTree {
+			c0 := self.draw(at)
+			c1 := self.draw(at)
+			c2 := self.draw(at)
+			return recSwarmTree{kind: kind, children: []recSwarmTree{c0, c1, c2}}
+		})
+	}
+
+	lit0 := Just(recSwarmTree{kind: "lit0"})
+	lit1 := Just(recSwarmTree{kind: "lit1"})
+	lit2 := Just(recSwarmTree{kind: "lit2"})
+
+	oneOfRecGen := Recursive(
+		OneOf(lit0, lit1, lit2),
+		func(self *Gen[recSwarmTree]) *Gen[recSwarmTree] {
+			return OneOf(makeTriOp("op0", self), makeTriOp("op1", self), makeTriOp("op2", self))
+		},
+		WithMaxDepth(4),
+	)
+	weightedRecGen := Recursive(
+		Weighted(Alt(8, lit0), Alt(1, lit1), Alt(1, lit2)),
+		func(self *Gen[recSwarmTree]) *Gen[recSwarmTree] {
+			return Weighted(Alt(8, makeTriOp("op0", self)), Alt(1, makeTriOp("op1", self)), Alt(1, makeTriOp("op2", self)))
+		},
+		WithMaxDepth(4),
+	)
+
+	measureForest := func(at *T, label string, trees []recSwarmTree) (maxD, totLeaves, totInt, totLit0, totOp0 int, sawZeroArm0MultiTree bool) {
+		for _, tr := range trees {
+			d, lv, in, l0, o0 := measureTree(tr)
+			if d < 1 || d > 4 {
+				at.Fatalf("%s Recursive tree depth=%d outside [1, 4]", label, d)
+			}
+			maxD = max(maxD, d)
+			totLeaves += lv
+			totInt += in
+			totLit0 += l0
+			totOp0 += o0
+			if in >= 2 && lv >= 5 && l0 == 0 && o0 == 0 {
+				sawZeroArm0MultiTree = true
+			}
+		}
+		return maxD, totLeaves, totInt, totLit0, totOp0, sawZeroArm0MultiTree
+	}
+
+	maxOneDepth, maxWtDepth := 0, 0
+	zeroArm0MultiTreeOneOf, zeroArm0MultiTreeWeighted := 0, 0
+	zeroArm0ForestOneOf, zeroArm0ForestWeighted := 0, 0
+	spyTopRec := newSpyTB(t, "TestTopLevelRecursiveWithSwarmMasksArm0AndBoundsDepth")
+	Check(spyTopRec, func(at *T) {
+		oneTrees := Slice(oneOfRecGen, 4, 4).Draw(at, "oneof_trees")
+		dOne, lvOne, inOne, l0One, o0One, treeZeroOne := measureForest(at, "OneOf", oneTrees)
+		maxOneDepth = max(maxOneDepth, dOne)
+		if treeZeroOne {
+			zeroArm0MultiTreeOneOf++
+		}
+		if inOne >= 5 && lvOne >= 12 && l0One == 0 && o0One == 0 {
+			zeroArm0ForestOneOf++
+		}
+
+		wtTrees := Slice(weightedRecGen, 4, 4).Draw(at, "weighted_trees")
+		dWt, lvWt, inWt, l0Wt, o0Wt, treeZeroWt := measureForest(at, "Weighted", wtTrees)
+		maxWtDepth = max(maxWtDepth, dWt)
+		if treeZeroWt {
+			zeroArm0MultiTreeWeighted++
+		}
+		if inWt >= 5 && lvWt >= 12 && l0Wt == 0 && o0Wt == 0 {
+			zeroArm0ForestWeighted++
+		}
+	}, WithChecks(160), WithSeed(31), WithSwarm(), WithEnv(nil))
+	spyTopRec.requirePass(t)
+	if maxOneDepth != 4 || maxWtDepth != 4 ||
+		zeroArm0MultiTreeOneOf < 5 || zeroArm0MultiTreeWeighted < 5 ||
+		zeroArm0ForestOneOf < 5 || zeroArm0ForestWeighted < 5 {
+		t.Fatalf("top-level Recursive WithSwarm failed: maxOne=%d maxWt=%d treeZero=(%d,%d) forestZero=(%d,%d)",
+			maxOneDepth, maxWtDepth, zeroArm0MultiTreeOneOf, zeroArm0MultiTreeWeighted, zeroArm0ForestOneOf, zeroArm0ForestWeighted)
+	}
+
+	// 2. Recursive nested inside an enclosing Deferred(..., WithMaxDepth(4)) preserves arm-0 Swarm
+	//    enablement below effMaxDepth (even on trials where the same hoisted OneOf or Weighted had
+	//    arm 0 masked out at top level) and lifts the Swarm mask completely at effMaxDepth.
+	sharedOneOf := OneOf(Just("A0"), Just("A1"), Just("A2"))
+	sharedWeighted := Weighted(Alt(2, Just("W0")), Alt(1, Just("W1")), Alt(1, Just("W2")))
+
+	type nestedCeilObs struct {
+		recSteps       int
+		onePicks       []string
+		wtPicks        []string
+		choicesEmitted int
+	}
+	countChoiceEvents := func(evs []ir.Event) int {
+		n := 0
+		for _, ev := range evs {
+			if ev.Kind == ir.EvChoice {
+				n++
+			}
+		}
+		return n
+	}
+	hasVal := func(xs []string, target string) bool {
+		return slices.Contains(xs, target)
+	}
+	allEqual := func(xs []string, target string) bool {
+		for _, x := range xs {
+			if x != target {
+				return false
+			}
+		}
+		return len(xs) > 0
+	}
+
+	enclosingDef := Deferred(func() *Gen[nestedCeilObs] {
+		innerRec := Recursive(
+			Custom(func(at *T) nestedCeilObs {
+				before := countChoiceEvents(at.tape.Events)
+				op := make([]string, 12)
+				wp := make([]string, 12)
+				for i := range 12 {
+					op[i] = sharedOneOf.draw(at)
+					wp[i] = sharedWeighted.draw(at)
+				}
+				after := countChoiceEvents(at.tape.Events)
+				return nestedCeilObs{
+					recSteps:       0,
+					onePicks:       op,
+					wtPicks:        wp,
+					choicesEmitted: after - before,
+				}
+			}),
+			func(self *Gen[nestedCeilObs]) *Gen[nestedCeilObs] {
+				return Map(self, func(sub nestedCeilObs) nestedCeilObs {
+					sub.recSteps++
+					return sub
+				})
+			},
+			WithMaxDepth(6),
+		)
+		return OneOf(Just(nestedCeilObs{recSteps: -1}), innerRec)
+	}, WithMaxDepth(4))
+
+	sawOneArm0RestoredBelowCeil := 0
+	sawWtArm0RestoredBelowCeil := 0
+	sawLiftedAtCeilWhileMasked := 0
+	spyNestedRec := newSpyTB(t, "TestEnclosingDeferredPreservesArm0SwarmAndLiftsAtEffMaxDepth")
+	Check(spyNestedRec, func(at *T) {
+		topOne := Slice(sharedOneOf, 16, 16).Draw(at, "top_one")
+		topWt := Slice(sharedWeighted, 16, 16).Draw(at, "top_wt")
+		obs := enclosingDef.Draw(at, "nested")
+		if obs.recSteps > 2 {
+			at.Fatalf("inner Recursive exceeded enclosing Deferred WithMaxDepth(4): recSteps=%d", obs.recSteps)
+		}
+		switch obs.recSteps {
+		case 0, 1:
+			if obs.choicesEmitted != 24 {
+				at.Fatalf("below effMaxDepth emitted %d Choice events, want 24", obs.choicesEmitted)
+			}
+			if !hasVal(topOne, "A0") && hasVal(obs.onePicks, "A0") && (hasVal(obs.onePicks, "A1") || hasVal(obs.onePicks, "A2")) {
+				sawOneArm0RestoredBelowCeil++
+			}
+			if !hasVal(topWt, "W0") && hasVal(obs.wtPicks, "W0") && (hasVal(obs.wtPicks, "W1") || hasVal(obs.wtPicks, "W2")) {
+				sawWtArm0RestoredBelowCeil++
+			}
+		case 2:
+			if !allEqual(obs.onePicks, "A0") || !allEqual(obs.wtPicks, "W0") || obs.choicesEmitted != 0 {
+				at.Fatalf("at enclosing Deferred effMaxDepth=4 failed to lift Swarm mask: one=%v wt=%v choices=%d",
+					obs.onePicks, obs.wtPicks, obs.choicesEmitted)
+			}
+			if !hasVal(topOne, "A0") || !hasVal(topWt, "W0") {
+				sawLiftedAtCeilWhileMasked++
+			}
+		}
+	}, WithChecks(200), WithSeed(37), WithSwarm(), WithEnv(nil))
+	spyNestedRec.requirePass(t)
+	if sawOneArm0RestoredBelowCeil == 0 || sawWtArm0RestoredBelowCeil == 0 || sawLiftedAtCeilWhileMasked == 0 {
+		t.Fatalf("enclosing Deferred -> Recursive Swarm ceiling check under-observed: oneRestored=%d wtRestored=%d liftedWhileMasked=%d",
+			sawOneArm0RestoredBelowCeil, sawWtArm0RestoredBelowCeil, sawLiftedAtCeilWhileMasked)
+	}
+
+	// 3. Rebased enclosing Deferred branchOrigin (entered at outer Recursive d=3 -> Deferred d=4 with
+	//    branchOrigin=3, branchCeil=7, effMaxDepth=4) is restored verbatim by an inner tighter
+	//    Recursive(..., WithMaxDepth(1)) at d=6 so effective branch depth is (3, 4) (threshold 7/8).
+	buildRebasedTarget := func(out *string) func(*T) {
+		return func(at *T) {
+			defStep := 0
+			var def4 *Gen[string]
+			def4 = Deferred(func() *Gen[string] {
+				innerRec1 := Recursive(
+					OneOf(Just("L0"), Just("L1")),
+					func(self *Gen[string]) *Gen[string] { return self },
+					WithMaxDepth(1),
+				)
+				return Custom(func(dt *T) string {
+					defStep++
+					if defStep == 1 {
+						return OneOf(Just("done"), def4).draw(dt)
+					}
+					return OneOf(Just("done"), innerRec1).draw(dt)
+				})
+			}, WithMaxDepth(4))
+
+			outerSteps := 0
+			outer16 := Recursive(Just("base"), func(self *Gen[string]) *Gen[string] {
+				return Custom(func(ot *T) string {
+					outerSteps++
+					if outerSteps < 3 {
+						return self.draw(ot)
+					}
+					return def4.draw(ot)
+				})
+			}, WithMaxDepth(16))
+			*out = outer16.Draw(at, "rebased_branch_origin")
+		}
+	}
+	var gotBelow, gotAt string
+	spyRebaseLow := newSpyTB(t, "TestSuspendRecRestoresRebasedParentBranchOriginLow")
+	runMakeFuzzTarget(spyRebaseLow, buildRebasedTarget(&gotBelow), []byte{3, 7, 7, 1, 1, 1})
+	spyRebaseLow.requirePass(t)
+	spyRebaseHigh := newSpyTB(t, "TestSuspendRecRestoresRebasedParentBranchOriginHigh")
+	runMakeFuzzTarget(spyRebaseHigh, buildRebasedTarget(&gotAt), []byte{7, 7, 7, 1, 1, 1})
+	spyRebaseHigh.requirePass(t)
+	if gotBelow != "L0" || gotAt != "L1" {
+		t.Fatalf("rebased parent branchOrigin restoration mismatch: raw=3->%q (want L0), raw=7->%q (want L1)",
+			gotBelow, gotAt)
+	}
+}
+
+func TestWithInvariantIndependentSwarmInstanceIdentityModel(t *testing.T) {
+	mkOp := func(name string) Operation[[]string, *[]string] {
+		return Op(name,
+			func(m *[]string) { *m = append(*m, name) },
+			func(_ *T, s *[]string) { *s = append(*s, name) },
+		)
+	}
+	ops := []Operation[[]string, *[]string]{mkOp("A"), mkOp("B"), mkOp("C")}
+	drv := NewDriver(ops, WithSteps(15, 15), WithSwarm())
+	invChecks := 0
+	invDrv := WithInvariant(drv,
+		func(m *[]string) int { return len(*m) },
+		func(et *T, s *[]string, wantLen int) {
+			invChecks++
+			if len(*s) != wantLen {
+				et.Fatalf("invariant len(*s)=%d, want %d", len(*s), wantLen)
+			}
+		},
+	)
+
+	singleUniformOp := func(steps []string) (string, bool) {
+		if len(steps) != 15 {
+			return "", false
+		}
+		first := steps[0]
+		for _, op := range steps[1:] {
+			if op != first {
+				return "", false
+			}
+		}
+		return first, true
+	}
+
+	disjointSingletonTrials := 0
+	baseADisjointInvTrials := 0
+	const trials = 120
+	spy := newSpyTB(t, "TestWithInvariantIndependentSwarmMasks")
+	Check(spy, func(at *T) {
+		var mBase, sBase []string
+		drv.Run(at, &mBase, &sBase)
+
+		var mInv, sInv []string
+		invDrv.Run(at, &mInv, &sInv)
+
+		opBase, okBase := singleUniformOp(sBase)
+		opInv, okInv := singleUniformOp(sInv)
+		if okBase && okInv && opBase != opInv {
+			disjointSingletonTrials++
+			if opBase == "A" && (opInv == "B" || opInv == "C") {
+				baseADisjointInvTrials++
+			}
+		}
+	}, WithChecks(trials), WithSeed(43), WithEnv(nil))
+	spy.requirePass(t)
+	if invChecks != trials*16 {
+		t.Fatalf("WithInvariant ran %d invariant checks across %d 15-step trials, want %d",
+			invChecks, trials, trials*16)
+	}
+	if disjointSingletonTrials < 5 || baseADisjointInvTrials == 0 {
+		t.Fatalf("drv and WithInvariant(drv) failed to draw independent Swarm masks: disjoint=%d baseA_invBC=%d",
+			disjointSingletonTrials, baseADisjointInvTrials)
 	}
 }

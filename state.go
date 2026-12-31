@@ -234,6 +234,20 @@ func (s Step[M, S]) GoString() string {
 	return s.goStr
 }
 
+func nonAssayCallerHelper(tb TB) tbHelper {
+	if tb == nil {
+		return nil
+	}
+	at, isAssayT := unwrapAssayT(tb)
+	if !isAssayT {
+		return tb
+	}
+	if at != nil && at.standalone {
+		return at.outerTB
+	}
+	return nil
+}
+
 // Exec executes s's bound SUT callback followed by all registered post-step
 // invariants against s's pre-computed snapshots under a draw-free, discard-free
 // *T. Panics if tb == nil or s is a zero-value Step.
@@ -244,10 +258,8 @@ func (s Step[M, S]) Exec(tb TB, sut S) {
 	if s.bound == nil {
 		panic("assay: Step.Exec called on zero-value Step")
 	}
-	if at, isAssayT := tb.(*T); !isAssayT {
-		tb.Helper()
-	} else if at != nil && at.standalone {
-		at.outerTB.Helper()
+	if h := nonAssayCallerHelper(tb); h != nil {
+		h.Helper()
 	}
 	runWithExecutorTB(tb, func(et *T) {
 		if et.standalone {
@@ -276,12 +288,8 @@ type Plan[M, S any] struct {
 // CheckInit verifies all registered initial invariants against s using
 // pre-computed initial model snapshots. Panics if tb == nil.
 func (p Plan[M, S]) CheckInit(tb TB, s S) {
-	if tb != nil {
-		if at, isAssayT := tb.(*T); !isAssayT {
-			tb.Helper()
-		} else if at != nil && at.standalone {
-			at.outerTB.Helper()
-		}
+	if h := nonAssayCallerHelper(tb); h != nil {
+		h.Helper()
 	}
 	runWithExecutorTB(tb, func(et *T) {
 		if et.standalone {
@@ -309,12 +317,8 @@ func (p Plan[M, S]) Steps() []Step[M, S] {
 // Run executes p.CheckInit(tb, s) followed by every step in p. Panics if
 // tb == nil.
 func (p Plan[M, S]) Run(tb TB, s S) {
-	if tb != nil {
-		if at, isAssayT := tb.(*T); !isAssayT {
-			tb.Helper()
-		} else if at != nil && at.standalone {
-			at.outerTB.Helper()
-		}
+	if h := nonAssayCallerHelper(tb); h != nil {
+		h.Helper()
 	}
 	runWithExecutorTB(tb, func(et *T) {
 		if et.standalone {
@@ -723,7 +727,7 @@ func newLayerInstID() *byte {
 // driver supporting inline Run, Property, pre-evaluated GenPlan, and
 // zero-draw Replay execution.
 type Driver[M, S any] struct {
-	instID        *byte
+	swarmID       *swarmInst
 	layers        []driverLayerID
 	discardOrigin discardOrigin
 	cfg           driverConfig
@@ -790,10 +794,9 @@ func NewDriver[M, S any](ops []Operation[M, S], opts ...DriverOption) *Driver[M,
 	}
 
 	disc, origin := captureLayerOrigin("driver-ineligible")
-	instID := newLayerInstID()
 	return &Driver[M, S]{
-		instID:        instID,
-		layers:        []driverLayerID{{instID: instID, origin: origin}},
+		swarmID:       &swarmInst{},
+		layers:        []driverLayerID{{instID: newLayerInstID(), origin: origin}},
 		discardOrigin: disc,
 		cfg:           cfg,
 		ops:           clonedOps,
@@ -804,16 +807,15 @@ func NewDriver[M, S any](ops []Operation[M, S], opts ...DriverOption) *Driver[M,
 	}
 }
 
-func appendDriverLayer(base []driverLayerID) (*byte, []driverLayerID) {
+func appendDriverLayer(base []driverLayerID) []driverLayerID {
 	_, origin := captureLayerOrigin("")
-	instID := newLayerInstID()
 	layers := make([]driverLayerID, len(base)+1)
 	copy(layers, base)
 	layers[len(base)] = driverLayerID{
-		instID: instID,
+		instID: newLayerInstID(),
 		origin: origin,
 	}
-	return instID, layers
+	return layers
 }
 
 // WithInvariant returns a new immutable *Driver[M, S] checking checkFn against
@@ -839,9 +841,9 @@ func WithInvariant[M, S, Snap any](drv *Driver[M, S], snapFn func(*M) Snap, chec
 			checkFn(t, s, snap)
 		}
 	}
-	instID, layers := appendDriverLayer(drv.layers)
+	layers := appendDriverLayer(drv.layers)
 	cp := *drv
-	cp.instID = instID
+	cp.swarmID = &swarmInst{}
 	cp.layers = layers
 	cp.invariants = invs
 	return &cp
@@ -862,7 +864,7 @@ func (drv *Driver[M, S]) snapshotInvariantsInto(dst []func(*T, S), m *M) []func(
 	return dst
 }
 
-func (drv *Driver[M, S]) evalEligibility(t *T, m *M, eligWeights []uint32) (eligCount, firstIdx int) {
+func (drv *Driver[M, S]) evalEligibility(t *T, m *M, phaseIdx int, eligWeights []uint32) (eligCount, firstIdx int) {
 	firstIdx = -1
 	for i, op := range drv.ops {
 		w := drv.staticWeights[i]
@@ -872,7 +874,7 @@ func (drv *Driver[M, S]) evalEligibility(t *T, m *M, eligWeights []uint32) (elig
 		}
 		if pre := op.opPre(); pre != nil && !pre(m) {
 			eligWeights[i] = 0
-			t.noteDriverOpIneligible(op.opName())
+			t.noteDriverOpIneligible(phaseIdx, op.opName())
 			continue
 		}
 		eligWeights[i] = w
@@ -964,7 +966,7 @@ func (drv *Driver[M, S]) executeAdaptiveSteps(
 			// or newly entered conditional branch: default minSteps steps to their
 			// shrink targets during adaptive replay.
 			for range minSteps {
-				eligCount, firstIdx := drv.evalEligibility(t, m, eligWeights)
+				eligCount, firstIdx := drv.evalEligibility(t, m, phaseIdx, eligWeights)
 				if eligCount == 0 {
 					t.rejectShrinkCandidate()
 				}
@@ -981,7 +983,7 @@ func (drv *Driver[M, S]) executeAdaptiveSteps(
 		eligCount := 0
 		for *executed < n {
 			if !haveElig {
-				eligCount, _ = drv.evalEligibility(t, m, eligWeights)
+				eligCount, _ = drv.evalEligibility(t, m, phaseIdx, eligWeights)
 				haveElig = true
 			}
 			recOpIdx, validOp, hasAction := t.adaptive.PeekNextActionOp()
@@ -1092,7 +1094,7 @@ func (drv *Driver[M, S]) executeSequence(
 	}
 
 	for k := 0; k < n; k++ {
-		eligCount, _ := drv.evalEligibility(t, m, eligWeights)
+		eligCount, _ := drv.evalEligibility(t, m, phaseIdx, eligWeights)
 		if eligCount == 0 {
 			if k < minSteps {
 				t.discardWithOrigin(drv.discardOrigin)
@@ -1100,7 +1102,7 @@ func (drv *Driver[M, S]) executeSequence(
 			if t.mode == modeStrictReplay && !t.strict.inContinuation() {
 				t.abortReplayDivergence(fmt.Sprintf("replay Driver length(%d) exceeds early-stop step count %d", n, k))
 			}
-			t.noteDriverEarlyStop()
+			t.noteDriverEarlyStop(phaseIdx)
 			if lenEventIdx >= 0 {
 				t.setTapeIntAt(lenEventIdx, int64(k))
 			}
@@ -1117,7 +1119,7 @@ func (drv *Driver[M, S]) executeSequence(
 			walkWeights = biasWeights
 		}
 		t.pushSpan(ir.SpanAction, "", shrink.EventMeta{})
-		opIdx := int(t.chooseChoiceWithBiasAndSwarm(eligWeights, walkWeights, drv.staticWeights, drv.instID, drv.cfg.swarm, false))
+		opIdx := int(t.chooseChoiceWithBiasAndSwarm(eligWeights, walkWeights, drv.staticWeights, drv.swarmID, drv.cfg.swarm, false))
 		drv.finishChosenStep(t, m, s, phaseIdx, k, opIdx, plan, checkBuf[:], onChosenStep)
 	}
 
@@ -1197,7 +1199,7 @@ func (drv *Driver[M, S]) Property(newModel func() M, newSUT func(*T) S) func(*T)
 	if newSUT == nil {
 		panic("assay: Driver.Property requires non-nil newSUT")
 	}
-	_, propLayers := appendDriverLayer(drv.layers)
+	propLayers := appendDriverLayer(drv.layers)
 	return func(t *T) {
 		if t == nil {
 			panic("assay: Driver.Property invoked with nil *T")
@@ -1225,7 +1227,7 @@ func (drv *Driver[M, S]) GenPlan(newModel func() M) *Gen[Plan[M, S]] {
 	if newModel == nil {
 		panic("assay: Driver.GenPlan requires non-nil newModel")
 	}
-	_, planLayers := appendDriverLayer(drv.layers)
+	planLayers := appendDriverLayer(drv.layers)
 	return newGen(func(t *T) Plan[M, S] {
 		m := newModel()
 		var zeroS S
@@ -1262,10 +1264,8 @@ func (drv *Driver[M, S]) Replay(tb TB, m *M, s S, calls ...Call[M, S]) {
 	if m == nil {
 		panic("assay: Driver.Replay requires non-nil model pointer")
 	}
-	if at, isAssayT := tb.(*T); !isAssayT {
-		tb.Helper()
-	} else if at != nil && at.standalone {
-		at.outerTB.Helper()
+	if h := nonAssayCallerHelper(tb); h != nil {
+		h.Helper()
 	}
 	runWithExecutorTB(tb, func(et *T) {
 		if et.standalone {

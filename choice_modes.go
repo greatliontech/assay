@@ -103,16 +103,18 @@ func (t *T) noteDriverStepExecuted(phaseIdx int, opName string) {
 	})
 }
 
-func (t *T) noteDriverOpIneligible(opName string) {
+func (t *T) noteDriverOpIneligible(phaseIdx int, opName string) {
 	t.recordDriverTelemetry(driverTelemetryEvent{
-		kind:   driverEvIneligible,
-		opName: opName,
+		kind:     driverEvIneligible,
+		phaseIdx: phaseIdx,
+		opName:   opName,
 	})
 }
 
-func (t *T) noteDriverEarlyStop() {
+func (t *T) noteDriverEarlyStop(phaseIdx int) {
 	t.recordDriverTelemetry(driverTelemetryEvent{
-		kind: driverEvEarlyStop,
+		kind:     driverEvEarlyStop,
+		phaseIdx: phaseIdx,
 	})
 }
 
@@ -174,7 +176,7 @@ func (t *T) setWalkHintEnabled(enabled bool) {
 }
 
 func (t *T) pushRecCeiling(ownMaxDepth int) {
-	parent := recCeiling{origin: 0, ceil: math.MaxInt}
+	parent := recCeiling{ceil: math.MaxInt, branchCeil: math.MaxInt}
 	if n := len(t.recCeilStack); n > 0 {
 		parent = t.recCeilStack[n-1]
 	}
@@ -186,7 +188,25 @@ func (t *T) pushRecCeiling(ownMaxDepth int) {
 		ceil = ownCeil
 		origin = d - 1
 	}
-	t.recCeilStack = append(t.recCeilStack, recCeiling{origin: origin, ceil: ceil})
+	t.recCeilStack = append(t.recCeilStack, recCeiling{
+		origin:       origin,
+		ceil:         ceil,
+		branchOrigin: origin,
+		branchCeil:   ceil,
+	})
+}
+
+func (t *T) suspendRecOwnBranchCeiling() {
+	topIdx := t.recSpanDepth - 1
+	parentBranchOrigin := 0
+	parentBranchCeil := math.MaxInt
+	if topIdx > 0 {
+		prev := t.recCeilStack[topIdx-1]
+		parentBranchOrigin = prev.branchOrigin
+		parentBranchCeil = prev.branchCeil
+	}
+	t.recCeilStack[topIdx].branchOrigin = parentBranchOrigin
+	t.recCeilStack[topIdx].branchCeil = parentBranchCeil
 }
 
 func (t *T) pushSpan(kind ir.SpanKind, tag string, meta shrink.EventMeta) {
@@ -476,16 +496,7 @@ func (t *T) filterRetry(origin discardOrigin, tryOnce func() bool) {
 	}
 }
 
-func (t *T) getOrDrawSwarmMaskFor(instID *byte, weights []uint32, forceSwarm bool) []bool {
-	if t.mode != modeAuto || t.standalone || (!t.swarmEnabled && !forceSwarm) || instID == nil {
-		return nil
-	}
-	if t.swarmMasks == nil {
-		t.swarmMasks = make(map[*byte][]bool, 4)
-	}
-	if m, ok := t.swarmMasks[instID]; ok && len(m) == len(weights) {
-		return m
-	}
+func (t *T) drawSwarmMask(weights []uint32) []bool {
 	mask := make([]bool, len(weights))
 	var posIdxs []int
 	enabled := 0
@@ -501,7 +512,33 @@ func (t *T) getOrDrawSwarmMaskFor(instID *byte, weights []uint32, forceSwarm boo
 	if enabled == 0 && len(posIdxs) > 0 {
 		mask[posIdxs[t.rng.IntN(len(posIdxs))]] = true
 	}
-	t.swarmMasks[instID] = mask
+	return mask
+}
+
+func (t *T) getOrDrawSwarmMaskFor(inst *swarmInst, weights []uint32, forceSwarm bool) []bool {
+	if t.mode != modeAuto || t.standalone || (!t.swarmEnabled && !forceSwarm) || inst == nil {
+		return nil
+	}
+	if inst.trialCtorHash != 0 {
+		key := swarmSiteKey{ctorHash: inst.trialCtorHash, arity: len(weights)}
+		if m, ok := t.swarmSiteMasks[key]; ok {
+			return m
+		}
+		mask := t.drawSwarmMask(weights)
+		if t.swarmSiteMasks == nil {
+			t.swarmSiteMasks = make(map[swarmSiteKey][]bool, 4)
+		}
+		t.swarmSiteMasks[key] = mask
+		return mask
+	}
+	if m, ok := t.swarmMasks[inst]; ok && len(m) == len(weights) {
+		return m
+	}
+	mask := t.drawSwarmMask(weights)
+	if t.swarmMasks == nil {
+		t.swarmMasks = make(map[*swarmInst][]bool, 4)
+	}
+	t.swarmMasks[inst] = mask
 	return mask
 }
 
@@ -740,19 +777,19 @@ func (t *T) walkChooseChoice(weights []uint32, mask []bool, recDepth, maxRecDept
 	return t.walk.ChooseChoice(t.choiceScratch, mask, recDepth, maxRecDepth)
 }
 
-func (t *T) chooseLeafChoice(weights []uint32, swarmInstID *byte) uint64 {
-	return t.chooseChoiceCore(weights, weights, weights, swarmInstID, false, false, true)
+func (t *T) chooseLeafChoice(weights []uint32, inst *swarmInst) uint64 {
+	return t.chooseChoiceCore(weights, weights, weights, inst, false, false, true)
 }
 
-func (t *T) chooseChoice(weights []uint32, swarmInstID *byte, isRecursiveBranch bool) uint64 {
-	return t.chooseChoiceCore(weights, weights, weights, swarmInstID, false, isRecursiveBranch, false)
+func (t *T) chooseChoice(weights []uint32, inst *swarmInst, isRecursiveBranch bool) uint64 {
+	return t.chooseChoiceCore(weights, weights, weights, inst, false, isRecursiveBranch, false)
 }
 
-func (t *T) chooseChoiceWithBiasAndSwarm(weights, walkWeights, swarmWeights []uint32, swarmInstID *byte, forceSwarm, isRecursiveBranch bool) uint64 {
-	return t.chooseChoiceCore(weights, walkWeights, swarmWeights, swarmInstID, forceSwarm, isRecursiveBranch, false)
+func (t *T) chooseChoiceWithBiasAndSwarm(weights, walkWeights, swarmWeights []uint32, inst *swarmInst, forceSwarm, isRecursiveBranch bool) uint64 {
+	return t.chooseChoiceCore(weights, walkWeights, swarmWeights, inst, forceSwarm, isRecursiveBranch, false)
 }
 
-func (t *T) chooseChoiceCore(weights, walkWeights, swarmWeights []uint32, swarmInstID *byte, forceSwarm, isRecursiveBranch, isLeaf bool) uint64 {
+func (t *T) chooseChoiceCore(weights, walkWeights, swarmWeights []uint32, inst *swarmInst, forceSwarm, isRecursiveBranch, isLeaf bool) uint64 {
 	t.closePrologue()
 	firstPos, posArms := ir.PositiveArms(weights)
 	if posArms == 0 {
@@ -765,17 +802,19 @@ func (t *T) chooseChoiceCore(weights, walkWeights, swarmWeights []uint32, swarmI
 	effMaxDepth := choicetree.DefaultMaxRecDepth
 	if isRecursiveBranch && t.recSpanDepth > 0 {
 		top := t.recCeilStack[t.recSpanDepth-1]
-		effRecDepth = t.recSpanDepth - top.origin
-		effMaxDepth = top.ceil - top.origin
-		if effRecDepth >= effMaxDepth {
-			return uint64(firstPos)
+		if top.branchCeil < math.MaxInt {
+			effRecDepth = t.recSpanDepth - top.branchOrigin
+			effMaxDepth = top.branchCeil - top.branchOrigin
+			if effRecDepth >= effMaxDepth {
+				return uint64(firstPos)
+			}
 		}
 	}
 
 	var chosen uint64
 	switch t.mode {
 	case modeAuto:
-		mask := t.getOrDrawSwarmMaskFor(swarmInstID, swarmWeights, forceSwarm)
+		mask := t.getOrDrawSwarmMaskFor(inst, swarmWeights, forceSwarm)
 		var err error
 		chosen, err = t.walkChooseChoice(walkWeights, mask, effRecDepth, effMaxDepth)
 		t.handleWalkErr(err)

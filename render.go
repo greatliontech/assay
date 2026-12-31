@@ -210,6 +210,19 @@ func renderFuzzFailure(tr trialResult, onFailureOutputs []string) string {
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
+const uniqueSliceExhaustHint = "hint: UniqueSlice and UniqueSliceBy sample with replacement and discard duplicate collisions under MustExhaust, consider PermSlice or Subslice over a finite slice for zero-discard exhaustion"
+
+func writeSortedDiscardReasons(b *strings.Builder, reasons map[string]int) {
+	keys := make([]string, 0, len(reasons))
+	for k := range reasons {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		fmt.Fprintf(b, "  discard %s: %d\n", k, reasons[k])
+	}
+}
+
 func renderDiscardExhaustion(checks, discards int, exhausted bool, reasons map[string]int) string {
 	var b strings.Builder
 	if exhausted {
@@ -217,13 +230,21 @@ func renderDiscardExhaustion(checks, discards int, exhausted bool, reasons map[s
 	} else {
 		fmt.Fprintf(&b, "assay: healthcheck discard-exhaustion failed: %d discards exceeded limit (%d passing checks)\n", discards, checks)
 	}
-	keys := make([]string, 0, len(reasons))
-	for k := range reasons {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	for _, k := range keys {
-		fmt.Fprintf(&b, "  discard %s: %d\n", k, reasons[k])
+	writeSortedDiscardReasons(&b, reasons)
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+func renderMustExhaustLimit(maxCases, checks, discards int, reasons map[string]int, sawUniqueCollision bool) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "assay: MustExhaust(%d) reached trial limit (%d checks, %d discards) before exhausting domain",
+		maxCases, checks, discards)
+	if len(reasons) > 0 {
+		b.WriteByte('\n')
+		writeSortedDiscardReasons(&b, reasons)
+		if sawUniqueCollision {
+			b.WriteString("  ")
+			b.WriteString(uniqueSliceExhaustHint)
+		}
 	}
 	return strings.TrimSuffix(b.String(), "\n")
 }
@@ -395,6 +416,26 @@ func formatSortedLabelTable(checks int, labels map[string]int, indent string) st
 	return b.String()
 }
 
+func formatSortedDriverStatsTable(drv DriverStats, indent string) string {
+	seen := make(map[string]struct{}, len(drv.Executed)+len(drv.Ineligible))
+	for k := range drv.Executed {
+		seen[k] = struct{}{}
+	}
+	for k := range drv.Ineligible {
+		seen[k] = struct{}{}
+	}
+	keys := make([]string, 0, len(seen))
+	for k := range seen {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	var b strings.Builder
+	for _, k := range keys {
+		fmt.Fprintf(&b, "%s%s: executed=%d ineligible=%d\n", indent, k, drv.Executed[k], drv.Ineligible[k])
+	}
+	return b.String()
+}
+
 func (env *runnerEnv) logVerboseSummary(stats Stats) {
 	env.outerTB.Helper()
 	env.outerTB.Logf("assay: completed checks=%d discards=%d exhausted=%v shrink_trials=%d seed=%d",
@@ -402,12 +443,17 @@ func (env *runnerEnv) logVerboseSummary(stats Stats) {
 	if len(stats.Labels) > 0 {
 		env.outerTB.Logf("assay: labels:\n%s", strings.TrimSuffix(formatSortedLabelTable(stats.Checks, stats.Labels, "  "), "\n"))
 	}
+	if body := strings.TrimSuffix(formatSortedDriverStatsTable(stats.Driver, "  "), "\n"); body != "" {
+		env.outerTB.Logf("assay: driver (early_stops=%d):\n%s", stats.Driver.EarlyStops, body)
+	}
 }
 
 type unreachedDriverReport struct {
-	unreached   []string
-	opSpecs     []driverOpSpec
-	executedOps map[string]int
+	unreached     []string
+	opSpecs       []driverOpSpec
+	executedOps   map[string]int
+	ineligibleOps map[string]int
+	earlyStops    int
 }
 
 func renderUnreachedDriverOps(checks int, reports []unreachedDriverReport) string {
@@ -424,10 +470,13 @@ func renderUnreachedDriverOps(checks int, reports []unreachedDriverReport) strin
 		for _, sp := range sorted {
 			cnt := rep.executedOps[sp.name]
 			if sp.weight == 0 {
-				fmt.Fprintf(&b, "    %s: %d (weight=0)\n", sp.name, cnt)
+				fmt.Fprintf(&b, "    %s: %d executed (weight=0)\n", sp.name, cnt)
 			} else {
-				fmt.Fprintf(&b, "    %s: %d\n", sp.name, cnt)
+				fmt.Fprintf(&b, "    %s: %d executed, %d ineligible\n", sp.name, cnt, rep.ineligibleOps[sp.name])
 			}
+		}
+		if rep.earlyStops > 0 {
+			fmt.Fprintf(&b, "  early stops: %d\n", rep.earlyStops)
 		}
 	}
 	return strings.TrimSuffix(b.String(), "\n")

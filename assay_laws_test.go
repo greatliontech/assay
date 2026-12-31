@@ -609,12 +609,17 @@ func TestMakeFuzzSplitEndsLaws(t *testing.T) {
 		}
 		return s
 	}
-	recWeightedFuzz := Recursive(func(self *Gen[int]) *Gen[int] {
-		return Weighted(
-			Alt(4, Just(1)),
-			Alt(1, Map(Slice(self, 1, 4), sumInts)),
-		)
-	})
+	var recWeightedFuzz *Gen[int]
+	{
+		var self *Gen[int]
+		self = Deferred(func() *Gen[int] {
+			return Weighted(
+				Alt(4, Just(1)),
+				Alt(1, Map(Slice(self, 1, 4), sumInts)),
+			)
+		})
+		recWeightedFuzz = self
+	}
 	for _, fuzzBuf := range [][]byte{
 		bytes.Repeat([]byte{0xff}, 4096),
 		bytes.Repeat([]byte{0x04, 0x03, 0x02, 0x01}, 1024),
@@ -1831,12 +1836,13 @@ func TestGeneratorSixModeUniversalContractLaws(t *testing.T) {
 		minimal: func(tr *recContractTree) bool { return tr.Next == nil && tr.Leaf == 9 },
 	})
 
-	recFixedGen := Recursive(func(self *Gen[*recContractTree]) *Gen[*recContractTree] {
-		return OneOf(
-			Map(Range(0, 30), func(n int) *recContractTree { return &recContractTree{Leaf: n} }),
-			Map(self, func(ch *recContractTree) *recContractTree { return &recContractTree{Leaf: ch.Leaf, Next: ch} }),
-		)
-	}, WithMaxDepth(4))
+	recFixedGen := Recursive(
+		Map(Range(0, 30), func(n int) *recContractTree { return &recContractTree{Leaf: n} }),
+		func(self *Gen[*recContractTree]) *Gen[*recContractTree] {
+			return Map(self, func(ch *recContractTree) *recContractTree { return &recContractTree{Leaf: ch.Leaf, Next: ch} })
+		},
+		WithMaxDepth(4),
+	)
 	verifyGenContract(t, genContractSpec[*recContractTree]{
 		name:            "Recursive_WithMaxDepth_4",
 		gen:             recFixedGen,
@@ -1852,9 +1858,13 @@ func TestGeneratorSixModeUniversalContractLaws(t *testing.T) {
 		minimal: func(tr *recContractTree) bool { return tr.Next == nil && tr.Leaf == 9 },
 	})
 
-	recDepth1Gen := Recursive(func(self *Gen[int]) *Gen[int] {
-		return OneOf(Range(1, 5), Map(self, func(x int) int { return x + 10 }))
-	}, WithMaxDepth(1))
+	recDepth1Gen := Recursive(
+		Range(1, 5),
+		func(self *Gen[int]) *Gen[int] {
+			return Map(self, func(x int) int { return x + 10 })
+		},
+		WithMaxDepth(1),
+	)
 	verifyGenContract(t, genContractSpec[int]{
 		name:            "Recursive_WithMaxDepth_1_forced_base",
 		gen:             recDepth1Gen,
@@ -2413,57 +2423,63 @@ func genLawBuiltinExprValue() *Gen[any] {
 		})(nil),
 		&nilFnSlice,
 	}
-	return Recursive(func(self *Gen[any]) *Gen[any] {
-		return OneOf(
-			Sample(leaves...),
-			Map(Range(-100, 100), func(v int) any {
-				return &v
-			}),
-			Map(Range(-10, 10), func(a int) any {
-				return struct {
-					A int
-					F []func()
-					M map[string]func()
-				}{
-					A: a,
-					F: ([]func())(nil),
-					M: (map[string]func())(nil),
-				}
-			}),
-			Map(Range(-5, 5), func(emb int) any {
-				return struct {
-					int
-					A  any
-					B  []byte
-					Ch chan (<-chan int) `json:"ch"`
-				}{int: emb}
-			}),
-			Map(Bool(), func(nonNil bool) any {
-				if nonNil {
-					return []interface {
-						Marker(any) []byte
-						Recv() chan (<-chan int)
-					}{nil}
-				}
-				return ([]interface {
+	baseAnyGen := OneOf(
+		Sample(leaves...),
+		Map(Range(-100, 100), func(v int) any {
+			return &v
+		}),
+		Map(Range(-10, 10), func(a int) any {
+			return struct {
+				A int
+				F []func()
+				M map[string]func()
+			}{
+				A: a,
+				F: ([]func())(nil),
+				M: (map[string]func())(nil),
+			}
+		}),
+		Map(Range(-5, 5), func(emb int) any {
+			return struct {
+				int
+				A  any
+				B  []byte
+				Ch chan (<-chan int) `json:"ch"`
+			}{int: emb}
+		}),
+		Map(Bool(), func(nonNil bool) any {
+			if nonNil {
+				return []interface {
 					Marker(any) []byte
 					Recv() chan (<-chan int)
-				})(nil)
-			}),
-			Map(Bool(), func(v bool) any {
-				if v {
-					return (func(any, ...chan (<-chan []byte)) ([]byte, error))(nil)
-				}
-				return ([]func() chan (<-chan func()))(nil)
-			}),
-			Map(Slice(self, 0, 2), func(sl []any) any {
-				return sl
-			}),
-			Map(self, func(mv any) any {
-				return map[string]any{"v": mv}
-			}),
-		)
-	}, WithMaxDepth(3))
+				}{nil}
+			}
+			return ([]interface {
+				Marker(any) []byte
+				Recv() chan (<-chan int)
+			})(nil)
+		}),
+		Map(Bool(), func(v bool) any {
+			if v {
+				return (func(any, ...chan (<-chan []byte)) ([]byte, error))(nil)
+			}
+			return ([]func() chan (<-chan func()))(nil)
+		}),
+	)
+	return Recursive(
+		baseAnyGen,
+		func(self *Gen[any]) *Gen[any] {
+			return OneOf(
+				Map(Slice(self, 0, 2), func(sl []any) any {
+					return sl
+				}),
+				Map(self, func(mv any) any {
+					return map[string]any{"v": mv}
+				}),
+			)
+		},
+		WithMaxDepth(3),
+	)
 }
 
 type lawASTNode struct {
@@ -2548,10 +2564,10 @@ func cloneLawASTNode(n *lawASTNode) *lawASTNode {
 }
 
 func genLawASTNode() *Gen[*lawASTNode] {
-	return Recursive(func(self *Gen[*lawASTNode]) *Gen[*lawASTNode] {
-		return OneOf(
-			Just((*lawASTNode)(nil)),
-			Custom(func(at *T) *lawASTNode {
+	return Recursive(
+		Just((*lawASTNode)(nil)),
+		func(self *Gen[*lawASTNode]) *Gen[*lawASTNode] {
+			return Custom(func(at *T) *lawASTNode {
 				n := &lawASTNode{
 					Tag: String(0, 6, AdversarialUTF8()).Draw(at, "tag"),
 				}
@@ -2607,9 +2623,10 @@ func genLawASTNode() *Gen[*lawASTNode] {
 					n.FnMap = map[string]func(){"fn": nil}
 				}
 				return n
-			}),
-		)
-	}, WithMaxDepth(4))
+			})
+		},
+		WithMaxDepth(4),
+	)
 }
 
 func TestFormatValueAndDriverOpsReachedInvarianceLaws(t *testing.T) {
@@ -2920,5 +2937,149 @@ func TestFormatValueAndDriverOpsReachedInvarianceLaws(t *testing.T) {
 			t.Fatalf("budget=%d WithRequireOpsReached altered ShrinkTrials: plain=%d req=%d\nplain:\n%s\nreq:\n%s",
 				shrinkBudget, stPlain20.ShrinkTrials, stReq20.ShrinkTrials, outPlain20, outReq20)
 		}
+	}
+}
+
+func TestRecursiveMultiLeafBaseAndRoseTreeExhaustionAndLiftingLaws(t *testing.T) {
+	// 1. Multi-leaf OneOf base reaches every leaf arm at WithMaxDepth(1) (exact MustExhaust cardinality 3)
+	//    and at the terminal layer of WithMaxDepth(2) with step = OneOf(unary(self), binary(self, self))
+	//    (exact MustExhaust cardinality 3 + 3 + 9 = 15), while choosing unary vs binary fairly in step.
+	base3 := OneOf(Just("A"), Just("B"), Just("C"))
+	stepExpr := func(self *Gen[string]) *Gen[string] {
+		return OneOf(
+			Map(self, func(x string) string { return "u(" + x + ")" }),
+			Custom(func(at *T) string {
+				l := self.Draw(at, "l")
+				r := self.Draw(at, "r")
+				return "b(" + l + "," + r + ")"
+			}),
+		)
+	}
+
+	seenDepth1 := make(map[string]bool, 3)
+	spyExh1 := newSpyTB(t, "TestRecursiveMultiLeafDepth1Exhaust")
+	stExh1 := Check(spyExh1, func(at *T) {
+		seenDepth1[Recursive(base3, stepExpr, WithMaxDepth(1)).Draw(at, "e1")] = true
+	}, MustExhaust(3), WithEnv(nil))
+	spyExh1.requirePass(t)
+	if stExh1.Checks != 3 || !stExh1.Exhausted || !seenDepth1["A"] || !seenDepth1["B"] || !seenDepth1["C"] {
+		t.Fatalf("WithMaxDepth(1) multi-leaf base failed to exhaust all 3 arms: stats=%+v seen=%v", stExh1, seenDepth1)
+	}
+
+	recDepth2 := Recursive(base3, stepExpr, WithMaxDepth(2))
+	seenDepth2 := make(map[string]bool, 15)
+	spyExh2 := newSpyTB(t, "TestRecursiveMultiLeafDepth2Exhaust")
+	stExh2 := Check(spyExh2, func(at *T) {
+		seenDepth2[recDepth2.Draw(at, "e2")] = true
+	}, MustExhaust(15), WithEnv(nil))
+	spyExh2.requirePass(t)
+	if stExh2.Checks != 15 || !stExh2.Exhausted || len(seenDepth2) != 15 ||
+		!seenDepth2["C"] || !seenDepth2["u(C)"] || !seenDepth2["b(C,B)"] {
+		t.Fatalf("WithMaxDepth(2) multi-leaf base+step failed exact 15 exhaustion: stats=%+v len=%d seen=%v",
+			stExh2, len(seenDepth2), seenDepth2)
+	}
+
+	// Verify step's inner OneOf(unary, binary) is not recursion-biased toward arm 0 even deep inside WithMaxDepth(6).
+	recDepth6 := Recursive(base3, stepExpr, WithMaxDepth(6))
+	unaryRoots, binaryRoots := 0, 0
+	spyFairStep := newSpyTB(t, "TestRecursiveStepInnerOneOfFairness")
+	Check(spyFairStep, func(at *T) {
+		s := recDepth6.Draw(at, "e6")
+		switch {
+		case strings.HasPrefix(s, "u("):
+			unaryRoots++
+		case strings.HasPrefix(s, "b("):
+			binaryRoots++
+		}
+	}, WithChecks(300), WithSeed(19), WithEnv(nil))
+	spyFairStep.requirePass(t)
+	if unaryRoots < 40 || binaryRoots < 40 {
+		t.Fatalf("step inner OneOf(unary, binary) skewed: unary=%d binary=%d", unaryRoots, binaryRoots)
+	}
+
+	// 2. Rose tree whose step uses Slice(self, 1, 3) with zero outer OneOf in step terminates
+	//    deterministically at WithMaxDepth(3) and shrinks via Tier-1 GenID subtree lifting to root leaf.
+	type roseNode struct {
+		Leaf     int
+		Children []roseNode
+	}
+	var roseDepth func(r roseNode) int
+	roseDepth = func(r roseNode) int {
+		best := 1
+		for _, ch := range r.Children {
+			best = max(best, 1+roseDepth(ch))
+		}
+		return best
+	}
+	var roseMaxLeaf func(r roseNode) int
+	roseMaxLeaf = func(r roseNode) int {
+		best := r.Leaf
+		for _, ch := range r.Children {
+			best = max(best, roseMaxLeaf(ch))
+		}
+		return best
+	}
+	roseGen := Recursive(
+		Map(Range(0, 20), func(v int) roseNode { return roseNode{Leaf: v} }),
+		func(self *Gen[roseNode]) *Gen[roseNode] {
+			return Map(Slice(self, 1, 3), func(ch []roseNode) roseNode {
+				return roseNode{Children: ch}
+			})
+		},
+		WithMaxDepth(3),
+	)
+	maxObservedRoseDepth := 0
+	spyRoseTerm := newSpyTB(t, "TestRoseTreeSliceSelfTerminatesAtMaxDepth3")
+	Check(spyRoseTerm, func(at *T) {
+		r := roseGen.Draw(at, "rose")
+		d := roseDepth(r)
+		if d > 3 {
+			at.Fatalf("rose tree exceeded WithMaxDepth(3): depth=%d tree=%+v", d, r)
+		}
+		maxObservedRoseDepth = max(maxObservedRoseDepth, d)
+	}, WithChecks(80), WithSeed(7), WithEnv(nil))
+	spyRoseTerm.requirePass(t)
+	if maxObservedRoseDepth != 3 {
+		t.Fatalf("rose tree never reached depth 3: max=%d", maxObservedRoseDepth)
+	}
+
+	spyRoseLift := newSpyTB(t, "TestRoseTreeSubtreeLiftingShrink")
+	AssertShrinks(spyRoseLift,
+		roseGen,
+		func(r roseNode) bool { return roseMaxLeaf(r) >= 9 },
+		func(r roseNode) bool { return len(r.Children) == 0 && r.Leaf == 9 },
+		WithChecks(80), WithSeed(11), WithEnv(nil),
+	)
+	spyRoseLift.requirePass(t)
+
+	// 3. Enclosing Deferred(WithMaxDepth(3)) branch ceiling remains enforced inside an inner
+	//    Recursive's base generator when suspendRecOwnBranchCeiling restores the parent ceiling:
+	//    at d=2 base reaches both "leaf" and "M(done)", while at d=3 inside "R(...)" base is
+	//    clamped by the enclosing ceiling to "R(leaf)" and never enters mutualOuter at d=4.
+	var mutualOuter *Gen[string]
+	mutualOuter = Deferred(func() *Gen[string] {
+		innerRec := Recursive(
+			OneOf(Just("leaf"), Map(mutualOuter, func(s string) string { return "M(" + s + ")" })),
+			func(self *Gen[string]) *Gen[string] {
+				return Map(self, func(s string) string { return "R(" + s + ")" })
+			},
+			WithMaxDepth(5),
+		)
+		return OneOf(Just("done"), innerRec)
+	}, WithMaxDepth(3))
+	seenEnclosing := make(map[string]bool, 4)
+	spyEnclosingCeil := newSpyTB(t, "TestEnclosingDeferredBranchCeilingPreservedInRecursiveBase")
+	stEnclosing := Check(spyEnclosingCeil, func(at *T) {
+		v := mutualOuter.Draw(at, "mut")
+		if strings.HasPrefix(v, "R(M(") {
+			at.Fatalf("inner Recursive base escaped enclosing Deferred WithMaxDepth(3) at d=4: %q", v)
+		}
+		seenEnclosing[v] = true
+	}, MustExhaust(4), WithEnv(nil))
+	spyEnclosingCeil.requirePass(t)
+	if stEnclosing.Checks != 4 || !stEnclosing.Exhausted ||
+		!seenEnclosing["done"] || !seenEnclosing["leaf"] || !seenEnclosing["M(done)"] || !seenEnclosing["R(leaf)"] {
+		t.Fatalf("enclosing Deferred(3) -> Recursive(5) exhausted %d cases (%v), want exact 4",
+			stEnclosing.Checks, seenEnclosing)
 	}
 }

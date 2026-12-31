@@ -105,11 +105,27 @@ func isTypedNil(v any) bool {
 	}
 }
 
+func unwrapAssayT(tb TB) (*T, bool) {
+	switch v := tb.(type) {
+	case *T:
+		return v, true
+	case testingTBBridge:
+		return v.at, true
+	case *testingTBBridge:
+		if v == nil {
+			return nil, true
+		}
+		return v.at, true
+	default:
+		return nil, false
+	}
+}
+
 func validateOuterTB(tb TB, caller string) {
 	if tb == nil || isTypedNil(tb) {
 		panic("assay: " + caller + " requires non-nil TB")
 	}
-	if _, ok := tb.(*T); ok {
+	if _, ok := unwrapAssayT(tb); ok {
 		panic("assay: nested or leaked *assay.T passed as outer TB to " + caller)
 	}
 }
@@ -173,8 +189,9 @@ func (g *checkScopeGuard) release(key any) {
 // t.Name() target scope, so multiple Check calls inside one test function
 // must run in distinct [testing.T.Run] subtests for single-target
 // ASSAY_REPLAY reproduction. Panics on nil or typed-nil t, nil prop, any nil
-// [Option], *[T] passed as outer [TB], or when called more than once on the
-// same live [*testing.T] or on a tearing-down or completed [*testing.T].
+// [Option], *[T] or [T.TestingTB] passed as outer [TB], or when called more
+// than once on the same live [*testing.T] or on a tearing-down or completed
+// [*testing.T].
 func Check(t TB, prop func(*T), opts ...Option) Stats {
 	validateOuterTB(t, "Check")
 	if prop == nil {
@@ -282,9 +299,11 @@ type aggPhaseStat struct {
 }
 
 type aggDriverOpsStat struct {
-	firstSeq    uint64
-	opSpecs     []driverOpSpec
-	executedOps map[string]int
+	firstSeq      uint64
+	opSpecs       []driverOpSpec
+	executedOps   map[string]int
+	ineligibleOps map[string]int
+	earlyStops    int
 }
 
 type provisionalLayerRef struct {
@@ -302,6 +321,8 @@ type provisionalObs struct {
 	requireOpsReached bool
 	opSpecs           []driverOpSpec
 	executedOps       map[string]int
+	ineligibleOps     map[string]int
+	earlyStops        int
 	tentativeID       string
 }
 
@@ -357,7 +378,14 @@ func mergeDriverOpSpecs(dst, src []driverOpSpec) []driverOpSpec {
 	return dst
 }
 
-func (agg *statefulVacuityAggregator) commitOps(driverIdentity string, seq uint64, opSpecs []driverOpSpec, executedOps map[string]int) {
+func (agg *statefulVacuityAggregator) commitOps(
+	driverIdentity string,
+	seq uint64,
+	opSpecs []driverOpSpec,
+	executedOps map[string]int,
+	ineligibleOps map[string]int,
+	earlyStops int,
+) {
 	if agg.committedDrivers == nil {
 		agg.committedDrivers = make(map[string]*aggDriverOpsStat, 4)
 	}
@@ -380,6 +408,13 @@ func (agg *statefulVacuityAggregator) commitOps(driverIdentity string, seq uint6
 		}
 		st.executedOps[opName] += cnt
 	}
+	for opName, cnt := range ineligibleOps {
+		if st.ineligibleOps == nil {
+			st.ineligibleOps = make(map[string]int, len(st.opSpecs))
+		}
+		st.ineligibleOps[opName] += cnt
+	}
+	st.earlyStops += earlyStops
 }
 
 func (agg *statefulVacuityAggregator) addTentativeOps(tentID string, executedOps map[string]int) {
@@ -482,10 +517,14 @@ func (agg *statefulVacuityAggregator) recordTrial(trialAnchor uint64, isDiscarde
 		seq := agg.nextObsSeq
 		exec := p.executed
 		var execOps map[string]int
+		var ineligOps map[string]int
+		early := 0
 		if isDiscarded {
 			exec = 0
 		} else {
 			execOps = p.executedOps
+			ineligOps = p.ineligibleOps
+			early = p.earlyStops
 		}
 		trackOpsReached := !isDiscarded && p.requireOpsReached && p.maxSteps > 0
 		if len(p.layers) == 0 {
@@ -525,7 +564,7 @@ func (agg *statefulVacuityAggregator) recordTrial(trialAnchor uint64, isDiscarde
 				invokeStack:    p.invokeStack,
 			}, seq, p.maxSteps, exec)
 			if trackOpsReached {
-				agg.commitOps(drvID, seq, p.opSpecs, execOps)
+				agg.commitOps(drvID, seq, p.opSpecs, execOps, ineligOps, early)
 			}
 			continue
 		}
@@ -540,10 +579,14 @@ func (agg *statefulVacuityAggregator) recordTrial(trialAnchor uint64, isDiscarde
 		}
 		var obsSpecs []driverOpSpec
 		var obsExecOps map[string]int
+		var obsIneligOps map[string]int
+		obsEarly := 0
 		var tentID string
 		if trackOpsReached {
 			obsSpecs = p.opSpecs
 			obsExecOps = execOps
+			obsIneligOps = ineligOps
+			obsEarly = early
 			if len(obsExecOps) > 0 {
 				tentID = agg.formatProvisionalLayersID(refs)
 				agg.addTentativeOps(tentID, obsExecOps)
@@ -558,6 +601,8 @@ func (agg *statefulVacuityAggregator) recordTrial(trialAnchor uint64, isDiscarde
 			requireOpsReached: trackOpsReached,
 			opSpecs:           obsSpecs,
 			executedOps:       obsExecOps,
+			ineligibleOps:     obsIneligOps,
+			earlyStops:        obsEarly,
 			tentativeID:       tentID,
 		})
 	}
@@ -596,7 +641,7 @@ func (agg *statefulVacuityAggregator) sweep(final bool) {
 			}, obs.firstSeq, obs.maxSteps, obs.executed)
 			if obs.requireOpsReached {
 				agg.removeTentativeOps(obs.tentativeID, obs.executedOps)
-				agg.commitOps(drvID, obs.firstSeq, obs.opSpecs, obs.executedOps)
+				agg.commitOps(drvID, obs.firstSeq, obs.opSpecs, obs.executedOps, obs.ineligibleOps, obs.earlyStops)
 			}
 		} else {
 			dst = append(dst, obs)
@@ -735,9 +780,11 @@ func (agg *statefulVacuityAggregator) evaluateOpsReached(checks int) string {
 		if len(unreached) > 0 {
 			slices.Sort(unreached)
 			reports = append(reports, unreachedDriverReport{
-				unreached:   unreached,
-				opSpecs:     st.opSpecs,
-				executedOps: st.executedOps,
+				unreached:     unreached,
+				opSpecs:       st.opSpecs,
+				executedOps:   st.executedOps,
+				ineligibleOps: st.ineligibleOps,
+				earlyStops:    st.earlyStops,
 			})
 		}
 	}
@@ -848,6 +895,7 @@ func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 	targetRNG := rand.New(rand.NewPCG(env.cfg.seed^0x9e3779b97f4a7c15, 0xa55a7))
 
 	discardReasons := make(map[string]int)
+	sawUniqueCollision := false
 	var trialReachedGates []coverageGate
 	var seenTrialReached map[string]struct{}
 	passingDrawCalls := 0
@@ -866,8 +914,7 @@ func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 			break
 		}
 		if step == searchStepMustExhaustLimit {
-			env.outerTB.Errorf("assay: MustExhaust(%d) reached trial limit (%d checks, %d discards) before exhausting domain",
-				env.cfg.checks, stats.Checks, stats.Discards)
+			env.outerTB.Errorf("%s", renderMustExhaustLimit(env.cfg.checks, stats.Checks, stats.Discards, discardReasons, sawUniqueCollision))
 			return stats
 		}
 
@@ -916,6 +963,9 @@ func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 			stats.Discards++
 			env.recordDriverTrial(tr.trialAnchor, true, tr.driverPhases)
 			discardReasons[tr.discardReason]++
+			if tr.discardUniqueCollided {
+				sawUniqueCollision = true
+			}
 			if sess.tree.Exhausted() {
 				stats.Exhausted = true
 				break
@@ -1125,9 +1175,9 @@ func (env *runnerEnv) handleSearchFailure(stats *Stats, orig trialResult, prop f
 // triggers, if fault triggers only on values already satisfying minimal, or if
 // the minimized counterexample does not satisfy minimal. It honors other opts
 // and [WithEnv] while ignoring ASSAY_REPLAY. Panics on nil or typed-nil t, nil
-// or uninitialized gen, nil fault, nil minimal, any nil [Option], *[T] passed
-// as outer [TB], or when called on an already-claimed, tearing-down, or
-// completed [*testing.T].
+// or uninitialized gen, nil fault, nil minimal, any nil [Option], *[T] or
+// [T.TestingTB] passed as outer [TB], or when called on an already-claimed,
+// tearing-down, or completed [*testing.T].
 func AssertShrinks[V any](t TB, gen *Gen[V], fault func(V) bool, minimal func(V) bool, opts ...Option) {
 	validateOuterTB(t, "AssertShrinks")
 	if !gen.valid() {

@@ -319,8 +319,9 @@ func RuneTable(tables ...*unicode.RangeTable) RuneOption {
 }
 
 // WithMaxDepth sets the maximum recursion depth (1 <= maxDepth <= 64, default
-// 16) for [Deferred] or [Recursive], deterministically forcing the lowest-index
-// positive-weight arm of multi-arm [OneOf] and [Weighted] branches once the
+// 16) for [Deferred] or [Recursive], deterministically forcing the base
+// generator of [Recursive] and the lowest-index positive-weight arm of
+// multi-arm [OneOf] and [Weighted] branches inside [Deferred] once the
 // effective recursion depth budget is reached. Panics if maxDepth < 1 or
 // maxDepth > 64.
 func WithMaxDepth(maxDepth int) DeferredOption {
@@ -639,8 +640,11 @@ func Slice[E any](elem *Gen[E], min, max int, opts ...LenOption) *Gen[[]E] {
 
 // DepSlice returns a dependent slice generator with length in [min, max] where
 // each element is drawn by elemFn(t, prefix) given the capacity-clamped prefix
-// of previously drawn elements. Panics if elemFn == nil, min < 0 || max < min,
-// or on any nil option.
+// of previously drawn elements. Placing unconditional draws before
+// len(prefix) > 0 conditional draws inside elemFn and giving each [Gen.Draw]
+// call a distinct label keeps per-element draw frames aligned when shrinking
+// deletes earlier elements. Panics if elemFn == nil, min < 0 || max < min, or
+// on any nil option.
 func DepSlice[E any](elemFn func(*T, []E) E, min, max int, opts ...LenOption) *Gen[[]E] {
 	if elemFn == nil {
 		panic("assay: DepSlice requires non-nil element callback")
@@ -697,6 +701,7 @@ func buildUniqueSliceGen[E any, K comparable](
 	if max == 0 {
 		return newGen(func(*T) []E { return []E{} })
 	}
+	origin.uniqueCollision = true
 	return newGen(func(t *T) []E {
 		t.pushSpan(ir.SpanCollection, "", shrink.CollectionMeta(true))
 		n := t.chooseLen(min, max, dist)
@@ -893,7 +898,7 @@ func Sample[V any](vals ...V) *Gen[V] {
 	for i := range weights {
 		weights[i] = 1
 	}
-	inst := new(byte)
+	inst := &swarmInst{trialCtorHash: captureTrialLocalCtorHash()}
 	return newGen(func(t *T) V {
 		idx := t.chooseLeafChoice(weights, inst)
 		return items[idx]
@@ -961,7 +966,7 @@ func buildBranchGen[V any](caller string, alts []WeightedAlt[V]) *Gen[V] {
 	if len(alts) == 1 {
 		return newGen(arms[0].draw)
 	}
-	inst := new(byte)
+	inst := &swarmInst{trialCtorHash: captureTrialLocalCtorHash()}
 	return newGen(func(t *T) V {
 		idx := t.chooseChoice(weights, inst, true)
 		t.pushSpan(ir.SpanBranch, itoaArm(idx), shrink.EventMeta{})
@@ -1000,21 +1005,32 @@ func Deferred[V any](fn func() *Gen[V], opts ...DeferredOption) *Gen[V] {
 	return newDeferredGen("Deferred", fn, opts)
 }
 
-func newDeferredGen[V any](caller string, fn func() *Gen[V], opts []DeferredOption) *Gen[V] {
+func prepareRecursiveIdentity[V any](caller string, opts []DeferredOption) (
+	tag string,
+	id *byte,
+	meta shrink.EventMeta,
+	maxDepth int,
+	defOrigin layerOrigin,
+	defStackHash uint64,
+) {
 	cfg := resolveDeferredOptions(caller, opts)
-	_, defOrigin := captureLayerOrigin("")
-	var defStackHash uint64
+	_, defOrigin = captureLayerOrigin("")
 	if defOrigin.ctorTrialAnchor != 0 {
 		defStackHash = hashLayerStack(defOrigin.ctorTrialStack)
+	} else {
+		defStackHash = captureTrialLocalCtorHash()
 	}
-	tag := ir.CanonicalTypeTag(reflect.TypeFor[V]())
-	id := new(byte)
+	tag = ir.CanonicalTypeTag(reflect.TypeFor[V]())
+	id = new(byte)
 	genID := reflect.ValueOf(id).Pointer()
-	meta := shrink.RecursiveMeta(genID)
-	maxDepth := cfg.maxDepth
+	meta = shrink.RecursiveMeta(genID)
+	return tag, id, meta, cfg.maxDepth, defOrigin, defStackHash
+}
+
+func makeLazyGenResolver[V any](caller string, defOrigin layerOrigin, defStackHash uint64, fn func() *Gen[V]) func() *Gen[V] {
 	var initMu sync.Mutex
 	var resolvedPtr atomic.Pointer[Gen[V]]
-	resolve := func() *Gen[V] {
+	return func() *Gen[V] {
 		if r := resolvedPtr.Load(); r != nil {
 			return r
 		}
@@ -1028,11 +1044,16 @@ func newDeferredGen[V any](caller string, fn func() *Gen[V], opts []DeferredOpti
 			cand = fn()
 		})
 		if !cand.valid() {
-			panic("assay: Deferred callback returned nil *Gen")
+			panic("assay: " + caller + " callback returned nil *Gen")
 		}
 		resolvedPtr.Store(cand)
 		return cand
 	}
+}
+
+func newDeferredGen[V any](caller string, fn func() *Gen[V], opts []DeferredOption) *Gen[V] {
+	tag, id, meta, maxDepth, defOrigin, defStackHash := prepareRecursiveIdentity[V](caller, opts)
+	resolve := makeLazyGenResolver(caller, defOrigin, defStackHash, fn)
 	return newGen(func(t *T) V {
 		resolved := resolve()
 		t.pushRecursiveSpan(tag, meta, maxDepth)
@@ -1043,19 +1064,44 @@ func newDeferredGen[V any](caller string, fn func() *Gen[V], opts []DeferredOpti
 	})
 }
 
-// Recursive constructs a fixed-point recursive generator by binding self to
-// the resulting [Deferred] generator and lazily resolving fn(self) on first
-// successful draw, ensuring base leaves and recursive branches share one
-// recursive generator identity for subtree shrinking. Panics if fn == nil, on
-// any nil [DeferredOption], or if fn(self) returns a nil or uninitialized
-// generator at draw time.
-func Recursive[V any](fn func(self *Gen[V]) *Gen[V], opts ...DeferredOption) *Gen[V] {
-	if fn == nil {
-		panic("assay: Recursive requires non-nil callback")
+// Recursive constructs a fixed-point recursive generator over non-recursive
+// base leaves and self-referential step branches (lazily resolving step(self)
+// once on first draw via panic-safe per-instance memoization). Base leaves and
+// recursive branches share one recursive generator identity for subtree
+// shrinking while scoping recursion-depth termination forcing to the
+// base-versus-step choice so multi-arm [OneOf] and [Weighted] choices inside
+// base or step are never clamped or biased by this Recursive frame. Panics if
+// base is nil or uninitialized, step == nil, on any nil [DeferredOption], or if
+// step(self) returns a nil or uninitialized generator at draw time.
+func Recursive[V any](base *Gen[V], step func(self *Gen[V]) *Gen[V], opts ...DeferredOption) *Gen[V] {
+	if !base.valid() {
+		panic("assay: Recursive requires non-nil base *Gen")
 	}
+	if step == nil {
+		panic("assay: Recursive requires non-nil step callback")
+	}
+	tag, id, meta, maxDepth, defOrigin, defStackHash := prepareRecursiveIdentity[V]("Recursive", opts)
 	var self *Gen[V]
-	self = newDeferredGen("Recursive", func() *Gen[V] {
-		return fn(self)
-	}, opts)
+	resolveStep := makeLazyGenResolver("Recursive step", defOrigin, defStackHash, func() *Gen[V] {
+		return step(self)
+	})
+	weights := []uint32{1, 1}
+	self = newGen(func(t *T) V {
+		stepGen := resolveStep()
+		t.pushRecursiveSpan(tag, meta, maxDepth)
+		idx := t.chooseChoice(weights, nil, true)
+		t.suspendRecOwnBranchCeiling()
+		t.pushSpan(ir.SpanBranch, itoaArm(idx), shrink.EventMeta{})
+		var v V
+		if idx == 0 {
+			v = base.draw(t)
+		} else {
+			v = stepGen.draw(t)
+		}
+		t.popSpan()
+		t.popSpan()
+		runtime.KeepAlive(id)
+		return v
+	})
 	return self
 }

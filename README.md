@@ -65,7 +65,7 @@ When a property fails, `assay.Check` verifies determinism, shrinks to a minimal 
 ASSAY_REPLAY="assay1:..." go test github.com/acme/sliceutil -run '^TestDoubleReverse$'
 ```
 
-Each `assay.Check` or `assay.AssertShrinks` call owns one `t.Name()` target scope for deterministic seed derivation and `ASSAY_REPLAY` target verification. Calling `assay.Check` or `assay.AssertShrinks` more than once on the same live `*testing.T` panics immediately with guidance to wrap each property call in its own `t.Run` subtest.
+Each `assay.Check` or `assay.AssertShrinks` call owns one `t.Name()` target scope for deterministic seed derivation and `ASSAY_REPLAY` target verification. Calling `assay.Check` or `assay.AssertShrinks` more than once on the same live `*testing.T` panics immediately with guidance to wrap each property call in its own `t.Run` subtest. Inside each trial, `*assay.T` provides isolated per-trial `t.TempDir()`, `t.Context()`, and `t.Cleanup()` lifecycle methods alongside `t.TestingTB()` for bridging helpers accepting `testing.TB`.
 
 ## Guides and Recipes
 
@@ -105,19 +105,20 @@ func TestGeneratorsAndCombinators(t *testing.T) {
 		}
 	})
 
-	// Wrap the entire recursive sum in assay.Recursive with the base leaf arm first
-	// so every node shares one recursive identity for subtree-lifting shrinking and
-	// forces the base arm cleanly at WithMaxDepth(4).
-	exprGen := assay.Recursive(func(self *assay.Gen[expr]) *assay.Gen[expr] {
-		return assay.Weighted(
-			assay.Alt(4, assay.Map(assay.Range(0, 10), func(v int) expr {
-				return expr{lit: v}
-			})),
-			assay.Alt(1, assay.Map(assay.Slice(self, 1, 2), func(ch []expr) expr {
+	// Separate the base leaf generator from the self-referential step callback
+	// so every node shares one recursive identity for subtree-lifting shrinking
+	// and terminates cleanly via the base generator at WithMaxDepth(4).
+	exprGen := assay.Recursive(
+		assay.Map(assay.Range(0, 10), func(v int) expr {
+			return expr{lit: v}
+		}),
+		func(self *assay.Gen[expr]) *assay.Gen[expr] {
+			return assay.Map(assay.Slice(self, 1, 2), func(ch []expr) expr {
 				return expr{children: ch}
-			})),
-		)
-	}, assay.WithMaxDepth(4))
+			})
+		},
+		assay.WithMaxDepth(4),
+	)
 
 	evenGen := assay.Int[int32]().Filter(func(n int32) bool {
 		return n%2 == 0
@@ -362,7 +363,7 @@ func FuzzSplitHostPort(f *testing.F) {
 
 ### Codec, Bijection, Differential, Algebraic, and Single-Fault Laws
 
-Companion package `github.com/greatliontech/assay/law` provides ready-to-run `func(*assay.T)` properties backed by typed `Diff` (`ErrDiff = Diff[error]`, `SliceDiff`, `MapsEqual`, `MapDiff`, `ErrIs`, `ErrTarget`) comparison seams. It covers byte codecs, typed in-memory bijections (`BijectionRoundTrip`, `BijectionCanonical`, `Bijection.Inverse`), single-return and error-returning differential equivalence (`Differential`, `DifferentialErr`), order and algebraic identities, and paired single-fault negative attribution (`Fault`, `PureFault`, `SingleFault`, which automatically requires every declared fault arm to be reached via pre-draw `(*assay.T).RequireReached` and biases search toward unreached arms via `(*assay.T).HasReached`). Evaluator and operator callbacks receive the draw-locked trial-scoped `*assay.T` inside `(*assay.T).WithoutDraws` for `TempDir`, `Context`, and `Cleanup` lifecycle access, while `law.Pure`, `law.Pure2`, and `law.PureErr` adapt stateless functions with full type inference. No function in `assay/law` accepts `*testing.T` or creates `t.Run` subtests internally, so wrap each `assay.Check` call in its own `t.Run` subtest when grouping multiple laws in one test:
+Companion package `github.com/greatliontech/assay/law` provides ready-to-run `func(*assay.T)` properties backed by typed `Diff` (`ErrDiff = Diff[error]`, `SliceDiff`, `MapsEqual`, `MapDiff`, `ErrIs`, `ErrTarget`) comparison seams. It covers byte codecs, typed in-memory bijections (`BijectionRoundTrip`, `BijectionCanonical`, `Bijection.Inverse`), single-return and error-returning differential equivalence (`Differential`, `DifferentialErr`), order and algebraic identities, and paired single-fault negative attribution (`Fault`, `PureFault`, `SingleFault`, which automatically requires every declared fault arm to be reached via pre-draw `(*assay.T).RequireReached` and biases search toward unreached arms via `(*assay.T).HasReached`). Evaluator and operator callbacks receive the draw-locked trial-scoped `*assay.T` inside `(*assay.T).WithoutDraws` for `TempDir`, `Context`, `Cleanup`, and `TestingTB` lifecycle access, while `law.Pure`, `law.Pure2`, and `law.PureErr` adapt stateless functions with full type inference. No function in `assay/law` accepts `*testing.T` or creates `t.Run` subtests internally, so wrap each `assay.Check` call in its own `t.Run` subtest when grouping multiple laws in one test:
 
 ```go
 package wire_test
@@ -564,7 +565,7 @@ func TestCodecDifferentialAndAlgebraicLaws(t *testing.T) {
 | `ASSAY_CHECKS` | Unsigned base-10 `int >= 1` | Overrides the target passing trial count in default search mode (default `100`) |
 | `ASSAY_SHRINK_TRIALS` | Unsigned base-10 `int >= 0` | Overrides the shrink candidate trial budget (`0` disables shrinking, default `2000`) |
 | `ASSAY_EAGER_REPRO` | `"0"` or `"1"` | Emits or suppresses per-trial `ASSAY_SEED` headers before each top-level trial |
-| `ASSAY_VERBOSE` | `"0"` or `"1"` | Logs completion summaries and label hit distributions |
+| `ASSAY_VERBOSE` | `"0"` or `"1"` | Logs completion summaries, label hit distributions, and Driver operation counts |
 
 Code-level proof contracts (`MustExhaust`, `WithSeed`, `WithMinChecks`, `WithMaxChecks`, `RequireReached`, `RequireCoverage`, and `WithRequireOpsReached`) take precedence over environment overrides: `WithSeed` always wins over `ASSAY_SEED`, `MustExhaust` ignores `ASSAY_CHECKS` (and rejects `WithChecks`), `WithMaxChecks` caps `ASSAY_CHECKS` sweeps for expensive integration properties, and lowering `ASSAY_CHECKS` below `WithMinChecks` fails the run rather than weakening verification (`ASSAY_REPLAY` executes a single recorded trial and skips multi-trial checks). Malformed values for any set `ASSAY_*` variable fail immediately.
 

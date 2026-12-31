@@ -295,7 +295,7 @@ bindings {
   backend: "go"
   symbol: "github.com/greatliontech/assay.Recursive"
   role: BINDING_ROLE_IMPLEMENTS
-  shape_hash: "3721547370a2d017af36b94cf4a16e5ae245852c2f32263bedac50cc8fb35132"
+  shape_hash: "177af538a069f645a7d1d71d4621b41f50e41fcd4ad67b8725ca3cdaa31b7814"
 }
 
 bindings {

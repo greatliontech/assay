@@ -117,8 +117,9 @@ func firstExternalCallerFrame() (runtime.Frame, bool) {
 }
 
 type discardOrigin struct {
-	reason  string
-	taintID string
+	reason          string
+	taintID         string
+	uniqueCollision bool
 }
 
 func formatCallerFileLine(fr runtime.Frame, ok bool) string {
@@ -364,7 +365,7 @@ func runWithTrialAnchor(anchor uint64, fn func()) {
 }
 
 func runWithDeferredAnchor(anchor, stackHash uint64, fn func()) {
-	if anchor == 0 {
+	if anchor == 0 && stackHash == 0 {
 		runDeferredAnchorBoundary(fn)
 		return
 	}
@@ -421,6 +422,53 @@ func isOnTrialGoroutine() bool {
 		return true
 	})
 	return found
+}
+
+func hashTrialLocalPCs(pcs []uintptr) uint64 {
+	const (
+		fnvOffset64 = 14695981039346656037
+		fnvPrime64  = 1099511628211
+	)
+	h := uint64(fnvOffset64)
+	for _, pc := range pcs {
+		v := uint64(pc)
+		for range 8 {
+			h ^= v & 0xff
+			h *= fnvPrime64
+			v >>= 8
+		}
+	}
+	return h | 1
+}
+
+func scanTrialLocalCtorPCs(pcs []uintptr) (uint64, bool) {
+	for i, pc := range pcs {
+		switch funcNameForPC(pc) {
+		case trialAnchorBoundaryFunc, deferredStackSepFunc:
+			return hashTrialLocalPCs(pcs[:i]), true
+		case deferredAnchorBoundaryFunc:
+			if i+1 >= len(pcs) {
+				return 0, false
+			}
+			if funcNameForPC(pcs[i+1]) == runWithDeferredAnchorFunc {
+				return 0, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func captureTrialLocalCtorHash() uint64 {
+	var pcs [24]uintptr
+	n := runtime.Callers(2, pcs[:])
+	if h, found := scanTrialLocalCtorPCs(pcs[:n]); found {
+		return h
+	}
+	if n == len(pcs) && isOnTrialGoroutine() {
+		h, _ := scanTrialLocalCtorPCs(collectOverflowCallerPCs(3, len(pcs)*2))
+		return h
+	}
+	return 0
 }
 
 func findStackDriverAttrSlot() (slotIdx int, found, onRootG bool) {

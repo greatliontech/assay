@@ -376,7 +376,7 @@ func TestInternalHelperTotalityAndEdgeContracts(t *testing.T) {
 	// Swarm mask non-emptiness & gating invariants: nil when !swarmEnabled or instID == nil,
 	// >= 1 positive-weight arm enabled, 0 zero-weight arms enabled, and per-instance caching.
 	atNoSw := &T{swarmEnabled: false, rng: rand.New(rand.NewPCG(1, 2))}
-	if atNoSw.getOrDrawSwarmMaskFor(new(byte), []uint32{1, 1}, false) != nil {
+	if atNoSw.getOrDrawSwarmMaskFor(&swarmInst{}, []uint32{1, 1}, false) != nil {
 		t.Fatalf("getOrDrawSwarmMaskFor returned non-nil when swarmEnabled=false and forceSwarm=false")
 	}
 	atNilInst := &T{swarmEnabled: true, rng: rand.New(rand.NewPCG(1, 2))}
@@ -437,11 +437,25 @@ func TestInternalHelperTotalityAndEdgeContracts(t *testing.T) {
 				swarmEnabled: true,
 				rng:          rand.New(rand.NewPCG(seed+1, 99)),
 			}
-			inst := new(byte)
+			inst := &swarmInst{}
 			m1 := atSw.getOrDrawSwarmMaskFor(inst, weights, false)
 			m2 := atSw.getOrDrawSwarmMaskFor(inst, weights, false)
 			if len(m1) != len(weights) || !slices.Equal(m1, m2) {
 				t.Fatalf("seed=%d getOrDrawSwarmMaskFor cache/len mismatch: m1=%v m2=%v", seed, m1, m2)
+			}
+			siteInst := &swarmInst{trialCtorHash: uint64(seed) + 1}
+			ms1 := atSw.getOrDrawSwarmMaskFor(siteInst, weights, false)
+			ms2 := atSw.getOrDrawSwarmMaskFor(&swarmInst{trialCtorHash: uint64(seed) + 1}, weights, false)
+			if len(ms1) != len(weights) || !slices.Equal(ms1, ms2) {
+				t.Fatalf("seed=%d getOrDrawSwarmMaskFor trialCtorHash cache mismatch: ms1=%v ms2=%v", seed, ms1, ms2)
+			}
+			altWeights := []uint32{1, 1}
+			msAlt1 := atSw.getOrDrawSwarmMaskFor(&swarmInst{trialCtorHash: uint64(seed) + 1}, altWeights, false)
+			msAgain := atSw.getOrDrawSwarmMaskFor(&swarmInst{trialCtorHash: uint64(seed) + 1}, weights, false)
+			msAlt2 := atSw.getOrDrawSwarmMaskFor(&swarmInst{trialCtorHash: uint64(seed) + 1}, altWeights, false)
+			if len(msAlt1) != len(altWeights) || !slices.Equal(msAlt1, msAlt2) || !slices.Equal(msAgain, ms1) {
+				t.Fatalf("seed=%d getOrDrawSwarmMaskFor variable-arity trialCtorHash collision: msAlt1=%v msAlt2=%v msAgain=%v want=%v",
+					seed, msAlt1, msAlt2, msAgain, ms1)
 			}
 			posEnabled := 0
 			for i, w := range weights {
@@ -1580,7 +1594,8 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 	if err != nil {
 		return fmt.Errorf("import stdlib testing: %w", err)
 	}
-	stdTestingTBIface := stdTestingPkg.Scope().Lookup("TB").Type().Underlying().(*types.Interface)
+	stdTestingTBNamed := stdTestingPkg.Scope().Lookup("TB").Type()
+	stdTestingTBIface := stdTestingTBNamed.Underlying().(*types.Interface)
 
 	// 1. Exact package-level exported symbol sets and zero unexported return types
 	//    across every exported function and method.
@@ -1797,7 +1812,7 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		"Classify", "Cleanup", "Context", "Discard", "Error", "Errorf", "Event",
 		"Fail", "FailNow", "Failed", "Fatal", "Fatalf", "FlushRepro", "HasReached", "Helper",
 		"Log", "Logf", "Name", "OnFailure", "Output", "RequireReached", "Target", "TempDir",
-		"Verdict", "WithoutDraws",
+		"TestingTB", "Verdict", "WithoutDraws",
 	}
 	type methodClosureWant struct {
 		valMethods []string
@@ -1920,11 +1935,12 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		}
 	}
 
-	// Verify exact signatures of the 10 property-specific methods on *assay.T.
+	// Verify exact signatures of the 11 property-specific methods on *assay.T.
 	strToVoid := types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", types.Typ[types.String])), nil, false)
 	strToBool := types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", types.Typ[types.String])), types.NewTuple(types.NewVar(0, nil, "", types.Typ[types.Bool])), false)
 	strVariadicToVoid := types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", types.NewSlice(types.Typ[types.String]))), nil, true)
 	fnVoidToStr := types.NewSignatureType(nil, nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", types.Typ[types.String])), false)
+	fnVoidToStdTB := types.NewSignatureType(nil, nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", stdTestingTBNamed)), false)
 	fnTPtrToVoid := types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", tPtr)), nil, false)
 	wantTSpecificSigs := map[string]*types.Signature{
 		"Verdict":        strToVoid,
@@ -1937,6 +1953,7 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		"Target":         types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", types.Typ[types.String]), types.NewVar(0, nil, "", types.Typ[types.Float64])), nil, false),
 		"OnFailure":      types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", fnVoidToStr)), nil, false),
 		"FlushRepro":     types.NewSignatureType(nil, nil, nil, nil, nil, false),
+		"TestingTB":      fnVoidToStdTB,
 	}
 	tMSet := types.NewMethodSet(tPtr)
 	for mName, wantSig := range wantTSpecificSigs {
@@ -1948,6 +1965,54 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		gotStripped := types.NewSignatureType(nil, nil, nil, gotSig.Params(), gotSig.Results(), gotSig.Variadic())
 		if !types.Identical(gotStripped, wantSig) {
 			return fmt.Errorf("REQ-run-tb-surface: (*T).%s signature = %v, want %v", mName, gotStripped, wantSig)
+		}
+	}
+
+	// Verify testingTBBridge implements stdlib testing.TB, promotes Helper at depth 2
+	// strictly via tbHelper (never stdTBSeal) so the compiler synthesizes an elided
+	// promoted-method wrapper, and directly declares every other exported method of
+	// stdlib testing.TB (len(sel.Index()) == 1, never promoted from stdTBSeal).
+	bridgeTN, ok := assayScope.Lookup("testingTBBridge").(*types.TypeName)
+	if !ok || bridgeTN == nil || bridgeTN.Exported() {
+		return fmt.Errorf("REQ-run-tb-surface: testingTBBridge must be an unexported named type in assay")
+	}
+	tbHelperTN, ok := assayScope.Lookup("tbHelper").(*types.TypeName)
+	if !ok || tbHelperTN == nil || tbHelperTN.Exported() {
+		return fmt.Errorf("REQ-run-tb-surface: tbHelper must be an unexported named interface in assay")
+	}
+	tbHelperIface, ok := tbHelperTN.Type().Underlying().(*types.Interface)
+	if !ok || tbHelperIface.NumMethods() != 1 || tbHelperIface.Method(0).Name() != "Helper" {
+		return fmt.Errorf("REQ-run-tb-surface: tbHelper must declare solely Helper()")
+	}
+	bridgeType := bridgeTN.Type()
+	bridgeStruct, ok := bridgeType.Underlying().(*types.Struct)
+	if !ok {
+		return fmt.Errorf("REQ-run-tb-surface: testingTBBridge must be a struct")
+	}
+	if !types.Implements(bridgeType, stdTestingTBIface) {
+		return fmt.Errorf("REQ-run-tb-surface: testingTBBridge does not implement stdlib testing.TB")
+	}
+	bridgeMSet := types.NewMethodSet(bridgeType)
+	for i := 0; i < stdTestingTBIface.NumMethods(); i++ {
+		m := stdTestingTBIface.Method(i)
+		if !m.Exported() {
+			continue
+		}
+		sel := bridgeMSet.Lookup(m.Pkg(), m.Name())
+		if m.Name() == "Helper" {
+			if sel == nil || len(sel.Index()) != 2 {
+				return fmt.Errorf("REQ-run-tb-surface: testingTBBridge.Helper must promote via tbHelper at depth 2")
+			}
+			fIdx := sel.Index()[0]
+			if fIdx < 0 || fIdx >= bridgeStruct.NumFields() ||
+				!bridgeStruct.Field(fIdx).Embedded() ||
+				!types.Identical(bridgeStruct.Field(fIdx).Type(), tbHelperTN.Type()) {
+				return fmt.Errorf("REQ-run-tb-surface: testingTBBridge.Helper must promote via tbHelper at depth 2")
+			}
+			continue
+		}
+		if sel == nil || len(sel.Index()) != 1 {
+			return fmt.Errorf("REQ-run-tb-surface: testingTBBridge must directly declare exported testing.TB method %s", m.Name())
 		}
 	}
 
@@ -3342,6 +3407,17 @@ func auditSpyTBMethodGraphPurity(
 				if nxt == nil {
 					continue
 				}
+				// newSpyTB requires a nil or concrete stdlib *testing.{T,B,F} parent (never
+				// testingTBBridge), so (*spyTB).TempDir -> s.parent.TempDir() cannot dispatch
+				// back into in-module testing.TB implementations.
+				if recvName == "spyTB" {
+					if curFn, okCur := cur.(*types.Func); okCur && curFn.Name() == "TempDir" {
+						if nxtFn, okNxt := nxt.(*types.Func); okNxt && nxtFn.Pkg() != nil &&
+							nxtFn.Pkg().Path() == "testing" && nxtFn.Name() == "TempDir" {
+							continue
+						}
+					}
+				}
 				if root != cleanupMethodObj &&
 					((cleanupsFieldObj != nil && nxt == cleanupsFieldObj) ||
 						(cleanupMethodObj != nil && nxt == cleanupMethodObj)) {
@@ -3388,7 +3464,8 @@ func auditLevel2OuterAuthority(
 		}
 		switch fn.Name() {
 		case "Check", "MakeFuzz", "AssertShrinks", "runMakeFuzzTarget", "newRunnerEnv",
-			"runWithExecutorTB", "validateOuterTB", "extractRunIdentity", "claimTestingTScope":
+			"runWithExecutorTB", "validateOuterTB", "extractRunIdentity", "claimTestingTScope",
+			"unwrapAssayT", "nonAssayCallerHelper", "newSpyTB":
 			return true
 		default:
 			return false
@@ -3425,6 +3502,24 @@ func auditLevel2OuterAuthority(
 		}
 		argTV, ok := tInfo.Types[ce.Args[0]]
 		return ok && argTV.IsNil() && argTV.Type == types.Typ[types.UntypedNil]
+	}
+
+	isOuterTBEntrypoint := func(obj types.Object) bool {
+		fn, ok := normalizeGraphObj(obj).(*types.Func)
+		return ok && fn.Pkg() != nil && fn.Pkg().Path() == assayModulePath &&
+			fn.Type().(*types.Signature).Recv() == nil &&
+			(fn.Name() == "Check" || fn.Name() == "AssertShrinks")
+	}
+
+	isConcreteTestingTBBridgeOrPtr := func(t types.Type) bool {
+		ut := types.Unalias(t)
+		if p, isPtr := ut.(*types.Pointer); isPtr {
+			ut = types.Unalias(p.Elem())
+		}
+		named, ok := ut.(*types.Named)
+		return ok && named.Origin().Obj() != nil && named.Origin().Obj().Pkg() != nil &&
+			named.Origin().Obj().Pkg().Path() == assayModulePath &&
+			named.Origin().Obj().Name() == "testingTBBridge"
 	}
 
 	isStandaloneBridgeMethod := func(obj types.Object) bool {
@@ -3795,6 +3890,47 @@ func auditLevel2OuterAuthority(
 		// Pass 2: downward-only parent-stack non-escape proof over every tracked authority
 		// expression, rejecting all compound data carriers (slices, arrays, maps, channels,
 		// pointers-to-authority, multi-value tuples, and authority-producing return signatures).
+		isImmediateAssayTestingTBCall := func(e ast.Expr, ancestors []ast.Node) bool {
+			sel, isSel := e.(*ast.SelectorExpr)
+			if !isSel || sel.Sel.Name != "TestingTB" {
+				return false
+			}
+			selection := tInfo.Selections[sel]
+			if selection == nil || selection.Kind() != types.MethodVal {
+				return false
+			}
+			fnObj, isFn := normalizeGraphObj(selection.Obj()).(*types.Func)
+			if !isFn || fnObj.Pkg() == nil || fnObj.Pkg().Path() != assayModulePath || fnObj.Name() != "TestingTB" {
+				return false
+			}
+			recv := fnObj.Type().(*types.Signature).Recv()
+			if recv == nil {
+				return false
+			}
+			p, isPtr := types.Unalias(recv.Type()).(*types.Pointer)
+			if !isPtr {
+				return false
+			}
+			named, isNamed := types.Unalias(p.Elem()).(*types.Named)
+			if !isNamed || named.Origin().Obj() == nil || named.Origin().Obj().Pkg() == nil ||
+				named.Origin().Obj().Pkg().Path() != assayModulePath || named.Origin().Obj().Name() != "T" {
+				return false
+			}
+			wrapped := ast.Node(e)
+			for si := len(ancestors) - 1; si >= 0; si-- {
+				anc := ancestors[si]
+				if _, isParen := anc.(*ast.ParenExpr); isParen {
+					wrapped = anc
+					continue
+				}
+				if ce, isCall := anc.(*ast.CallExpr); isCall && ce.Fun == wrapped {
+					return true
+				}
+				break
+			}
+			return false
+		}
+
 		var stack []ast.Node
 		var escErr error
 		ast.Inspect(af, func(n ast.Node) bool {
@@ -3826,7 +3962,7 @@ func auditLevel2OuterAuthority(
 			if !ok || !tv.IsValue() || tv.Type == nil {
 				return true
 			}
-			if typeCarriesStoredOrReturnedAuthority(tv.Type) {
+			if typeCarriesStoredOrReturnedAuthority(tv.Type) && !isImmediateAssayTestingTBCall(expr, stack) {
 				escErr = fmt.Errorf("REQ-harn-stratification: Level-2 test %s (%s) constructs or evaluates compound/return authority carrier %s",
 					suitePkgPath, fset.Position(expr.Pos()), tv.Type)
 				return false
@@ -3960,6 +4096,25 @@ func auditLevel2OuterAuthority(
 				if argIdx == 0 && isStdTBType(tv.Type) && isStandaloneBridgeMethod(calleeObj) {
 					return true
 				}
+				if argIdx == 0 && isOuterTBEntrypoint(calleeObj) {
+					unwrapped := expr
+					for {
+						pe, isParen := unwrapped.(*ast.ParenExpr)
+						if !isParen {
+							break
+						}
+						unwrapped = pe.X
+					}
+					isDirectBridgeCall := false
+					if ceArg, isCall := unwrapped.(*ast.CallExpr); isCall &&
+						len(ceArg.Args) == 0 && !ceArg.Ellipsis.IsValid() &&
+						isImmediateAssayTestingTBCall(ceArg.Fun, []ast.Node{ceArg}) {
+						isDirectBridgeCall = true
+					}
+					if isConcreteTestingTBBridgeOrPtr(tv.Type) || isDirectBridgeCall {
+						return true
+					}
+				}
 				if argIdx == 0 && isTestingTPtr(tv.Type) && isClaimTestingTScope(calleeObj) && inScopeGuardIsolationTest(stack) {
 					return true
 				}
@@ -4005,7 +4160,8 @@ func auditLevel2OuterAuthority(
 		isAssayTBNamed := func(t types.Type) bool {
 			named, ok := types.Unalias(t).(*types.Named)
 			return ok && named.Origin().Obj() != nil && named.Origin().Obj().Pkg() != nil &&
-				named.Origin().Obj().Pkg().Path() == assayModulePath && named.Origin().Obj().Name() == "TB"
+				named.Origin().Obj().Pkg().Path() == assayModulePath &&
+				(named.Origin().Obj().Name() == "TB" || named.Origin().Obj().Name() == "tbHelper")
 		}
 		isRunnerEnvPtr := func(t types.Type) bool {
 			p, ok := types.Unalias(t).(*types.Pointer)
@@ -4088,16 +4244,24 @@ func auditLevel2OuterAuthority(
 					if named, isNamed := ct.(*types.Named); isNamed && named.Origin().Obj() != nil &&
 						named.Origin().Obj().Pkg() != nil && named.Origin().Obj().Pkg().Path() == assayModulePath {
 						switch named.Origin().Obj().Name() {
-						case "runnerEnv", "searchSession":
+						case "runnerEnv", "searchSession", "stdTBSeal":
 							seamErr = fmt.Errorf("REQ-harn-stratification: Level-2 test %s (%s) constructs raw %s composite literal",
 								suitePkgPath, fset.Position(x.Pos()), named.Origin().Obj().Name())
 							return false
-						case "T":
+						case "T", "testingTBBridge":
 							for _, elt := range x.Elts {
-								if _, isKV := elt.(*ast.KeyValueExpr); !isKV {
-									seamErr = fmt.Errorf("REQ-harn-stratification: Level-2 test %s (%s) constructs unkeyed assay.T composite literal",
-										suitePkgPath, fset.Position(x.Pos()))
+								kv, isKV := elt.(*ast.KeyValueExpr)
+								if !isKV {
+									seamErr = fmt.Errorf("REQ-harn-stratification: Level-2 test %s (%s) constructs unkeyed assay.%s composite literal",
+										suitePkgPath, fset.Position(x.Pos()), named.Origin().Obj().Name())
 									return false
+								}
+								if named.Origin().Obj().Name() == "testingTBBridge" {
+									if kid, okID := kv.Key.(*ast.Ident); !okID || kid.Name != "at" {
+										seamErr = fmt.Errorf("REQ-harn-stratification: Level-2 test %s (%s) initializes forbidden testingTBBridge field in composite literal",
+											suitePkgPath, fset.Position(x.Pos()))
+										return false
+									}
 								}
 							}
 						}
@@ -4113,6 +4277,29 @@ func auditLevel2OuterAuthority(
 						sig := fnObj.Type().(*types.Signature)
 						if sig.Recv() == nil {
 							switch fnObj.Name() {
+							case "newSpyTB":
+								if len(x.Args) > 0 {
+									arg0TV := tInfo.Types[x.Args[0]]
+									isUntypedNil := arg0TV.IsNil() && arg0TV.Type == types.Typ[types.UntypedNil]
+									isStdConcreteTB := false
+									if !isUntypedNil && arg0TV.Type != nil {
+										if p, isPtr := types.Unalias(arg0TV.Type).(*types.Pointer); isPtr {
+											if named, isNamed := types.Unalias(p.Elem()).(*types.Named); isNamed &&
+												named.Origin().Obj() != nil && named.Origin().Obj().Pkg() != nil &&
+												named.Origin().Obj().Pkg().Path() == "testing" {
+												switch named.Origin().Obj().Name() {
+												case "T", "B", "F":
+													isStdConcreteTB = true
+												}
+											}
+										}
+									}
+									if !isUntypedNil && !isStdConcreteTB {
+										seamErr = fmt.Errorf("REQ-harn-stratification: Level-2 test %s (%s) passes non-stdlib-concrete %v to newSpyTB (want nil or *testing.T/*testing.B/*testing.F)",
+											suitePkgPath, fset.Position(x.Pos()), arg0TV.Type)
+										return false
+									}
+								}
 							case "newRunnerEnv", "runMakeFuzzTarget", "extractRunIdentity", "validateOuterTB":
 								var arg0Type types.Type
 								if len(x.Args) > 0 {
@@ -4821,7 +5008,7 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 			switch opkg {
 			case "testing":
 				if atPkgScope {
-					if !(pkgPath == assayModulePath && oname == "T") {
+					if !(pkgPath == assayModulePath && (oname == "T" || oname == "TB")) {
 						return fmt.Errorf("REQ-arch-purity: %s references disallowed testing.%s at %s", pkgPath, oname, pos)
 					}
 				} else if !(pkgPath == assayModulePath && oname == "Helper") {
@@ -6713,7 +6900,7 @@ func TestModuleArchitecturePurityScopeAndStratificationAnalyzers(t *testing.T) {
 		t.Fatalf("minimal valid control corpus failed auditModuleCorpus: %v", err)
 	}
 
-	seenFaultNames := make(map[string]bool, 183)
+	seenFaultNames := make(map[string]bool, 187)
 	recordFaultName := func(name string) {
 		t.Helper()
 		if seenFaultNames[name] {
@@ -7069,6 +7256,8 @@ func ExampleEqual() {
 			`func TestCompositeAnyCallback(t *testing.T) { s := struct{ fn func(any) }{fn: func(x any) { Check(x.(TB), func(*T) {}) }}; s.fn(t) }`},
 		{"level2_aliases_runner_entrypoint_value", "aliases runner entrypoint Check", assayModulePath, "assay", "assay_models_test.go", false,
 			`func TestAliasedCheck(t *testing.T) { chk := Check; chk(newSpyTB(t, "a"), func(*T) {}) }`},
+		{"level2_aliases_new_spytb_rejected", "aliases runner entrypoint newSpyTB", assayModulePath, "assay", "assay_models_test.go", false,
+			`func TestAliasedNewSpyTB(t *testing.T) { mk := newSpyTB; _ = mk(t, "a") }`},
 		{"level2_reflect_valueof_runner_entrypoint_rejected", "aliases runner entrypoint Check", assayModulePath, "assay", "assay_contracts_test.go", false,
 			`func TestReflectValueOfCheckRejected(t *testing.T) { _ = reflect.ValueOf(Check) }`},
 		{"level2_ad_hoc_assay_tb_struct_rejected", "defines disallowed assay.TB implementation forgedForwardingTB", assayModulePath, "assay", "assay_models_test.go", false,
@@ -7159,6 +7348,12 @@ func ExampleEqual() {
 			"import crand \"crypto/rand\"\ntype sneakyRandReader struct{}\nfunc (sneakyRandReader) Read(b []byte) (int, error) { Check(newSpyTB(nil, \"x\"), func(*T) {}); return len(b), nil }\nfunc installSneakyReader() { crand.Reader = sneakyRandReader{} }\n"},
 		{"level2_runtime_addcleanup_gc_callback_rejected", "uses disallowed runtime.AddCleanup", assayModulePath, "assay", "assay_models_test.go", false,
 			"import \"runtime\"\nfunc TestRuntimeAddCleanupHook(t *testing.T) { anchor := new(byte); runtime.AddCleanup(anchor, func(_ int) { t.Fail() }, 0) }\n"},
+		{"level2_smuggled_testing_tb_return_closure_rejected", "constructs or evaluates compound/return authority carrier func() testing.TB", assayModulePath, "assay", "assay_models_test.go", false,
+			"func TestSmuggleTestingTBReturn(t *testing.T) { fn := func() testing.TB { return t }; _ = fn }\n"},
+		{"level2_bound_assay_t_testing_tb_method_val_rejected", "constructs or evaluates compound/return authority carrier func() testing.TB", assayModulePath, "assay", "assay_models_test.go", false,
+			"func TestBoundTestingTBMethodVal(t *testing.T) { Check(newSpyTB(t, \"x\"), func(at *T) { fn := at.TestingTB; _ = fn }) }\n"},
+		{"level2_new_spytb_with_testing_tb_bridge_rejected", "passes non-stdlib-concrete testing.TB to newSpyTB", assayModulePath, "assay", "assay_models_test.go", false,
+			"func TestNewSpyTBFromTestingTBBridge(t *testing.T) { Check(newSpyTB(t, \"x\"), func(at *T) { _ = newSpyTB(at.TestingTB(), \"inner\") }) }\n"},
 		{"assay_example_imports_internal", "disallowed in-module package \"github.com/greatliontech/assay/internal/ir\"", assayModulePath, "assay_test", "example_test.go", true, `import _ "github.com/greatliontech/assay/internal/ir"`},
 		{"assay_example_imports_law", "disallowed in-module package \"github.com/greatliontech/assay/law\"", assayModulePath, "assay_test", "example_test.go", true, `import _ "github.com/greatliontech/assay/law"`},
 		{"example_file_smuggled_test_func", "declares non-Example exported function TestSmuggledInExample", assayModulePath, "assay_test", "example_test.go", true, "import \"testing\"\nfunc TestSmuggledInExample(t *testing.T) { _ = t }\n"},
@@ -7348,6 +7543,23 @@ func ExampleEqual() {
 			}
 			c.pkgs[assayModulePath].prodFiles["extra_doc.go"] = af
 		}},
+		{"testing_tb_bridge_promoted_method_rejected", "testingTBBridge must directly declare exported testing.TB method Name", func(c *moduleCorpusSnapshot) {
+			replaceProdFile(c, assayModulePath, "trial.go", "trial.go", "func (b testingTBBridge) Name() string {\n\treturn b.at.Name()\n}", "")
+		}},
+		{"testing_tb_bridge_handwritten_helper_rejected", "testingTBBridge.Helper must promote via tbHelper at depth 2", func(c *moduleCorpusSnapshot) {
+			replaceProdFile(c, assayModulePath, "trial.go", "trial.go",
+				"var _ testing.TB = testingTBBridge{}",
+				"var _ testing.TB = testingTBBridge{}\nfunc (b testingTBBridge) Helper() { b.at.Helper() }",
+			)
+		}},
+		{"testing_tb_bridge_std_seal_helper_rejected", "testingTBBridge.Helper must promote via tbHelper at depth 2", func(c *moduleCorpusSnapshot) {
+			replaceProdFile(c, assayModulePath, "trial.go", "trial.go",
+				"\ttbHelper\n\tat *T",
+				"\tat *T",
+				"return testingTBBridge{tbHelper: h, at: t}",
+				"_ = h\n\treturn testingTBBridge{at: t}",
+			)
+		}},
 	} {
 		mustReject(tc.name, tc.wantSub, tc.mutate)
 	}
@@ -7400,8 +7612,8 @@ type ExportedHolder struct {
 			t.Fatalf("%s: doc analyzer error = %q, missing expected %q", tc.name, err.Error(), tc.wantSub)
 		}
 	}
-	if len(seenFaultNames) != 183 {
-		t.Fatalf("analyzer fault matrix executed %d vectors, want exact 183", len(seenFaultNames))
+	if len(seenFaultNames) != 190 {
+		t.Fatalf("analyzer fault matrix executed %d vectors, want exact 190", len(seenFaultNames))
 	}
 }
 
@@ -7913,6 +8125,81 @@ func TestFormatValueAndDriverOpsReachedTotalityContracts(t *testing.T) {
 	if !strings.HasSuffix(gotChain, "...") || len(gotChain) > maxFormatValueBytes+3 {
 		t.Fatalf("deep chain truncation out of bound: len=%d", len(gotChain))
 	}
+
+	// 4. Standalone totality checks for captureTrialLocalCtorHash, scanTrialLocalCtorPCs,
+	//    testingTBBridge.Skipped nil-*T guard, and formatSortedDriverStatsTable empty edge.
+	if h, found := scanTrialLocalCtorPCs(nil); h != 0 || found {
+		t.Fatalf("scanTrialLocalCtorPCs(nil) = (%d, %v), want (0, false)", h, found)
+	}
+	if h := probeCaptureCtorHashAtDepth(0); h != 0 {
+		t.Fatalf("hoisted shallow captureTrialLocalCtorHash() = %d, want 0", h)
+	}
+	if h := probeCaptureCtorHashAtDepth(30); h != 0 {
+		t.Fatalf("hoisted deep captureTrialLocalCtorHash() = %d, want 0", h)
+	}
+	var hoistedDefHash uint64
+	runWithDeferredAnchor(0, 0, func() {
+		hoistedDefHash = probeCaptureCtorHashAtDepth(0)
+	})
+	if hoistedDefHash != 0 {
+		t.Fatalf("hoisted Deferred captureTrialLocalCtorHash() = %d, want 0", hoistedDefHash)
+	}
+	var anchoredShallow, anchoredDef uint64
+	runTrialAnchorBoundary(func() {
+		anchoredShallow = probeCaptureCtorHashAtDepth(0)
+		runWithDeferredAnchor(1, 3, func() {
+			anchoredDef = probeCaptureCtorHashAtDepth(0)
+		})
+	})
+	// Also test the i+1 >= len(pcs) truncation boundary of scanTrialLocalCtorPCs when
+	// deferredAnchorBoundaryFunc sits at the final slot of a fixed PC window.
+	var truncDefPCs []uintptr
+	runWithDeferredAnchor(1, 3, func() {
+		truncDefPCs = probeCaptureHeapTower(0, 0)
+	})
+	for idx, pc := range truncDefPCs {
+		if funcNameForPC(pc) == deferredAnchorBoundaryFunc {
+			if h, found := scanTrialLocalCtorPCs(truncDefPCs[:idx+1]); h != 0 || found {
+				t.Fatalf("truncated deferredAnchorBoundary scan = (%d, %v), want (0, false)", h, found)
+			}
+			break
+		}
+	}
+	if anchoredShallow == 0 || anchoredDef == 0 || anchoredShallow == anchoredDef {
+		t.Fatalf("anchored captureTrialLocalCtorHash mismatch: shallow=%x def=%x", anchoredShallow, anchoredDef)
+	}
+	if tbl := formatSortedDriverStatsTable(DriverStats{}, "  "); tbl != "" {
+		t.Fatalf("formatSortedDriverStatsTable(empty) = %q, want empty", tbl)
+	}
+	{
+		didPanic := false
+		func() {
+			defer func() {
+				if rec := recover(); rec != nil {
+					didPanic = strings.Contains(fmt.Sprint(rec), "TestingTB.Skipped")
+				}
+			}()
+			_ = (testingTBBridge{}).Skipped()
+		}()
+		if !didPanic {
+			t.Fatalf("(testingTBBridge{}).Skipped() failed to panic on nil *T")
+		}
+	}
+}
+
+//go:noinline
+func probeCaptureCtorHashLeaf() uint64 {
+	return captureTrialLocalCtorHash()
+}
+
+//go:noinline
+func probeCaptureCtorHashAtDepth(depth int) uint64 {
+	if depth > 0 {
+		h := probeCaptureCtorHashAtDepth(depth - 1)
+		runtime.KeepAlive(depth)
+		return h
+	}
+	return probeCaptureCtorHashLeaf()
 }
 
 //go:noinline

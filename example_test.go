@@ -182,14 +182,17 @@ func ExampleOneOf() {
 	tb := newExampleTB("ExampleOneOf")
 	defer tb.close()
 
-	treeGen := assay.Recursive(func(self *assay.Gen[int]) *assay.Gen[int] {
-		return assay.OneOf(
-			assay.Just(1),
-			assay.Custom(func(t *assay.T) int {
-				return self.Draw(t, "left") + self.Draw(t, "right")
-			}),
-		)
-	})
+	treeGen := assay.Recursive(
+		assay.Just(1),
+		func(self *assay.Gen[int]) *assay.Gen[int] {
+			return assay.OneOf(
+				assay.Map(self, func(v int) int { return v }),
+				assay.Custom(func(t *assay.T) int {
+					return self.Draw(t, "left") + self.Draw(t, "right")
+				}),
+			)
+		},
+	)
 
 	stats := assay.Check(tb, func(t *assay.T) {
 		leaves := treeGen.Draw(t, "tree")
@@ -344,4 +347,40 @@ func ExampleFormatValue() {
 	// Output:
 	// &assay_test.exampleNode{Name: "head", Value: &[]int{7}[0], Next: (*assay_test.exampleNode)(nil)}
 	// &assay_test.exampleNode{Name: "head", Value: &[]int{7}[0], Next: <cycle>}
+}
+
+type exampleTempFixtureTB interface {
+	Helper()
+	TempDir() string
+	Fatalf(string, ...any)
+}
+
+func makeExampleTempFixture(tb exampleTempFixtureTB, name string) string {
+	tb.Helper()
+	dir := tb.TempDir()
+	if dir == "" || name == "" {
+		tb.Fatalf("invalid fixture %q in %q", name, dir)
+	}
+	return dir
+}
+
+func ExampleT_TestingTB() {
+	// In a real test, pass t (*testing.T).
+	tb := newExampleTB("ExampleT_TestingTB")
+	defer tb.close()
+
+	distinct := true
+	seen := make(map[string]bool)
+	stats := assay.Check(tb, func(t *assay.T) {
+		name := assay.String(1, 8, assay.ASCII()).Draw(t, "name")
+		dir := makeExampleTempFixture(t.TestingTB(), name)
+		if seen[dir] {
+			distinct = false
+		}
+		seen[dir] = true
+	}, assay.WithChecks(3), assay.WithSeed(1), assay.WithEnv(nil))
+
+	fmt.Println("failed:", tb.Failed(), "checks:", stats.Checks, "distinct:", distinct)
+	// Output:
+	// failed: false checks: 3 distinct: true
 }

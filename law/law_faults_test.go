@@ -652,4 +652,58 @@ func TestPublicRunnerEntrypointTestingTScopeAndTypedNilPreconditions(t *testing.
 			)
 		}, "assay: AssertShrinks requires non-nil TB")
 	}
+
+	// 5. Public assay.Check and assay.AssertShrinks reject active and inactive (*assay.T).TestingTB()
+	//    upfront with the nested or leaked *assay.T panic message, and standalone Driver.Replay on a
+	//    real *testing.T executes 2-level tb.Helper() chains cleanly.
+	var postTrialBridge testing.TB
+	t.Run("testing-tb-bridge-nested-and-leaked-refusal", func(st *testing.T) {
+		assay.Check(st, func(at *assay.T) {
+			_ = assay.Bool().Draw(at, "b")
+			postTrialBridge = at.TestingTB()
+			assertPrefixedPanic(t, "assay: ", "active TestingTB() to Check", func() {
+				assay.Check(at.TestingTB(), noopProp)
+			}, "assay: nested or leaked *assay.T passed as outer TB to Check")
+			assertPrefixedPanic(t, "assay: ", "active TestingTB() to AssertShrinks", func() {
+				assay.AssertShrinks(
+					at.TestingTB(),
+					intGen,
+					func(v int) bool { return v > 0 },
+					func(v int) bool { return v == 1 },
+				)
+			}, "assay: nested or leaked *assay.T passed as outer TB to AssertShrinks")
+		}, assay.WithChecks(1), assay.WithEnv(nil))
+	})
+	assertPrefixedPanic(t, "assay: ", "inactive TestingTB() to Check", func() {
+		assay.Check(postTrialBridge, noopProp)
+	}, "assay: nested or leaked *assay.T passed as outer TB to Check")
+	assertPrefixedPanic(t, "assay: ", "inactive TestingTB() to AssertShrinks", func() {
+		assay.AssertShrinks(
+			postTrialBridge,
+			intGen,
+			func(v int) bool { return v > 0 },
+			func(v int) bool { return v == 1 },
+		)
+	}, "assay: nested or leaked *assay.T passed as outer TB to AssertShrinks")
+
+	t.Run("standalone-replay-real-testing-t-helper-chain", func(st *testing.T) {
+		innerLogHelper := func(tb testing.TB) {
+			tb.Helper()
+			tb.Logf("standalone bridge log via 2-level helper")
+		}
+		outerLogHelper := func(tb testing.TB) {
+			tb.Helper()
+			innerLogHelper(tb)
+		}
+		logged := false
+		opLog := assay.Op("LogViaBridge", func(m *int) { *m++ }, func(et *assay.T, _ *int) {
+			outerLogHelper(et.TestingTB())
+			logged = true
+		})
+		m, s := 0, 0
+		assay.NewDriver([]assay.Operation[int, *int]{opLog}).Replay(st, &m, &s, opLog.Call())
+		if !logged {
+			st.Fatalf("standalone Replay did not run opLog")
+		}
+	})
 }

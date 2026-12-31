@@ -184,14 +184,15 @@ func BenchmarkDriverVacuityAndStackCacheSoak(b *testing.B) {
 }
 
 func BenchmarkRecursiveWithMaxDepth(b *testing.B) {
-	treeGen := Recursive(func(self *Gen[int]) *Gen[int] {
-		return Weighted(
-			Alt(1, Range(1, 16)),
-			Alt(3, Custom(func(at *T) int {
+	treeGen := Recursive(
+		Range(1, 16),
+		func(self *Gen[int]) *Gen[int] {
+			return Custom(func(at *T) int {
 				return self.Draw(at, "l") + self.Draw(at, "r")
-			})),
-		)
-	}, WithMaxDepth(5))
+			})
+		},
+		WithMaxDepth(5),
+	)
 	spy := newSpyTB(b, "BenchRecursiveDepth")
 	b.ReportAllocs()
 	var sink int
@@ -205,14 +206,15 @@ func BenchmarkRecursiveWithMaxDepth(b *testing.B) {
 }
 
 func BenchmarkMakeFuzzWeightedRecursiveTarget(b *testing.B) {
-	treeGen := Recursive(func(self *Gen[int]) *Gen[int] {
-		return Weighted(
-			Alt(1, Range(1, 32)),
-			Alt(4, Custom(func(at *T) int {
+	treeGen := Recursive(
+		Range(1, 32),
+		func(self *Gen[int]) *Gen[int] {
+			return Custom(func(at *T) int {
 				return self.Draw(at, "l") + self.Draw(at, "r")
-			})),
-		)
-	}, WithMaxDepth(5))
+			})
+		},
+		WithMaxDepth(5),
+	)
 	strGen := String(1, 12, RuneRange('a', 'z'))
 	seed := []byte("fuzz-recursive-seed-payload-0123456789abcdef")
 	spy := newSpyTB(b, "BenchMakeFuzzTarget")

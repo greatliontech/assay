@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -1415,8 +1416,8 @@ func TestHealthCheckCoverageGateAndStrictReplayFaultMatrix(t *testing.T) {
 		p1 := at.noteDriverPhase(drvSite, nil, 5)
 		at.noteDriverStepExecuted(p1, "push")
 		_ = at.noteDriverPhase("other_drv:1", nil, 0) // distinct driver site must not increment drvSite's ordinal!
-		_ = at.noteDriverPhase(drvSite, nil, 7)       // phase #2 of drvSite with 0 executed ops!
-		at.noteDriverOpIneligible("pop")
+		p2 := at.noteDriverPhase(drvSite, nil, 7)     // phase #2 of drvSite with 0 executed ops!
+		at.noteDriverOpIneligible(p2, "pop")
 	}, WithChecks(3), WithEnv(nil))
 	sStVacFail.requireFail(t, spyFailHealthStatefulVacuity, "Driver phase #2 (MaxSteps=7)")
 
@@ -1497,11 +1498,11 @@ func TestHealthCheckCoverageGateAndStrictReplayFaultMatrix(t *testing.T) {
 	stDrv := Check(sStVacOK, func(at *T) {
 		_ = intG.Draw(at, "x")
 		p := at.noteDriverPhase(drvSite, nil, 5)
-		_ = at.noteDriverPhase(drvSite, nil, 8)
+		p2 := at.noteDriverPhase(drvSite, nil, 8)
 		at.noteDriverStepExecuted(p, "push")
-		at.noteDriverStepExecuted(1, "push")
-		at.noteDriverOpIneligible("pop")
-		at.noteDriverEarlyStop()
+		at.noteDriverStepExecuted(p2, "push")
+		at.noteDriverOpIneligible(p, "pop")
+		at.noteDriverEarlyStop(p2)
 	}, WithChecks(2), WithEnv(nil))
 	sStVacOK.requirePass(t)
 	if stDrv.Driver.Executed["push"] != 4 || stDrv.Driver.Ineligible["pop"] != 2 || stDrv.Driver.EarlyStops != 2 {
@@ -2619,7 +2620,7 @@ func TestGeneratorAndOptionPanicPreconditionMatrix(t *testing.T) {
 	assertPanics(t, "String nil opt", func() { _ = String(0, 4, nil) }, "String received nil StringOption")
 	assertPanics(t, "Rune nil opt", func() { _ = Rune(nil) }, "Rune received nil RuneOption")
 	assertPanics(t, "Deferred nil opt", func() { _ = Deferred(func() *Gen[int] { return intG }, nil) }, "Deferred received nil DeferredOption")
-	assertPanics(t, "Recursive nil opt", func() { _ = Recursive(func(*Gen[int]) *Gen[int] { return intG }, nil) }, "Recursive received nil DeferredOption")
+	assertPanics(t, "Recursive nil opt", func() { _ = Recursive(intG, func(*Gen[int]) *Gen[int] { return intG }, nil) }, "Recursive received nil DeferredOption")
 	assertPanics(t, "Slice nil opt", func() { _ = Slice(intG, 0, 4, nil) }, "Slice received nil LenOption")
 	assertPanics(t, "DepSlice nil opt", func() { _ = DepSlice(func(*T, []int) int { return 0 }, 0, 4, nil) }, "DepSlice received nil LenOption")
 	assertPanics(t, "UniqueSlice nil opt", func() { _ = UniqueSlice(intG, 0, 4, nil) }, "UniqueSlice received nil LenOption")
@@ -2735,7 +2736,9 @@ func TestGeneratorAndOptionPanicPreconditionMatrix(t *testing.T) {
 	assertPanics(t, "Map nil gen", func() { _ = Map(nilIntGen, func(v int) int { return v }) }, "Map requires non-nil *Gen")
 	assertPanics(t, "Map nil fn", func() { _ = Map[int, int](intG, nil) }, "Map requires non-nil transform callback")
 	assertPanics(t, "Deferred nil fn", func() { _ = Deferred[int](nil) }, "Deferred requires non-nil callback")
-	assertPanics(t, "Recursive nil fn", func() { _ = Recursive[int](nil) }, "Recursive requires non-nil callback")
+	assertPanics(t, "Recursive nil base", func() { _ = Recursive(nilIntGen, func(*Gen[int]) *Gen[int] { return intG }) }, "Recursive requires non-nil base *Gen")
+	assertPanics(t, "Recursive zero-value base", func() { _ = Recursive(&Gen[int]{}, func(*Gen[int]) *Gen[int] { return intG }) }, "Recursive requires non-nil base *Gen")
+	assertPanics(t, "Recursive nil fn", func() { _ = Recursive[int](intG, nil) }, "Recursive requires non-nil step callback")
 
 	// Panicking or nil-returning Deferred / Recursive callbacks MUST NOT poison subsequent draws:
 	// verifyFlakyReplay reproduces the exact original panic site and message without reporting a
@@ -2773,7 +2776,7 @@ func TestGeneratorAndOptionPanicPreconditionMatrix(t *testing.T) {
 
 	transientFault := true
 	transientCalls := 0
-	recTransientGen := Recursive(func(*Gen[int]) *Gen[int] {
+	recTransientGen := Recursive(Just(41), func(*Gen[int]) *Gen[int] {
 		transientCalls++
 		if transientFault {
 			panic("transient-recursive-init-boom")
@@ -2783,17 +2786,17 @@ func TestGeneratorAndOptionPanicPreconditionMatrix(t *testing.T) {
 	spyRecBoom := newSpyTB(t, "TestRecursiveTransientPanicFirstRun")
 	Check(spyRecBoom, func(at *T) {
 		_ = recTransientGen.Draw(at, "rt")
-	}, WithChecks(1), WithShrinkTrials(0), WithEnv(nil))
+	}, WithChecks(20), WithSeed(7), WithShrinkTrials(0), WithEnv(nil))
 	spyRecBoom.requireFail(t, spyFailProperty, "panic: transient-recursive-init-boom")
 
 	transientFault = false
 	beforeValidCalls := transientCalls
 	spyRecRecovered := newSpyTB(t, "TestRecursiveTransientPanicRecoveredRun")
 	Check(spyRecRecovered, func(at *T) {
-		if got := recTransientGen.Draw(at, "rt"); got != 42 {
-			at.Fatalf("got %d, want 42", got)
+		if got := recTransientGen.Draw(at, "rt"); got != 41 && got != 42 {
+			at.Fatalf("got %d, want 41 or 42", got)
 		}
-	}, WithChecks(5), WithEnv(nil))
+	}, WithChecks(20), WithSeed(7), WithEnv(nil))
 	spyRecRecovered.requirePass(t)
 	if transientCalls != beforeValidCalls+1 {
 		t.Fatalf("memoized Recursive invoked callback %d times after recovery, want exact 1", transientCalls-beforeValidCalls)
@@ -4841,7 +4844,7 @@ func TestWithRequireOpsReachedPanickingGoStringerAndReplayContractFaultMatrix(t 
 	}, WithChecks(10), WithSeed(7), WithEnv(nil))
 	spyDeadRun.requireFail(t, spyFailDriverOpsReached,
 		"Driver #1 unreached positive-weight operations across 3 checks: DeadFlush",
-		"  operations:\n    DeadFlush: 0\n    ManualZero: 0 (weight=0)\n    Open: 3\n    Put: 6",
+		"  operations:\n    DeadFlush: 0 executed, 9 ineligible\n    ManualZero: 0 executed (weight=0)\n    Open: 3 executed, 6 ineligible\n    Put: 6 executed, 3 ineligible",
 	)
 
 	// (c) Single-fault control 2: dead Pre(&m) in Driver.GenPlan.
@@ -4868,7 +4871,7 @@ func TestWithRequireOpsReachedPanickingGoStringerAndReplayContractFaultMatrix(t 
 	}, WithChecks(12), WithSeed(21), WithEnv(nil))
 	spyDiscOnly.requireFail(t, spyFailDriverOpsReached,
 		"unreached positive-weight operations across 1 checks: DiscardedOnlyOp",
-		"DiscardedOnlyOp: 0",
+		"DiscardedOnlyOp: 0 executed, 0 ineligible",
 	)
 
 	// (e) Single-fault control 4: two distinct Drivers sharing operation name "SharedOp"
@@ -4961,7 +4964,7 @@ func TestWithRequireOpsReachedPanickingGoStringerAndReplayContractFaultMatrix(t 
 	runPromotedPlusSameSiteEphemeral(true).requirePass(t)
 	runPromotedPlusSameSiteEphemeral(false).requireFail(t, spyFailDriverOpsReached,
 		"Driver #1 unreached positive-weight operations across 5 checks: Op2",
-		"  operations:\n    Op1: 4\n    Op2: 0",
+		"  operations:\n    Op1: 4 executed, 0 ineligible\n    Op2: 0 executed, 4 ineligible",
 	)
 
 	// (i) Paired valid vs single-fault controls 8 & 9: shared S(L) driverIdentity where Trial 0
@@ -5173,6 +5176,375 @@ func TestWithRequireOpsReachedPanickingGoStringerAndReplayContractFaultMatrix(t 
 		if strings.Contains(msgC, "[step #") || strings.Contains(msgC, "[init invariant]") {
 			t.Fatalf("%s contract error was falsely prefixed with step attribution:\n%s",
 				contractCase.name, msgC)
+		}
+	}
+}
+
+func TestTestingTBBridgePreconditionPanicsAndFailClosedContractRefusals(t *testing.T) {
+	// 1. Nil and inactive *T panics on (*T).TestingTB() and on fail-closed bridge methods
+	//    called after a trial *T becomes inactive.
+	var nilAssayT *T
+	assertPanics(t, "nil (*T).TestingTB", func() { _ = nilAssayT.TestingTB() }, "TestingTB called on nil *T")
+	inactiveT := &T{}
+	assertPanics(t, "inactive (*T).TestingTB", func() { _ = inactiveT.TestingTB() }, "TestingTB called on inactive *T")
+
+	var postTrialTB testing.TB
+	var livePlan Plan[int, *int]
+	noopStepOp := Op("NoopStep", func(m *int) { *m++ }, func(*T, *int) {})
+	noopDrv := NewDriver([]Operation[int, *int]{noopStepOp}, WithSteps(1, 1))
+	spyCapture := newSpyTB(t, "CaptureInactiveTestingTB")
+	Check(spyCapture, func(at *T) {
+		livePlan = noopDrv.GenPlan(func() int { return 0 }).Draw(at, "lp")
+		postTrialTB = at.TestingTB()
+		assertPanics(t, "nested Check(at.TestingTB())", func() {
+			Check(at.TestingTB(), func(*T) {})
+		}, "nested or leaked *assay.T passed as outer TB to Check")
+		assertPanics(t, "nested AssertShrinks(at.TestingTB())", func() {
+			AssertShrinks(at.TestingTB(), Bool(), func(bool) bool { return true }, func(bool) bool { return true })
+		}, "nested or leaked *assay.T passed as outer TB to AssertShrinks")
+	}, WithChecks(1), WithEnv(nil))
+	spyCapture.requirePass(t)
+
+	// Inactive post-trial TestingTB() and zero/typed-nil *testingTBBridge panic upfront across
+	// Check, AssertShrinks, Plan.Run, Plan.CheckInit, Step.Exec, and Driver.Replay (including zero Plan{}).
+	assertPanics(t, "Check(inactive testingTBBridge)", func() {
+		Check(testingTBBridge{at: inactiveT}, func(*T) {})
+	}, "nested or leaked *assay.T passed as outer TB to Check")
+	assertPanics(t, "AssertShrinks(inactive testingTBBridge)", func() {
+		AssertShrinks(testingTBBridge{at: inactiveT}, Bool(), func(bool) bool { return true }, func(bool) bool { return true })
+	}, "nested or leaked *assay.T passed as outer TB to AssertShrinks")
+	assertPanics(t, "Check(new(testingTBBridge))", func() {
+		Check(new(testingTBBridge), func(*T) {})
+	}, "nested or leaked *assay.T passed as outer TB to Check")
+	assertPanics(t, "AssertShrinks(new(testingTBBridge))", func() {
+		AssertShrinks(new(testingTBBridge), Bool(), func(bool) bool { return true }, func(bool) bool { return true })
+	}, "nested or leaked *assay.T passed as outer TB to AssertShrinks")
+	assertPanics(t, "Check((*testingTBBridge)(nil))", func() {
+		Check((*testingTBBridge)(nil), func(*T) {})
+	}, "Check requires non-nil TB")
+	assertPanics(t, "AssertShrinks((*testingTBBridge)(nil))", func() {
+		AssertShrinks((*testingTBBridge)(nil), Bool(), func(bool) bool { return true }, func(bool) bool { return true })
+	}, "AssertShrinks requires non-nil TB")
+
+	sutVal, modelVal := 0, 0
+	liveStep := livePlan.Steps()[0]
+	var zeroPlan Plan[int, *int]
+	assertPanics(t, "Plan.Run(inactive postTrialTB)", func() {
+		livePlan.Run(postTrialTB, &sutVal)
+	}, "Driver callback invoked with nil or inactive *assay.T")
+	assertPanics(t, "zero Plan.Run(inactive postTrialTB)", func() {
+		zeroPlan.Run(postTrialTB, &sutVal)
+	}, "Driver callback invoked with nil or inactive *assay.T")
+	assertPanics(t, "Plan.CheckInit(inactive postTrialTB)", func() {
+		livePlan.CheckInit(postTrialTB, &sutVal)
+	}, "Driver callback invoked with nil or inactive *assay.T")
+	assertPanics(t, "zero Plan.CheckInit(inactive postTrialTB)", func() {
+		zeroPlan.CheckInit(postTrialTB, &sutVal)
+	}, "Driver callback invoked with nil or inactive *assay.T")
+	assertPanics(t, "Step.Exec(inactive postTrialTB)", func() {
+		liveStep.Exec(postTrialTB, &sutVal)
+	}, "Driver callback invoked with nil or inactive *assay.T")
+	assertPanics(t, "Driver.Replay(inactive postTrialTB)", func() {
+		noopDrv.Replay(postTrialTB, &modelVal, &sutVal, noopStepOp.Call())
+	}, "Driver callback invoked with nil or inactive *assay.T")
+	assertPanics(t, "zero Plan.Run((*testingTBBridge)(nil))", func() {
+		zeroPlan.Run((*testingTBBridge)(nil), &sutVal)
+	}, "Driver callback invoked with nil or inactive *assay.T")
+	assertPanics(t, "zero Plan.Run(new(testingTBBridge))", func() {
+		zeroPlan.Run(new(testingTBBridge), &sutVal)
+	}, "Driver callback invoked with nil or inactive *assay.T")
+
+	assertPanics(t, "inactive TestingTB.Skip", func() { postTrialTB.Skip("late") }, "TestingTB.Skip called on inactive *T")
+	assertPanics(t, "inactive TestingTB.Skipf", func() { postTrialTB.Skipf("late %d", 1) }, "TestingTB.Skipf called on inactive *T")
+	assertPanics(t, "inactive TestingTB.SkipNow", func() { postTrialTB.SkipNow() }, "TestingTB.SkipNow called on inactive *T")
+	assertPanics(t, "inactive TestingTB.Setenv", func() { postTrialTB.Setenv("K", "V") }, "TestingTB.Setenv called on inactive *T")
+	assertPanics(t, "inactive TestingTB.Chdir", func() { postTrialTB.Chdir(".") }, "TestingTB.Chdir called on inactive *T")
+	assertPanics(t, "inactive TestingTB.Attr", func() { postTrialTB.Attr("k", "v") }, "TestingTB.Attr called on inactive *T")
+	assertPanics(t, "inactive TestingTB.ArtifactDir", func() { _ = (testingTBBridge{at: inactiveT}).ArtifactDir() }, "TestingTB.ArtifactDir called on inactive *T")
+
+	// 2. Active trial fail-closed contract refusals (non-shrinkable ShrinkTrials == 0)
+	//    across Skip, Skipf, SkipNow, Setenv, Chdir, Attr, and ArtifactDir, plus standalone
+	//    Driver.Replay nonExitingTB controls verifying caller-site attribution.
+	failClosedCases := []struct {
+		name    string
+		wantSub string
+		invoke  func(at *T)
+	}{
+		{"Skip", "TestingTB.Skip: skipping the outer test is forbidden inside a property trial, skip on the outer *testing.T before Check or call (*assay.T).Discard", func(at *T) { at.TestingTB().Skip("skip-arg") }},
+		{"Skipf", "TestingTB.Skipf: skipping the outer test is forbidden inside a property trial, skip on the outer *testing.T before Check or call (*assay.T).Discard", func(at *T) { at.TestingTB().Skipf("skip-%d", 2) }},
+		{"SkipNow", "TestingTB.SkipNow: skipping the outer test is forbidden inside a property trial, skip on the outer *testing.T before Check or call (*assay.T).Discard", func(at *T) { at.TestingTB().SkipNow() }},
+		{"Setenv", "TestingTB.Setenv: process environment mutation violates per-trial isolation", func(at *T) { at.TestingTB().Setenv("ASSAY_TEST_K", "V") }},
+		{"Chdir", "TestingTB.Chdir: process working-directory mutation violates per-trial isolation", func(at *T) { at.TestingTB().Chdir(".") }},
+		{"Attr", "TestingTB.Attr: outer test attributes cannot be isolated across search and shrink trials", func(at *T) { at.TestingTB().Attr("suite", "val") }},
+		{"ArtifactDir", "TestingTB.ArtifactDir: outer test artifact directories are shared across trials, use TempDir() for per-trial scratch directories or call (*testing.T).ArtifactDir outside Check", func(at *T) { _ = (testingTBBridge{at: at}).ArtifactDir() }},
+	}
+
+	for _, fc := range failClosedCases {
+		spTrial := newSpyTB(t, "TestTestingTBFailClosedTrial_"+fc.name)
+		stTrial := Check(spTrial, func(at *T) {
+			_ = Range(0, 50).Draw(at, "n")
+			fc.invoke(at)
+			t.Errorf("%s returned instead of aborting active trial", fc.name)
+		}, WithChecks(5), WithSeed(11), WithEnv(nil))
+		spTrial.requireFail(t, spyFailContract, fc.wantSub)
+		if stTrial.ShrinkTrials != 0 {
+			t.Fatalf("%s contract refusal ran %d shrink trials, want 0", fc.name, stTrial.ShrinkTrials)
+		}
+
+		ne := nonExitingTB{spyTB: newSpyTB(t, "TestTestingTBFailClosedStandalone_"+fc.name)}
+		opFC := Op("Call"+fc.name, func(*int) {}, func(et *T, _ *int) {
+			fc.invoke(et)
+		})
+		m, s := 0, 0
+		NewDriver([]Operation[int, *int]{opFC}).Replay(ne, &m, &s, opFC.Call())
+		ne.requireCallerSitesExternal(t)
+		ne.requireFail(t, spyFailContract, fc.wantSub)
+
+		// Active trial Cleanup and child goroutine fail-closed contract refusals (ShrinkTrials == 0).
+		spTrialClean := newSpyTB(t, "TestTestingTBFailClosedTrialCleanup_"+fc.name)
+		stTrialClean := Check(spTrialClean, func(at *T) {
+			_ = Range(0, 50).Draw(at, "n")
+			at.TestingTB().Cleanup(func() {
+				fc.invoke(at)
+			})
+		}, WithChecks(5), WithSeed(11), WithEnv(nil))
+		spTrialClean.requireFail(t, spyFailContract, fc.wantSub)
+		if stTrialClean.ShrinkTrials != 0 {
+			t.Fatalf("%s Cleanup contract refusal ran %d shrink trials, want 0", fc.name, stTrialClean.ShrinkTrials)
+		}
+
+		spTrialChild := newSpyTB(t, "TestTestingTBFailClosedTrialChild_"+fc.name)
+		stTrialChild := Check(spTrialChild, func(at *T) {
+			_ = Range(0, 50).Draw(at, "n")
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				fc.invoke(at)
+			}()
+			<-done
+		}, WithChecks(5), WithSeed(11), WithEnv(nil))
+		spTrialChild.requireFail(t, spyFailContract, fc.wantSub)
+		if stTrialChild.ShrinkTrials != 0 {
+			t.Fatalf("%s child-goroutine contract refusal ran %d shrink trials, want 0", fc.name, stTrialChild.ShrinkTrials)
+		}
+	}
+
+	// Standalone Cleanup fail-closed contract refusal via 2-level Helper() attributes exact caller file:line.
+	{
+		innerSetenvHelper := func(tb testing.TB) {
+			tb.Helper()
+			tb.Setenv("ASSAY_CLEANUP_K", "V")
+		}
+		outerSetenvHelper := func(tb testing.TB) {
+			tb.Helper()
+			innerSetenvHelper(tb)
+		}
+		var wantCleanContractSite string
+		spClean := newSpyTB(t, "TestTestingTBFailClosedStandaloneCleanupSite")
+		opClean := Op("RegCleanupSetenv", func(*int) {}, func(et *T, _ *int) {
+			tb := et.TestingTB()
+			tb.Cleanup(func() {
+				_, f, l, _ := runtime.Caller(0)
+				wantCleanContractSite = filepath.Base(f) + ":" + strconv.Itoa(l+2)
+				outerSetenvHelper(tb)
+			})
+		})
+		m, s := 0, 0
+		NewDriver([]Operation[int, *int]{opClean}).Replay(spClean, &m, &s, opClean.Call())
+		doneClean := make(chan struct{})
+		go func() {
+			defer close(doneClean)
+			spClean.runCleanups()
+		}()
+		<-doneClean
+		spClean.requireCallerSitesExternal(t)
+		spClean.requireFail(t, spyFailContract, "TestingTB.Setenv: process environment mutation violates per-trial isolation")
+		requireSpyEventAtExactSite(t, spClean, "fatal", wantCleanContractSite)
+	}
+}
+
+func TestRecursiveNilAndUninitializedStepReturnNonPoisoningFaultControl(t *testing.T) {
+	// Transient nil or uninitialized *Gen returned by Recursive's step callback panics with a
+	// clear contract message and does not poison subsequent draws once the fault clears.
+	mode := 0
+	calls := 0
+	recStepFaultGen := Recursive(Just(10), func(*Gen[int]) *Gen[int] {
+		calls++
+		switch mode {
+		case 0:
+			return nil
+		case 1:
+			return &Gen[int]{}
+		default:
+			return Just(20)
+		}
+	})
+
+	spyNilStep := newSpyTB(t, "TestRecursiveStepNilReturn")
+	Check(spyNilStep, func(at *T) {
+		_ = recStepFaultGen.Draw(at, "r")
+	}, WithChecks(20), WithSeed(7), WithShrinkTrials(0), WithEnv(nil))
+	spyNilStep.requireFail(t, spyFailProperty, "panic: assay: Recursive step callback returned nil *Gen")
+
+	mode = 1
+	spyZeroStep := newSpyTB(t, "TestRecursiveStepZeroGenReturn")
+	Check(spyZeroStep, func(at *T) {
+		_ = recStepFaultGen.Draw(at, "r")
+	}, WithChecks(20), WithSeed(7), WithShrinkTrials(0), WithEnv(nil))
+	spyZeroStep.requireFail(t, spyFailProperty, "panic: assay: Recursive step callback returned nil *Gen")
+
+	mode = 2
+	beforeOK := calls
+	spyRecovered := newSpyTB(t, "TestRecursiveStepRecoveredValidReturn")
+	Check(spyRecovered, func(at *T) {
+		v := recStepFaultGen.Draw(at, "r")
+		if v != 10 && v != 20 {
+			at.Fatalf("unexpected Recursive draw %d", v)
+		}
+	}, WithChecks(20), WithSeed(7), WithEnv(nil))
+	spyRecovered.requirePass(t)
+	if calls != beforeOK+1 {
+		t.Fatalf("Recursive step callback invoked %d times after recovery, want exact 1", calls-beforeOK)
+	}
+}
+
+func TestWithRequireOpsReachedEarlyStopsAndMustExhaustUniqueSliceHintFaultMatrix(t *testing.T) {
+	// 1. WithRequireOpsReached() includes "  early stops: <N>" when the failing driver stopped
+	//    early due to zero eligible ops before planned steps, and omits "early stops:" when 0.
+	onceOp := Op("OnceOnly", func(m *int) { *m = 1 }, func(*T, *int) {}).
+		Pre(func(m *int) bool { return *m == 0 })
+	neverOp := Op("NeverEligible", func(m *int) { *m = 2 }, func(*T, *int) {}).
+		Pre(func(*int) bool { return false })
+	earlyStopDrv := NewDriver([]Operation[int, *int]{onceOp, neverOp}, WithSteps(1, 3), WithRequireOpsReached())
+
+	spyEarlyReq := newSpyTB(t, "TestWithRequireOpsReachedRendersEarlyStops")
+	Check(spyEarlyReq, func(at *T) {
+		m, s := 0, 0
+		earlyStopDrv.Run(at, &m, &s)
+	}, WithChecks(6), WithSeed(3), WithEnv(nil))
+	outEarly := spyEarlyReq.requireFail(t, spyFailDriverOpsReached,
+		"Driver #1 unreached positive-weight operations across 3 checks: NeverEligible",
+		"    NeverEligible: 0 executed, 5 ineligible",
+		"    OnceOnly: 3 executed, 2 ineligible",
+		"\n  early stops: 2",
+	)
+	if !strings.HasSuffix(outEarly, "\n  early stops: 2") {
+		t.Fatalf("hoisted WithRequireOpsReached early-stop suffix mismatch:\n%s", outEarly)
+	}
+
+	// Trial-local provisional Driver with WithRequireOpsReached() routes earlyStops through
+	// provisionalObs and statefulVacuityAggregator.sweep into commitOps.
+	spyProvEarlyReq := newSpyTB(t, "TestWithRequireOpsReachedProvisionalDriverRendersEarlyStops")
+	Check(spyProvEarlyReq, func(at *T) {
+		m, s := 0, 0
+		provDrv := NewDriver([]Operation[int, *int]{onceOp, neverOp}, WithSteps(1, 4), WithRequireOpsReached())
+		provDrv.Run(at, &m, &s)
+	}, WithChecks(8), WithSeed(3), WithEnv(nil))
+	outProvEarly := spyProvEarlyReq.requireFail(t, spyFailDriverOpsReached,
+		"Driver #1 unreached positive-weight operations across 4 checks: NeverEligible",
+		"    NeverEligible: 0 executed, 7 ineligible",
+		"    OnceOnly: 4 executed, 3 ineligible",
+		"\n  early stops: 3",
+	)
+	if !strings.HasSuffix(outProvEarly, "\n  early stops: 3") {
+		t.Fatalf("provisional WithRequireOpsReached early-stop suffix mismatch:\n%s", outProvEarly)
+	}
+
+	// Paired control with 0 early stops omits "early stops:".
+	alwaysOp := Op("AlwaysEligible", func(m *int) { *m++ }, func(*T, *int) {})
+	noEarlyDrv := NewDriver([]Operation[int, *int]{alwaysOp, neverOp}, WithSteps(2, 2), WithRequireOpsReached())
+	spyNoEarlyReq := newSpyTB(t, "TestWithRequireOpsReachedOmitsZeroEarlyStops")
+	Check(spyNoEarlyReq, func(at *T) {
+		m, s := 0, 0
+		noEarlyDrv.Run(at, &m, &s)
+	}, WithChecks(3), WithSeed(3), WithEnv(nil))
+	outNoEarly := spyNoEarlyReq.requireFail(t, spyFailDriverOpsReached,
+		"AlwaysEligible: 2 executed, 0 ineligible",
+		"NeverEligible: 0 executed, 2 ineligible",
+	)
+	if strings.Contains(outNoEarly, "early stops:") {
+		t.Fatalf("0-early-stop WithRequireOpsReached output unexpectedly included early stops:\n%s", outNoEarly)
+	}
+
+	// 2. MustExhaust(maxCases) limit-exceeded diagnostic matrix:
+	//    (a) Valid positive control: small UniqueSlice domain exhausts cleanly within maxCases.
+	spyValidExh := newSpyTB(t, "TestMustExhaustUniqueSliceSmallDomainPass")
+	stValidExh := Check(spyValidExh, func(at *T) {
+		xs := UniqueSlice(Range(1, 3), 2, 2).Draw(at, "xs")
+		if len(xs) != 2 || xs[0] == xs[1] {
+			at.Fatalf("invalid unique pair %v", xs)
+		}
+	}, MustExhaust(20), WithEnv(nil))
+	spyValidExh.requirePass(t)
+	if stValidExh.Checks != 6 || !stValidExh.Exhausted {
+		t.Fatalf("UniqueSlice(1..3, 2, 2) exhausted %d checks, want exact 6", stValidExh.Checks)
+	}
+
+	//    (b) Zero-discard MustExhaust limit-exceeded omits discard reasons and UniqueSlice hint.
+	spyZeroDiscExh := newSpyTB(t, "TestMustExhaustLimitZeroDiscards")
+	Check(spyZeroDiscExh, func(at *T) {
+		_ = Range(1, 50).Draw(at, "n")
+	}, MustExhaust(4), WithEnv(nil))
+	outZeroDisc := spyZeroDiscExh.requireFail(t, spyFailContract,
+		"MustExhaust(4) reached trial limit (4 checks, 0 discards) before exhausting domain",
+	)
+	if strings.Contains(outZeroDisc, "  discard ") || strings.Contains(outZeroDisc, "PermSlice") {
+		t.Fatalf("zero-discard MustExhaust limit unexpectedly included discard histogram or hint:\n%s", outZeroDisc)
+	}
+
+	//    (c) Filter/Discard MustExhaust limit-exceeded appends sorted discard reasons without UniqueSlice hint.
+	spyFilterExh := newSpyTB(t, "TestMustExhaustLimitWithFilterAndDiscardReasons")
+	Check(spyFilterExh, func(at *T) {
+		n := Range(1, 30).Filter(func(v int) bool { return v%2 == 0 }).Draw(at, "even")
+		if n%4 == 0 {
+			at.Discard("multiple-of-4")
+		}
+	}, MustExhaust(5), WithEnv(nil))
+	outFilterExh := spyFilterExh.requireFail(t, spyFailContract,
+		"before exhausting domain",
+		"  discard filter@",
+		"  discard multiple-of-4:",
+	)
+	if strings.Contains(outFilterExh, "PermSlice") {
+		t.Fatalf("non-UniqueSlice MustExhaust limit unexpectedly included UniqueSlice hint:\n%s", outFilterExh)
+	}
+
+	//    (d) UniqueSlice and UniqueSliceBy collision discards append sorted discard reasons AND PermSlice/Subslice hint.
+	spyUniqueExh := newSpyTB(t, "TestMustExhaustLimitWithUniqueSliceHint")
+	Check(spyUniqueExh, func(at *T) {
+		_ = UniqueSlice(Range(1, 5), 4, 4).Draw(at, "u")
+	}, MustExhaust(5), WithEnv(nil))
+	spyUniqueExh.requireFail(t, spyFailContract,
+		"  discard unique@",
+		"  hint: UniqueSlice and UniqueSliceBy sample with replacement and discard duplicate collisions under MustExhaust, consider PermSlice or Subslice over a finite slice for zero-discard exhaustion",
+	)
+
+	spyUniqueByExh := newSpyTB(t, "TestMustExhaustLimitWithUniqueSliceByHint")
+	Check(spyUniqueByExh, func(at *T) {
+		_ = UniqueSliceBy(Range(1, 5), 4, 4, func(v int) int { return v }).Draw(at, "ub")
+	}, MustExhaust(5), WithEnv(nil))
+	spyUniqueByExh.requireFail(t, spyFailContract,
+		"  discard uniqueby@",
+		"  hint: UniqueSlice and UniqueSliceBy sample with replacement and discard duplicate collisions under MustExhaust",
+	)
+
+	//    (e) Negative controls: user t.Discard("unique@custom") and t.Discard("uniqueby@custom")
+	//        print the discard reasons WITHOUT falsely emitting uniqueSliceExhaustHint.
+	for _, customReason := range []string{"unique@custom", "uniqueby@custom"} {
+		spyCustomPref := newSpyTB(t, "TestMustExhaustCustomPrefixNoFalseHint_"+customReason)
+		Check(spyCustomPref, func(at *T) {
+			n := Range(1, 30).Draw(at, "n")
+			if n%2 == 0 {
+				at.Discard(customReason)
+			}
+		}, MustExhaust(5), WithEnv(nil))
+		outCustom := spyCustomPref.requireFail(t, spyFailContract,
+			"before exhausting domain",
+			"  discard "+customReason+":",
+		)
+		if strings.Contains(outCustom, "PermSlice") || strings.Contains(outCustom, "UniqueSlice") {
+			t.Fatalf("t.Discard(%q) under MustExhaust falsely emitted UniqueSlice hint:\n%s",
+				customReason, outCustom)
 		}
 	}
 }

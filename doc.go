@@ -25,8 +25,9 @@
 //
 // Each trial executes on its own isolated goroutine with a trial-scoped
 // [T.Context], isolated [T.TempDir] directories, LIFO [T.Cleanup] hooks,
-// draw-locked execution scopes via [T.WithoutDraws], buffered logs, and panic
-// or unexpected [runtime.Goexit] recovery.
+// draw-locked execution scopes via [T.WithoutDraws], a fail-closed
+// [T.TestingTB] adapter for helpers expecting [testing.TB], buffered logs, and
+// panic or unexpected [runtime.Goexit] recovery.
 //
 // When a trial fails, [Check] verifies determinism before and after shrinking
 // to a minimal counterexample sharing the initial failure verdict (customizable
@@ -116,5 +117,6 @@
 //   - ASSAY_REPLAY: "assay1:..." token replaying a single recorded trial in
 //     [Check].
 //   - ASSAY_EAGER_REPRO: "0" or "1" toggling per-trial seed headers.
-//   - ASSAY_VERBOSE: "0" or "1" enabling trial, shrink, and label progress logs.
+//   - ASSAY_VERBOSE: "0" or "1" enabling trial, shrink, label, and driver
+//     progress logs.
 package assay

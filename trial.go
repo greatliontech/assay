@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 
 	"github.com/greatliontech/assay/internal/choicetree"
 	"github.com/greatliontech/assay/internal/ir"
@@ -78,6 +79,8 @@ type rawDriverPhase struct {
 	requireOpsReached bool
 	opSpecs           []driverOpSpec
 	executedOps       map[string]int
+	ineligibleOps     map[string]int
+	earlyStops        int
 }
 
 type stepAttrFormatter interface {
@@ -103,8 +106,19 @@ func (f driverAttrFrame) resolve() string {
 }
 
 type recCeiling struct {
-	origin int
-	ceil   int
+	origin       int
+	ceil         int
+	branchOrigin int
+	branchCeil   int
+}
+
+type swarmInst struct {
+	trialCtorHash uint64
+}
+
+type swarmSiteKey struct {
+	ctorHash uint64
+	arity    int
 }
 
 type targetUndoEntry struct {
@@ -115,8 +129,9 @@ type targetUndoEntry struct {
 
 // T is the per-trial execution context passed to property functions, [Custom]
 // generators, and state-machine callbacks. T implements [TB] without embedding
-// [testing.TB] and intentionally omits Skip, Skipf, SkipNow, Setenv, Chdir, and
-// Parallel.
+// [testing.TB] and intentionally omits Skip, Skipf, SkipNow, Skipped, Setenv,
+// Chdir, Attr, ArtifactDir, and Parallel while providing [T.TestingTB] for
+// helpers that require [testing.TB].
 type T struct {
 	env            *runnerEnv
 	outerTB        TB
@@ -142,7 +157,8 @@ type T struct {
 	tape           shrink.Tape
 	recordMeta     bool
 	swarmEnabled   bool
-	swarmMasks     map[*byte][]bool
+	swarmMasks     map[*swarmInst][]bool
+	swarmSiteMasks map[swarmSiteKey][]bool
 	permGroupSeq   uint32
 	drawDepth      int
 	drawCalls      int
@@ -165,24 +181,25 @@ type T struct {
 	unwoundScopeDepths []int
 
 	// Mutex-synchronized TB and property state shared with child goroutines.
-	mu               sync.Mutex
-	helpers          map[string]struct{}
-	logBuf           bytes.Buffer
-	failed           bool
-	failureCount     int
-	errors           []recordedDiag
-	cleanups         []func()
-	ctx              context.Context
-	cancel           context.CancelFunc
-	inCleanup        bool
-	fatalExitCount   int
-	unexpectedGoexit bool
-	discarded        bool
-	discardReason    string
-	discardTaint     string
-	filterCapDiscard bool
-	contractErr      string
-	replayDivergeMsg string
+	mu                    sync.Mutex
+	helpers               map[string]struct{}
+	logBuf                bytes.Buffer
+	failed                bool
+	failureCount          int
+	errors                []recordedDiag
+	cleanups              []func()
+	ctx                   context.Context
+	cancel                context.CancelFunc
+	inCleanup             bool
+	fatalExitCount        int
+	unexpectedGoexit      bool
+	discarded             bool
+	discardReason         string
+	discardTaint          string
+	discardUniqueCollided bool
+	filterCapDiscard      bool
+	contractErr           string
+	replayDivergeMsg      string
 
 	explicitVerdict    string
 	hasExplicitVerdict bool
@@ -675,6 +692,7 @@ func (t *T) discardWithOrigin(origin discardOrigin) {
 		t.discarded = true
 		t.discardReason = origin.reason
 		t.discardTaint = callTaint + "\x00" + origin.taintID
+		t.discardUniqueCollided = origin.uniqueCollision
 	}
 	t.mu.Unlock()
 	t.exitIntentional(false)
@@ -836,6 +854,213 @@ func (t *T) FlushRepro() {
 	evs := ir.CloneEvents(t.tape.Events)
 	t.mu.Unlock()
 	t.env.writeFlushRepro(evs)
+}
+
+const (
+	testingTBSkipContractMsg = "skipping the outer test is forbidden inside a property trial, skip on the outer *testing.T before Check or call (*assay.T).Discard to reject an inapplicable trial input"
+)
+
+// TestingTB returns a [testing.TB] adapter over t for helpers that require the
+// standard-library [testing.TB] interface. The returned adapter forwards all 15
+// [TB] methods directly to t (preserving [T.Helper] attribution, per-trial
+// [T.TempDir], [T.Context], and [T.Cleanup] isolation, and [Driver] diagnostic
+// prefixes), implements Skipped as the read-only dual of [T.Failed] (callable
+// even after t becomes inactive, returning true strictly during teardown of an
+// unshadowed [T.Discard] trial or when an unfailed standalone outer [TB]
+// reports Skipped), and fails immediately as a non-shrinkable contract error
+// if Skip, Skipf, SkipNow, Setenv, Chdir, Attr, or ArtifactDir is called.
+// Panics if t is nil or inactive.
+func (t *T) TestingTB() testing.TB {
+	t.requireActive("TestingTB")
+	var h tbHelper = trialTBHelper{at: t}
+	if t.standalone {
+		h = t.outerTB
+	}
+	return testingTBBridge{tbHelper: h, at: t}
+}
+
+type stdTBSeal struct {
+	testing.TB
+}
+
+type tbHelper interface {
+	Helper()
+}
+
+type trialTBHelper struct {
+	at *T
+}
+
+func (h trialTBHelper) Helper() {
+	h.at.Helper()
+}
+
+type testingTBBridge struct {
+	stdTBSeal
+	tbHelper
+	at *T
+}
+
+var _ testing.TB = testingTBBridge{}
+
+func (b testingTBBridge) Name() string {
+	return b.at.Name()
+}
+
+func (b testingTBBridge) Context() context.Context {
+	return b.at.Context()
+}
+
+func (b testingTBBridge) TempDir() string {
+	return b.at.TempDir()
+}
+
+func (b testingTBBridge) Cleanup(fn func()) {
+	if b.at != nil && b.at.standalone {
+		b.at.outerTB.Helper()
+	}
+	b.at.Cleanup(fn)
+}
+
+func (b testingTBBridge) Output() io.Writer {
+	return b.at.Output()
+}
+
+func (b testingTBBridge) Log(args ...any) {
+	if b.at != nil && b.at.standalone {
+		b.at.outerTB.Helper()
+	}
+	b.at.Log(args...)
+}
+
+func (b testingTBBridge) Logf(format string, args ...any) {
+	if b.at != nil && b.at.standalone {
+		b.at.outerTB.Helper()
+	}
+	b.at.Logf(format, args...)
+}
+
+func (b testingTBBridge) Error(args ...any) {
+	if b.at != nil && b.at.standalone {
+		b.at.outerTB.Helper()
+	}
+	b.at.Error(args...)
+}
+
+func (b testingTBBridge) Errorf(format string, args ...any) {
+	if b.at != nil && b.at.standalone {
+		b.at.outerTB.Helper()
+	}
+	b.at.Errorf(format, args...)
+}
+
+func (b testingTBBridge) Fail() {
+	if b.at != nil && b.at.standalone {
+		b.at.outerTB.Helper()
+	}
+	b.at.Fail()
+}
+
+func (b testingTBBridge) FailNow() {
+	if b.at != nil && b.at.standalone {
+		b.at.outerTB.Helper()
+	}
+	b.at.FailNow()
+}
+
+func (b testingTBBridge) Failed() bool {
+	return b.at.Failed()
+}
+
+func (b testingTBBridge) Fatal(args ...any) {
+	if b.at != nil && b.at.standalone {
+		b.at.outerTB.Helper()
+	}
+	b.at.Fatal(args...)
+}
+
+func (b testingTBBridge) Fatalf(format string, args ...any) {
+	if b.at != nil && b.at.standalone {
+		b.at.outerTB.Helper()
+	}
+	b.at.Fatalf(format, args...)
+}
+
+func (b testingTBBridge) Skipped() bool {
+	if b.at == nil {
+		panic("assay: TestingTB.Skipped called on nil *T")
+	}
+	if b.at.standalone {
+		if sk, ok := b.at.outerTB.(interface{ Skipped() bool }); ok {
+			return !b.at.Failed() && sk.Skipped()
+		}
+		return false
+	}
+	b.at.mu.Lock()
+	defer b.at.mu.Unlock()
+	return !b.at.failed && !b.at.unexpectedGoexit && b.at.discarded
+}
+
+func (b testingTBBridge) Skip(args ...any) {
+	_ = args
+	b.at.requireActive("TestingTB.Skip")
+	if b.at.standalone {
+		b.at.outerTB.Helper()
+	}
+	b.at.failContract("TestingTB.Skip: " + testingTBSkipContractMsg)
+}
+
+func (b testingTBBridge) Skipf(format string, args ...any) {
+	_, _ = format, args
+	b.at.requireActive("TestingTB.Skipf")
+	if b.at.standalone {
+		b.at.outerTB.Helper()
+	}
+	b.at.failContract("TestingTB.Skipf: " + testingTBSkipContractMsg)
+}
+
+func (b testingTBBridge) SkipNow() {
+	b.at.requireActive("TestingTB.SkipNow")
+	if b.at.standalone {
+		b.at.outerTB.Helper()
+	}
+	b.at.failContract("TestingTB.SkipNow: " + testingTBSkipContractMsg)
+}
+
+func (b testingTBBridge) Setenv(key, value string) {
+	_, _ = key, value
+	b.at.requireActive("TestingTB.Setenv")
+	if b.at.standalone {
+		b.at.outerTB.Helper()
+	}
+	b.at.failContract("TestingTB.Setenv: process environment mutation violates per-trial isolation, configure the outer *testing.T before Check or pass explicit configuration")
+}
+
+func (b testingTBBridge) Chdir(dir string) {
+	_ = dir
+	b.at.requireActive("TestingTB.Chdir")
+	if b.at.standalone {
+		b.at.outerTB.Helper()
+	}
+	b.at.failContract("TestingTB.Chdir: process working-directory mutation violates per-trial isolation, use per-trial TempDir() paths or configure the outer *testing.T before Check")
+}
+
+func (b testingTBBridge) Attr(key, value string) {
+	_, _ = key, value
+	b.at.requireActive("TestingTB.Attr")
+	if b.at.standalone {
+		b.at.outerTB.Helper()
+	}
+	b.at.failContract("TestingTB.Attr: outer test attributes cannot be isolated across search and shrink trials, call (*testing.T).Attr outside Check")
+}
+
+func (b testingTBBridge) ArtifactDir() string {
+	b.at.requireActive("TestingTB.ArtifactDir")
+	if b.at.standalone {
+		b.at.outerTB.Helper()
+	}
+	b.at.failContract("TestingTB.ArtifactDir: outer test artifact directories are shared across trials, use TempDir() for per-trial scratch directories or call (*testing.T).ArtifactDir outside Check")
+	return ""
 }
 
 func (t *T) markShrinkRejected() {
@@ -1099,31 +1324,32 @@ func (t *T) drainCleanupsRecursive() {
 }
 
 type trialResult struct {
-	outcome          trialOutcome
-	isPrefix         bool
-	verdict          verdictKey
-	displaySite      string
-	errors           []recordedDiag
-	logs             string
-	onFailure        []func() string
-	capturedDraws    []capturedDraw
-	tape             shrink.Tape
-	drawCalls        int
-	wasDiscarded     bool
-	discardReason    string
-	discardTaint     string
-	filterCapDiscard bool
-	contractErr      string
-	replayDivergeMsg string
-	shrinkRejected   bool
-	labels           []string
-	targets          map[string]float64
-	reqReached       []string
-	trialAnchor      uint64
-	driverPhases     []rawDriverPhase
-	driverExecuted   map[string]int
-	driverInelig     map[string]int
-	driverEarly      int
+	outcome               trialOutcome
+	isPrefix              bool
+	verdict               verdictKey
+	displaySite           string
+	errors                []recordedDiag
+	logs                  string
+	onFailure             []func() string
+	capturedDraws         []capturedDraw
+	tape                  shrink.Tape
+	drawCalls             int
+	wasDiscarded          bool
+	discardReason         string
+	discardTaint          string
+	discardUniqueCollided bool
+	filterCapDiscard      bool
+	contractErr           string
+	replayDivergeMsg      string
+	shrinkRejected        bool
+	labels                []string
+	targets               map[string]float64
+	reqReached            []string
+	trialAnchor           uint64
+	driverPhases          []rawDriverPhase
+	driverExecuted        map[string]int
+	driverInelig          map[string]int
+	driverEarly           int
 }
 
 type trialSpec struct {
@@ -1203,7 +1429,9 @@ func (t *T) runTrialGoroutine(prop func(*T), done chan<- struct{}) {
 		})
 		return
 	}
-	t.runTrialLifecycle(prop)
+	runTrialAnchorBoundary(func() {
+		t.runTrialLifecycle(prop)
+	})
 }
 
 func (t *T) finalizeTrial(completedNormally bool) trialResult {
@@ -1262,37 +1490,47 @@ func (t *T) finalizeTrial(completedNormally bool) trialResult {
 				driverInelig = make(map[string]int, 4)
 			}
 			driverInelig[ev.opName]++
+			if ev.phaseIdx >= 0 && ev.phaseIdx < len(phases) && phases[ev.phaseIdx].requireOpsReached {
+				if phases[ev.phaseIdx].ineligibleOps == nil {
+					phases[ev.phaseIdx].ineligibleOps = make(map[string]int, len(phases[ev.phaseIdx].opSpecs))
+				}
+				phases[ev.phaseIdx].ineligibleOps[ev.opName]++
+			}
 		case driverEvEarlyStop:
 			driverEarly++
+			if ev.phaseIdx >= 0 && ev.phaseIdx < len(phases) && phases[ev.phaseIdx].requireOpsReached {
+				phases[ev.phaseIdx].earlyStops++
+			}
 		}
 	}
 
 	return trialResult{
-		outcome:          outcome,
-		isPrefix:         !completedNormally || len(t.spanKindStack) > 0,
-		verdict:          verdict,
-		displaySite:      t.autoDisplaySite,
-		errors:           slices.Clone(t.errors),
-		logs:             t.logBuf.String(),
-		onFailure:        slices.Clone(t.onFailure),
-		capturedDraws:    slices.Clone(t.capturedDraws),
-		tape:             t.tape,
-		drawCalls:        t.drawCalls,
-		wasDiscarded:     t.discarded,
-		discardReason:    t.discardReason,
-		discardTaint:     t.discardTaint,
-		filterCapDiscard: t.filterCapDiscard,
-		contractErr:      t.contractErr,
-		replayDivergeMsg: t.replayDivergeMsg,
-		shrinkRejected:   t.shrinkRejected,
-		labels:           labels,
-		targets:          maps.Clone(t.trialTargets),
-		reqReached:       reqReached,
-		trialAnchor:      t.trialAnchor,
-		driverPhases:     phases,
-		driverExecuted:   driverExecuted,
-		driverInelig:     driverInelig,
-		driverEarly:      driverEarly,
+		outcome:               outcome,
+		isPrefix:              !completedNormally || len(t.spanKindStack) > 0,
+		verdict:               verdict,
+		displaySite:           t.autoDisplaySite,
+		errors:                slices.Clone(t.errors),
+		logs:                  t.logBuf.String(),
+		onFailure:             slices.Clone(t.onFailure),
+		capturedDraws:         slices.Clone(t.capturedDraws),
+		tape:                  t.tape,
+		drawCalls:             t.drawCalls,
+		wasDiscarded:          t.discarded,
+		discardReason:         t.discardReason,
+		discardTaint:          t.discardTaint,
+		discardUniqueCollided: t.discardUniqueCollided,
+		filterCapDiscard:      t.filterCapDiscard,
+		contractErr:           t.contractErr,
+		replayDivergeMsg:      t.replayDivergeMsg,
+		shrinkRejected:        t.shrinkRejected,
+		labels:                labels,
+		targets:               maps.Clone(t.trialTargets),
+		reqReached:            reqReached,
+		trialAnchor:           t.trialAnchor,
+		driverPhases:          phases,
+		driverExecuted:        driverExecuted,
+		driverInelig:          driverInelig,
+		driverEarly:           driverEarly,
 	}
 }
 
@@ -1357,7 +1595,7 @@ func runWithExecutorTB(tb TB, fn func(*T)) {
 	if fn == nil {
 		panic("assay: Driver callback requires non-nil function")
 	}
-	if existing, ok := tb.(*T); ok {
+	if existing, ok := unwrapAssayT(tb); ok {
 		if existing == nil || !existing.active.Load() {
 			panic("assay: Driver callback invoked with nil or inactive *assay.T")
 		}
