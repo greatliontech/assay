@@ -2080,7 +2080,7 @@ func TestChoiceTreeHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 		_ = w.Rewind(m)                                                   // rolls back uncommitted arm 1 from pendingChoices!
 		w.SetHint(nil)
 		_, _ = w.ChooseChoice([]uint32{1, 1}, []bool{true, false}, 0, DefaultMaxRecDepth) // commits only arm 0
-		w.Commit()                                                    // premature Exhausted()==true MUST detect unvisited arm 1!
+		w.Commit()                                                                        // premature Exhausted()==true MUST detect unvisited arm 1!
 	})
 
 	// 7. Missing enumerated leaf upon finite exhaustion against BruteForceTree (AUTO mode so trial-count check does not mask set-equality check).

@@ -3327,7 +3327,7 @@ func TestParameterizedMaxRecDepthModels(t *testing.T) {
 		{2, 10, 1, 8, 2, 1},
 		{2, 10, 2, 8, 7*2 + 1*10, 6},
 		{2, 10, 7, 8, 7*2 + 6*10, 1},
-		{1, 12, 4, 0, 13*1 + 1*12, 12},  // maxD == 0 normalizes to 16
+		{1, 12, 4, 0, 13*1 + 1*12, 12},   // maxD == 0 normalizes to 16
 		{1, 12, 15, -3, 13*1 + 12*12, 1}, // maxD < 0 normalizes to 16
 		{1, 12, 15, 64, 1, 1},            // below biasStart == 16 at maxD == 64
 		{1, 12, 16, 64, 49*1 + 1*12, 48},
