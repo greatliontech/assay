@@ -7,10 +7,20 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/greatliontech/assay/internal/ir"
 )
+
+func mustFromRuneTables(t *testing.T, tables ...*unicode.RangeTable) ir.RuneAlphabet {
+	t.Helper()
+	alpha, errMsg := ir.TryFromRuneTables(tables...)
+	if errMsg != "" {
+		t.Fatalf("TryFromRuneTables: %s", errMsg)
+	}
+	return alpha
+}
 
 // Self-auditing Patricia ChoiceTree execution wrapper, independent brute-force
 // recursive Choice-IR grammar enumerator, and single-point fault-injection unit

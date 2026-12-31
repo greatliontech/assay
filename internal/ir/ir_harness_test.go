@@ -18,12 +18,22 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 )
 
 // Self-auditing verification wrappers and independent mathematical reference
 // models for internal/ir, paired with fault-injection unit tests proving every
 // auditor detects single-point defects.
+
+func mustFromRuneTables(t *testing.T, tables ...*unicode.RangeTable) RuneAlphabet {
+	t.Helper()
+	alpha, errMsg := TryFromRuneTables(tables...)
+	if errMsg != "" {
+		t.Fatalf("TryFromRuneTables: %s", errMsg)
+	}
+	return alpha
+}
 
 type irFailReporter interface {
 	Helper()

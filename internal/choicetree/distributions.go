@@ -462,38 +462,58 @@ func RecursionEffectiveWeights(firstWt, otherTotal uint64, recDepth, maxRecDepth
 	return min(q, maxFirst), 1
 }
 
-// SampleWeightedChoice draws a positive-weight arm index from baseWeights
-// filtered by allow (nil permits all positive-weight arms), applying
-// proportional integer linear termination bias toward firstPos for
-// RecursionBiasStart(maxRecDepth) <= recDepth < maxRecDepth (and forcing
-// firstPos at recDepth >= maxRecDepth, normalizing maxRecDepth <= 0 to
-// DefaultMaxRecDepth and clamping maxRecDepth > MaxRecDepth to MaxRecDepth)
-// whenever firstPos itself is allowed and positive-weight.
-// Returns (0, false) if zero positive-weight arms satisfy allow.
-func SampleWeightedChoice(rng *rand.Rand, baseWeights []uint32, firstPos, recDepth, maxRecDepth int, allow func(int) bool) (uint64, bool) {
+// SelectWeightedChoiceArm selects a positive-weight arm index in [0, len(weights))
+// filtered by allow (nil permits all positive-weight arms), applying proportional
+// integer linear termination bias toward the lowest-index declared positive-weight
+// arm for RecursionBiasStart(maxRecDepth) <= recDepth < maxRecDepth and forcing
+// that arm at recDepth >= maxRecDepth whenever it satisfies allow (normalizing
+// maxRecDepth <= 0 to DefaultMaxRecDepth and clamping maxRecDepth > MaxRecDepth
+// to MaxRecDepth). Single-allowed-arm and forced selections return without
+// invoking drawTarget. When drawTarget is nil, target defaults to 0 and selects
+// the lowest-index allowed positive-weight arm. Out-of-range targets >= total
+// clamp to the last allowed positive-weight arm. Returns (0, false) if zero
+// positive-weight arms satisfy allow.
+func SelectWeightedChoiceArm(weights []uint32, recDepth, maxRecDepth int, allow func(int) bool, drawTarget func(total uint64) uint64) (int, bool) {
 	maxRecDepth = normalizeMaxRecDepth(maxRecDepth)
+	firstPos := -1
+	lastAllowed := -1
+	allowedArms := 0
 	var firstWt, otherTotal uint64
-	for i, wt := range baseWeights {
-		if wt == 0 || (allow != nil && !allow(i)) {
+	for i, wt := range weights {
+		if wt == 0 {
 			continue
 		}
+		if firstPos < 0 {
+			firstPos = i
+		}
+		if allow != nil && !allow(i) {
+			continue
+		}
+		lastAllowed = i
+		allowedArms++
 		if i == firstPos {
 			firstWt = uint64(wt)
 		} else {
 			otherTotal += uint64(wt)
 		}
 	}
+	if allowedArms == 0 {
+		return 0, false
+	}
 	if firstWt > 0 && recDepth >= maxRecDepth {
-		return uint64(firstPos), true
+		return firstPos, true
+	}
+	if allowedArms == 1 {
+		return lastAllowed, true
 	}
 	effFirst, otherScale := RecursionEffectiveWeights(firstWt, otherTotal, recDepth, maxRecDepth)
 	total := effFirst + otherScale*otherTotal
-	if total == 0 {
-		return 0, false
+	var target uint64
+	if drawTarget != nil {
+		target = drawTarget(total)
 	}
-	target := rng.Uint64N(total)
-	var acc, pickedArm uint64
-	for i, wt := range baseWeights {
+	var acc uint64
+	for i, wt := range weights {
 		if wt == 0 || (allow != nil && !allow(i)) {
 			continue
 		}
@@ -503,9 +523,22 @@ func SampleWeightedChoice(rng *rand.Rand, baseWeights []uint32, firstPos, recDep
 		}
 		acc += eff
 		if target < acc {
-			pickedArm = uint64(i)
-			break
+			return i, true
 		}
 	}
-	return pickedArm, true
+	return lastAllowed, true
+}
+
+// SampleWeightedChoice draws a positive-weight arm index from baseWeights
+// filtered by allow (nil permits all positive-weight arms), applying
+// proportional integer linear termination bias toward the lowest-index declared
+// positive-weight arm for RecursionBiasStart(maxRecDepth) <= recDepth < maxRecDepth
+// (and forcing that arm at recDepth >= maxRecDepth, normalizing maxRecDepth <= 0
+// to DefaultMaxRecDepth and clamping maxRecDepth > MaxRecDepth to MaxRecDepth)
+// whenever that arm itself is allowed. Returns (0, false) if zero positive-weight
+// arms satisfy allow.
+func SampleWeightedChoice(rng *rand.Rand, baseWeights []uint32, firstPos, recDepth, maxRecDepth int, allow func(int) bool) (uint64, bool) {
+	_ = firstPos
+	arm, ok := SelectWeightedChoiceArm(baseWeights, recDepth, maxRecDepth, allow, rng.Uint64N)
+	return uint64(arm), ok
 }

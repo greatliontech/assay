@@ -226,7 +226,7 @@ func TestPrefixExtensionShortToLongAndLongToShort(t *testing.T) {
 	wd2.Abort()
 }
 
-func TestDistributionAndBoundaryTableContracts(t *testing.T) {
+func TestBoundaryTablesAndIntegerSamplingContracts(t *testing.T) {
 	rng := rand.New(rand.NewPCG(444, 555))
 
 	// Inverted bounds return nil boundary tables.
@@ -283,8 +283,12 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 	if len(lbU) != 4 || lbU[0] != 0 || lbU[1] != 10 || lbU[2] != 1 || lbU[3] != 5 {
 		t.Fatalf("LenBoundaryTable(0,10,LenUniform) = %v", lbU)
 	}
+	bTab := LenBoundaryTable(10, 20, LenBoundary)
+	if !slices.Equal(bTab, []uint64{10, 20, 11, 19, 15}) {
+		t.Fatalf("LenBoundaryTable(10, 20, LenBoundary) = %v, want [10 20 11 19 15]", bTab)
+	}
 
-	// SampleUniformU64 / SampleBiasedU64 / SampleLen / sampleSmallOffset edge cases.
+	// SampleUniformU64 / SampleBiasedU64 / SampleU64 / SampleLen / sampleSmallOffset edge cases.
 	if got := SampleUniformU64(rng, 7, 7); got != 7 {
 		t.Fatalf("SampleUniformU64(7,7) = %d", got)
 	}
@@ -307,6 +311,112 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 	if got := SampleLen(rng, 5, 2, LenUniform); got != 0 {
 		t.Fatalf("SampleLen(5,2,LenUniform) = %d, want 0", got)
 	}
+	if got := sampleSmallOffset(rng, 0); got != 0 {
+		t.Fatalf("sampleSmallOffset(0) = %d", got)
+	}
+	// Exercise target clamping below lo, above hi, at lo, at hi, and full 64-bit maxDist.
+	for range 200 {
+		if v := SampleBiasedU64(rng, 10, 20, 0); v < 10 || v > 20 {
+			t.Fatalf("SampleBiasedU64 clamped low out of range: %d", v)
+		}
+		if v := SampleBiasedU64(rng, 10, 20, 99); v < 10 || v > 20 {
+			t.Fatalf("SampleBiasedU64 clamped high out of range: %d", v)
+		}
+		_ = SampleBiasedU64(rng, 0, math.MaxUint64, 0)
+		_ = SampleBiasedU64(rng, 0, math.MaxUint64, math.MaxUint64)
+		_ = SampleBiasedU64(rng, 0, math.MaxUint64, math.MaxUint64/2)
+	}
+	for range 20 {
+		if u := SampleU64(rng, 10, 20, 10, DistUniform); u < 10 || u > 20 {
+			t.Fatalf("SampleU64 uniform = %d", u)
+		}
+		if b := SampleU64(rng, 10, 20, 12, DistBiased); b < 10 || b > 20 {
+			t.Fatalf("SampleU64 biased = %d", b)
+		}
+	}
+
+	// SampleU64 DistUniform vs DistBiased separation.
+	rngDist := rand.New(rand.NewPCG(42, 99))
+	unifHighHits, biasedHighHits := 0, 0
+	const halfU64 = uint64(1) << 63
+	for range 400 {
+		if SampleU64(rngDist, 0, math.MaxUint64, 0, DistUniform) >= halfU64 {
+			unifHighHits++
+		}
+		if SampleU64(rngDist, 0, math.MaxUint64, 0, DistBiased) >= halfU64 {
+			biasedHighHits++
+		}
+	}
+	if unifHighHits < 140 || unifHighHits > 260 || biasedHighHits > 80 {
+		t.Fatalf("SampleU64 DistUniform vs DistBiased separation failed: unifHigh=%d/400 biasedHigh=%d/400",
+			unifHighHits, biasedHighHits)
+	}
+
+	// SampleRune across AdversarialUTF8Alphabet and UTF8Alphabet executes with zero heap allocations
+	// and reaches every entry in [0, ir.AdversarialRuneCount).
+	advAlpha := ir.AdversarialUTF8Alphabet()
+	utf8Alpha := ir.UTF8Alphabet()
+	rngRuneAlloc := rand.New(rand.NewPCG(7, 13))
+	var runeSink rune
+	if allocs := testing.AllocsPerRun(100, func() {
+		for range 16 {
+			runeSink ^= SampleRune(rngRuneAlloc, advAlpha)
+			runeSink ^= SampleRune(rngRuneAlloc, utf8Alpha)
+		}
+	}); allocs != 0 {
+		t.Fatalf("SampleRune(AdversarialUTF8/UTF8) allocated %.2f objects/run (sink=%U), want 0", allocs, runeSink)
+	}
+
+	advIndex := make(map[rune]int, ir.AdversarialRuneCount)
+	for i := range ir.AdversarialRuneCount {
+		advIndex[ir.AdversarialRuneAt(i)] = i
+	}
+	var seenAdvMode, seenUTF8Mode [ir.AdversarialRuneCount]bool
+	seenAdvCount, seenUTF8Count := 0, 0
+	for range 1500 {
+		if idx, ok := advIndex[SampleRune(rngRuneAlloc, advAlpha)]; ok && !seenAdvMode[idx] {
+			seenAdvMode[idx] = true
+			seenAdvCount++
+		}
+	}
+	for range 5000 {
+		if idx, ok := advIndex[SampleRune(rngRuneAlloc, utf8Alpha)]; ok && !seenUTF8Mode[idx] {
+			seenUTF8Mode[idx] = true
+			seenUTF8Count++
+		}
+	}
+	if seenAdvCount != ir.AdversarialRuneCount {
+		t.Fatalf("SampleRune(AdversarialUTF8) reached %d/%d adversarial runes", seenAdvCount, ir.AdversarialRuneCount)
+	}
+	if seenUTF8Count != ir.AdversarialRuneCount {
+		t.Fatalf("SampleRune(UTF8) reached %d/%d adversarial runes", seenUTF8Count, ir.AdversarialRuneCount)
+	}
+
+	// IntervalSet inverted/out-of-range guards and Spans defensive cloning.
+	var is IntervalSet
+	is.Add(10)
+	if is.Full(20, 10) {
+		t.Fatalf("IntervalSet.Full accepted inverted range")
+	}
+	if _, ok := is.NearestUnexhausted(10, 20, 10); ok {
+		t.Fatalf("IntervalSet.NearestUnexhausted accepted inverted range")
+	}
+	if _, ok := is.NearestUnexhausted(5, 10, 20); ok {
+		t.Fatalf("IntervalSet.NearestUnexhausted accepted x < domLo")
+	}
+	if _, ok := is.NearestUnexhausted(25, 10, 20); ok {
+		t.Fatalf("IntervalSet.NearestUnexhausted accepted x > domHi")
+	}
+	sp := is.Spans()
+	sp[0].Lo = 999
+	if is.Spans()[0].Lo != 10 {
+		t.Fatalf("IntervalSet.Spans aliased internal slice")
+	}
+}
+
+func TestWalkCursorAndRewindEdgeContracts(t *testing.T) {
+	rng := rand.New(rand.NewPCG(444, 555))
+
 	// Negative trialIdx must not enter boundary phase or panic on slice indexing.
 	negTree := newCheckedTree(t)
 	wNeg := negTree.StartTrial(rng, -1, 5, false)
@@ -357,42 +467,6 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 		if string(s1) != want[0] || string(s2) != want[1] {
 			t.Fatalf("card==3 Bytes trial %d = (%q,%q), want (%q,%q)", trial, s1, s2, want[0], want[1])
 		}
-	}
-	if got := sampleSmallOffset(rng, 0); got != 0 {
-		t.Fatalf("sampleSmallOffset(0) = %d", got)
-	}
-	// Exercise target clamping below lo, above hi, at lo, at hi, and full 64-bit maxDist.
-	for range 200 {
-		if v := SampleBiasedU64(rng, 10, 20, 0); v < 10 || v > 20 {
-			t.Fatalf("SampleBiasedU64 clamped low out of range: %d", v)
-		}
-		if v := SampleBiasedU64(rng, 10, 20, 99); v < 10 || v > 20 {
-			t.Fatalf("SampleBiasedU64 clamped high out of range: %d", v)
-		}
-		_ = SampleBiasedU64(rng, 0, math.MaxUint64, 0)
-		_ = SampleBiasedU64(rng, 0, math.MaxUint64, math.MaxUint64)
-		_ = SampleBiasedU64(rng, 0, math.MaxUint64, math.MaxUint64/2)
-	}
-
-	// IntervalSet inverted/out-of-range guards and Spans defensive cloning.
-	var is IntervalSet
-	is.Add(10)
-	if is.Full(20, 10) {
-		t.Fatalf("IntervalSet.Full accepted inverted range")
-	}
-	if _, ok := is.NearestUnexhausted(10, 20, 10); ok {
-		t.Fatalf("IntervalSet.NearestUnexhausted accepted inverted range")
-	}
-	if _, ok := is.NearestUnexhausted(5, 10, 20); ok {
-		t.Fatalf("IntervalSet.NearestUnexhausted accepted x < domLo")
-	}
-	if _, ok := is.NearestUnexhausted(25, 10, 20); ok {
-		t.Fatalf("IntervalSet.NearestUnexhausted accepted x > domHi")
-	}
-	sp := is.Spans()
-	sp[0].Lo = 999
-	if is.Spans()[0].Lo != 10 {
-		t.Fatalf("IntervalSet.Spans aliased internal slice")
 	}
 
 	// Single-value collision stepping on hasBlockedSingle for both cand < domHi and cand == domHi,
@@ -846,82 +920,17 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 		t.Fatalf("diverged RewindReject at exhausted !isValue root falsely reported localExhausted=true")
 	}
 	weDiv.Abort()
+}
 
-	// 4. SampleU64 and SampleWeightedChoice direct totality across nil allow, empty/zero weights,
-	//    zero-weight firstPos at recDepth=15, recDepth < 4, recDepth=5 otherScale*otherTotal, and recDepth >= 16/17.
-	for range 20 {
-		if u := SampleU64(rng, 10, 20, 10, DistUniform); u < 10 || u > 20 {
-			t.Fatalf("SampleU64 uniform = %d", u)
-		}
-		if b := SampleU64(rng, 10, 20, 12, DistBiased); b < 10 || b > 20 {
-			t.Fatalf("SampleU64 biased = %d", b)
-		}
-	}
-	if arm, ok := SampleWeightedChoice(rng, []uint32{0, 0}, 0, 0, DefaultMaxRecDepth, nil); ok || arm != 0 {
-		t.Fatalf("SampleWeightedChoice all-zero = (%d,%v), want (0,false)", arm, ok)
-	}
-	for _, d := range []int{16, 17, 30} {
-		for range 10 {
-			if arm, ok := SampleWeightedChoice(rng, []uint32{0, 2, 50000}, 1, d, DefaultMaxRecDepth, nil); !ok || arm != 1 {
-				t.Fatalf("SampleWeightedChoice recDepth=%d = (%d,%v), want forced firstPos=1", d, arm, ok)
-			}
-		}
-	}
-	for range 20 {
-		if arm, ok := SampleWeightedChoice(rng, []uint32{0, 5, 5}, 0, 15, DefaultMaxRecDepth, nil); !ok || arm == 0 {
-			t.Fatalf("SampleWeightedChoice zero-weight firstPos=0 picked arm (%d,%v)", arm, ok)
-		}
-	}
-	if arm, ok := SampleWeightedChoice(rng, []uint32{0, 2, 500}, 1, 20, DefaultMaxRecDepth, func(i int) bool { return i != 1 }); !ok || arm != 2 {
-		t.Fatalf("SampleWeightedChoice recDepth=20 with disallowed firstPos = (%d,%v), want (2,true)", arm, ok)
-	}
-	sparseW := []uint32{0, 2, 0, 5, 0}
-	for range 20 {
-		arm, ok := SampleWeightedChoice(rng, sparseW, 1, 0, DefaultMaxRecDepth, func(i int) bool {
-			if sparseW[i] == 0 {
-				t.Fatalf("SampleWeightedChoice invoked allow on zero-weight arm %d", i)
-			}
-			return true
-		})
-		if !ok || (arm != 1 && arm != 3) {
-			t.Fatalf("SampleWeightedChoice sparse = (%d,%v)", arm, ok)
-		}
-	}
-	arm1AtD5 := 0
-	for range 400 {
-		if arm, ok := SampleWeightedChoice(rng, []uint32{100, 100}, 0, 5, DefaultMaxRecDepth, nil); !ok {
-			t.Fatalf("SampleWeightedChoice d=5 failed")
-		} else if arm == 1 {
-			arm1AtD5++
-		}
-	}
-	// At recDepth=5: effFirst = 1300+200 = 1500, otherScale*otherTotal = 11*100 = 1100 -> P(arm1) = 1100/2600 = 42.3%.
-	if arm1AtD5 < 100 || arm1AtD5 > 240 {
-		t.Fatalf("SampleWeightedChoice d=5 otherScale*otherTotal broken: arm1=%d/400", arm1AtD5)
-	}
-	hitsD3, hitsD4 := 0, 0
-	for range 200 {
-		if arm, ok := SampleWeightedChoice(rng, []uint32{0, 1, 10000}, 1, 3, DefaultMaxRecDepth, nil); !ok || (arm != 1 && arm != 2) {
-			t.Fatalf("SampleWeightedChoice d=3 = (%d,%v)", arm, ok)
-		} else if arm == 1 {
-			hitsD3++
-		}
-		if arm, ok := SampleWeightedChoice(rng, []uint32{0, 1, 10000}, 1, 4, DefaultMaxRecDepth, nil); !ok || (arm != 1 && arm != 2) {
-			t.Fatalf("SampleWeightedChoice d=4 = (%d,%v)", arm, ok)
-		} else if arm == 1 {
-			hitsD4++
-		}
-	}
-	if hitsD3 > 3 || hitsD4 < 5 {
-		t.Fatalf("SampleWeightedChoice depth-4 onset violated: d3=%d/200 d4=%d/200", hitsD3, hitsD4)
-	}
+func TestUniformFloatInterpolationAndSubnormalGapContracts(t *testing.T) {
+	rng := rand.New(rand.NewPCG(444, 555))
 
-	// 5. SampleUniformFloatRank and SampleFloatRank totality across float32/float64,
-	//    same-sign and opposite-sign extreme [-MaxFloat, +MaxFloat] intervals,
-	//    single-rounding subnormal intervals (FloatSubnormal enabled: 4-rank [-eps,+eps]
-	//    zero-sign preservation and even/odd parity coverage on [-minNorm,+minNorm]),
-	//    [-0.0, +0.0] equal-value fallback, independent non-finite/out-of-domain fallbacks,
-	//    and asymmetric subnormal-gap rounding when FloatSubnormal is disabled.
+	// SampleUniformFloatRank and SampleFloatRank totality across float32/float64,
+	// same-sign and opposite-sign extreme [-MaxFloat, +MaxFloat] intervals,
+	// single-rounding subnormal intervals (FloatSubnormal enabled: 4-rank [-eps,+eps]
+	// zero-sign preservation and even/odd parity coverage on [-minNorm,+minNorm]),
+	// [-0.0, +0.0] equal-value fallback, independent non-finite/out-of-domain fallbacks,
+	// and asymmetric subnormal-gap rounding when FloatSubnormal is disabled.
 	if r := SampleUniformFloatRank(rng, 64, 0, 10, 5); r != 10 {
 		t.Fatalf("SampleUniformFloatRank inverted bounds = %d, want 10", r)
 	}
@@ -1363,67 +1372,6 @@ func TestDistributionAndBoundaryTableContracts(t *testing.T) {
 	}
 	if z := interpolateUniformFloat(1.0, -eps, negZero64); z != 0 || !math.Signbit(z) {
 		t.Fatalf("interpolateUniformFloat(1.0, -eps, -0.0) = %v (signbit=%v), want -0.0", z, math.Signbit(z))
-	}
-
-	// SampleU64 DistUniform vs DistBiased separation and non-zero-minLen LenBoundaryTable midpoint.
-	rngDist := rand.New(rand.NewPCG(42, 99))
-	unifHighHits, biasedHighHits := 0, 0
-	const halfU64 = uint64(1) << 63
-	for range 400 {
-		if SampleU64(rngDist, 0, math.MaxUint64, 0, DistUniform) >= halfU64 {
-			unifHighHits++
-		}
-		if SampleU64(rngDist, 0, math.MaxUint64, 0, DistBiased) >= halfU64 {
-			biasedHighHits++
-		}
-	}
-	if unifHighHits < 140 || unifHighHits > 260 || biasedHighHits > 80 {
-		t.Fatalf("SampleU64 DistUniform vs DistBiased separation failed: unifHigh=%d/400 biasedHigh=%d/400",
-			unifHighHits, biasedHighHits)
-	}
-	bTab := LenBoundaryTable(10, 20, LenBoundary)
-	if !slices.Equal(bTab, []uint64{10, 20, 11, 19, 15}) {
-		t.Fatalf("LenBoundaryTable(10, 20, LenBoundary) = %v, want [10 20 11 19 15]", bTab)
-	}
-
-	// SampleRune across AdversarialUTF8Alphabet and UTF8Alphabet executes with zero heap allocations
-	// and reaches every entry in [0, ir.AdversarialRuneCount).
-	advAlpha := ir.AdversarialUTF8Alphabet()
-	utf8Alpha := ir.UTF8Alphabet()
-	rngRuneAlloc := rand.New(rand.NewPCG(7, 13))
-	var runeSink rune
-	if allocs := testing.AllocsPerRun(100, func() {
-		for range 16 {
-			runeSink ^= SampleRune(rngRuneAlloc, advAlpha)
-			runeSink ^= SampleRune(rngRuneAlloc, utf8Alpha)
-		}
-	}); allocs != 0 {
-		t.Fatalf("SampleRune(AdversarialUTF8/UTF8) allocated %.2f objects/run (sink=%U), want 0", allocs, runeSink)
-	}
-
-	advIndex := make(map[rune]int, ir.AdversarialRuneCount)
-	for i := range ir.AdversarialRuneCount {
-		advIndex[ir.AdversarialRuneAt(i)] = i
-	}
-	var seenAdvMode, seenUTF8Mode [ir.AdversarialRuneCount]bool
-	seenAdvCount, seenUTF8Count := 0, 0
-	for range 1500 {
-		if idx, ok := advIndex[SampleRune(rngRuneAlloc, advAlpha)]; ok && !seenAdvMode[idx] {
-			seenAdvMode[idx] = true
-			seenAdvCount++
-		}
-	}
-	for range 5000 {
-		if idx, ok := advIndex[SampleRune(rngRuneAlloc, utf8Alpha)]; ok && !seenUTF8Mode[idx] {
-			seenUTF8Mode[idx] = true
-			seenUTF8Count++
-		}
-	}
-	if seenAdvCount != ir.AdversarialRuneCount {
-		t.Fatalf("SampleRune(AdversarialUTF8) reached %d/%d adversarial runes", seenAdvCount, ir.AdversarialRuneCount)
-	}
-	if seenUTF8Count != ir.AdversarialRuneCount {
-		t.Fatalf("SampleRune(UTF8) reached %d/%d adversarial runes", seenUTF8Count, ir.AdversarialRuneCount)
 	}
 }
 

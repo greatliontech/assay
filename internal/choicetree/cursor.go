@@ -299,9 +299,10 @@ func (w *WalkCursor) ChooseChoice(baseWeights []uint32, swarmEnabled []bool, rec
 	}
 
 	pickWeighted := func(applySwarm bool) (uint64, bool) {
-		return SampleWeightedChoice(w.rng, baseWeights, firstPos, biasDepth, maxRecDepth, func(i int) bool {
+		arm, ok := SelectWeightedChoiceArm(baseWeights, biasDepth, maxRecDepth, func(i int) bool {
 			return (!applySwarm || swarmAllows(i)) && !w.isKeyExhausted(ChoiceKey(i), false)
-		})
+		}, w.rng.Uint64N)
+		return uint64(arm), ok
 	}
 
 	// Synchronized diagonal boundary phase across positive-weight (and Swarm-allowed) arms

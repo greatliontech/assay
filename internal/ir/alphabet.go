@@ -126,6 +126,43 @@ func (a ByteAlphabet) Intersect(b ByteAlphabet) (ByteAlphabet, bool) {
 	return CustomByteAlphabet(out), true
 }
 
+func normalizeProjectLenBounds(minLen, maxLen int) (int, int) {
+	if minLen < 0 {
+		minLen = 0
+	}
+	if maxLen < minLen {
+		maxLen = minLen
+	}
+	return minLen, maxLen
+}
+
+// ProjectBytes returns a fresh non-nil byte slice of length
+// clamp(len(src), minLen, maxLen) (after normalizing negative minLen to 0 and
+// maxLen < minLen to minLen), replacing any byte outside a with a.Target() and
+// padding short inputs up to minLen with a.Target() (using 0x00 when a is zero).
+func (a ByteAlphabet) ProjectBytes(src []byte, minLen, maxLen int) []byte {
+	minLen, maxLen = normalizeProjectLenBounds(minLen, maxLen)
+	var tgt byte
+	hasAlpha := a.Len() > 0
+	if hasAlpha {
+		tgt = a.Target()
+	}
+	n := min(len(src), maxLen)
+	outLen := max(n, minLen)
+	out := make([]byte, outLen)
+	for i := range n {
+		b := src[i]
+		if hasAlpha && !a.Contains(b) {
+			b = tgt
+		}
+		out[i] = b
+	}
+	for i := n; i < outLen; i++ {
+		out[i] = tgt
+	}
+	return out
+}
+
 // Card returns the exact full-domain Bytes cardinality sum_{l=min..max} |a|^l.
 func (a ByteAlphabet) Card(minLen, maxLen int) (uint64, bool) {
 	return SeqCard(a.Len(), minLen, maxLen)
@@ -327,18 +364,6 @@ func TryFromRuneTables(tables ...*unicode.RangeTable) (RuneAlphabet, string) {
 		return RuneAlphabet{}, "RuneTable produced empty legal scalar union"
 	}
 	return buildIntervalRuneAlphabet(RuneModeTable, spans), ""
-}
-
-// FromRuneTables builds a RuneAlphabet from the union of tables, rejecting empty
-// tables, any nil table, any Range16/Range32 with Stride == 0, or an empty legal
-// scalar union. Ignores Lo > Hi entries and strips all surrogates (0xD800..0xDFFF)
-// and code points > 0x10FFFF. Shrink target is 'a' if present else smallest rune.
-func FromRuneTables(tables ...*unicode.RangeTable) RuneAlphabet {
-	alpha, errMsg := TryFromRuneTables(tables...)
-	if errMsg != "" {
-		panic("assay/ir: " + errMsg)
-	}
-	return alpha
 }
 
 func appendScalarInterval(raw []RuneSpan, lo, hi uint32) []RuneSpan {
@@ -590,31 +615,26 @@ func (a RuneAlphabet) Spans() []RuneSpan {
 	return slices.Clone(a.spans)
 }
 
+func intersectCustomRunes(custom []rune, other RuneAlphabet) (RuneAlphabet, bool) {
+	out := make([]rune, 0, len(custom))
+	for _, r := range custom {
+		if other.Contains(r) {
+			out = append(out, r)
+		}
+	}
+	if len(out) == 0 {
+		return RuneAlphabet{}, false
+	}
+	return buildCustomRuneAlphabet(out), true
+}
+
 // Intersect returns the non-empty intersection of a and b.
 func (a RuneAlphabet) Intersect(b RuneAlphabet) (RuneAlphabet, bool) {
 	if a.Mode == RuneModeCustom {
-		out := make([]rune, 0, len(a.custom))
-		for _, r := range a.custom {
-			if b.Contains(r) {
-				out = append(out, r)
-			}
-		}
-		if len(out) == 0 {
-			return RuneAlphabet{}, false
-		}
-		return buildCustomRuneAlphabet(out), true
+		return intersectCustomRunes(a.custom, b)
 	}
 	if b.Mode == RuneModeCustom {
-		out := make([]rune, 0, len(b.custom))
-		for _, r := range b.custom {
-			if a.Contains(r) {
-				out = append(out, r)
-			}
-		}
-		if len(out) == 0 {
-			return RuneAlphabet{}, false
-		}
-		return buildCustomRuneAlphabet(out), true
+		return intersectCustomRunes(b.custom, a)
 	}
 	// Two-pointer interval intersection over sorted disjoint spans.
 	var out []RuneSpan
@@ -635,6 +655,38 @@ func (a RuneAlphabet) Intersect(b RuneAlphabet) (RuneAlphabet, bool) {
 		return RuneAlphabet{}, false
 	}
 	return buildIntervalRuneAlphabet(RuneModeTable, out), true
+}
+
+// ProjectString decodes UTF-8 runes from src up to maxLen runes (after
+// normalizing negative minLen to 0 and maxLen < minLen to minLen), mapping any
+// invalid 1-byte UTF-8 sequence or rune outside a to a.Target() (using 'a' when
+// a is zero) and padding short inputs up to minLen runes with that target.
+func (a RuneAlphabet) ProjectString(src string, minLen, maxLen int) string {
+	minLen, maxLen = normalizeProjectLenBounds(minLen, maxLen)
+	if maxLen == 0 {
+		return ""
+	}
+	tgt := 'a'
+	hasAlpha := a.Len() > 0
+	if hasAlpha {
+		tgt = a.Target()
+	}
+	var b strings.Builder
+	count := 0
+	for i := 0; i < len(src) && count < maxLen; {
+		r, width := utf8.DecodeRuneInString(src[i:])
+		i += width
+		if (r == utf8.RuneError && width == 1) || (hasAlpha && !a.Contains(r)) {
+			r = tgt
+		}
+		b.WriteRune(r)
+		count++
+	}
+	for count < minLen {
+		b.WriteRune(tgt)
+		count++
+	}
+	return b.String()
 }
 
 // Card returns the exact full-domain String cardinality sum_{l=min..max} |a|^l.
@@ -744,15 +796,4 @@ func AdversarialRuneAt(idx int) rune {
 		0xE0001,  // Language tag (Cf)
 		0x10FFFF, // Max Unicode scalar
 	}[idx]
-}
-
-// AdversarialRunes returns the curated boundary and adversarial Unicode scalar
-// pool used by AdversarialUTF8 sampling (returned by value to avoid package-level
-// mutable slices).
-func AdversarialRunes() []rune {
-	out := make([]rune, AdversarialRuneCount)
-	for i := range AdversarialRuneCount {
-		out[i] = AdversarialRuneAt(i)
-	}
-	return out
 }

@@ -365,7 +365,7 @@ func TestRuneTableNormalizationGroundTruth(t *testing.T) {
 			{Lo: 0x120000, Hi: 0x120005, Stride: 1}, // entirely > MaxRune -> stripped
 		},
 	}
-	alpha1 := FromRuneTables(rt1)
+	alpha1 := mustFromRuneTables(t, rt1)
 	assertRuneSpansOracle(t, "rt1", alpha1, RuneModeTable, []RuneSpan{
 		{Lo: 0x0060, Hi: 0x0067, Cumul: 0},
 		{Lo: 0xD7FE, Hi: 0xD7FF, Cumul: 8},
@@ -392,7 +392,7 @@ func TestRuneTableNormalizationGroundTruth(t *testing.T) {
 	rtMaxInterval := &unicode.RangeTable{
 		R32: []unicode.Range32{{Lo: 0x10FFFF, Hi: 0x10FFFF, Stride: 1}},
 	}
-	assertRuneSpansOracle(t, "rtMaxInterval", FromRuneTables(rtMaxInterval), RuneModeTable, []RuneSpan{
+	assertRuneSpansOracle(t, "rtMaxInterval", mustFromRuneTables(t, rtMaxInterval), RuneModeTable, []RuneSpan{
 		{Lo: 0x10FFFF, Hi: 0x10FFFF, Cumul: 0},
 	})
 	rtMaxBitset := &unicode.RangeTable{
@@ -401,7 +401,7 @@ func TestRuneTableNormalizationGroundTruth(t *testing.T) {
 			{Lo: 0x10FFFF, Hi: 0x10FFFF, Stride: 1},
 		},
 	}
-	assertRuneSpansOracle(t, "rtMaxBitset", FromRuneTables(rtMaxBitset), RuneModeTable, []RuneSpan{
+	assertRuneSpansOracle(t, "rtMaxBitset", mustFromRuneTables(t, rtMaxBitset), RuneModeTable, []RuneSpan{
 		{Lo: 0x10000, Hi: 0x10000, Cumul: 0},
 		{Lo: 0x10002, Hi: 0x10002, Cumul: 1},
 		{Lo: 0x10FFFF, Hi: 0x10FFFF, Cumul: 2},
@@ -415,7 +415,7 @@ func TestRuneTableNormalizationGroundTruth(t *testing.T) {
 			{Lo: 0x110000, Hi: 0x110004, Stride: 1}, // Lo > maxScalar (stride 1) -> ignored without bs OOB panic
 		},
 	}
-	alphaR32 := FromRuneTables(rtR32Only)
+	alphaR32 := mustFromRuneTables(t, rtR32Only)
 	assertRuneSpansOracle(t, "rtR32Only", alphaR32, RuneModeTable, []RuneSpan{
 		{Lo: 0x10000, Hi: 0x10000, Cumul: 0},
 		{Lo: 0x10002, Hi: 0x10002, Cumul: 1},
@@ -441,7 +441,7 @@ func TestRuneTableNormalizationGroundTruth(t *testing.T) {
 			{Lo: 0x10040, Hi: 0x1007F, Stride: 1},   // exact 64-bit word stride=1 inside bitset path
 		},
 	}
-	alpha2 := FromRuneTables(rt2)
+	alpha2 := mustFromRuneTables(t, rt2)
 	assertRuneSpansOracle(t, "rt2", alpha2, RuneModeTable, []RuneSpan{
 		{Lo: 0x0000, Hi: 0x0106, Cumul: 0},
 		{Lo: 0x0108, Hi: 0x0108, Cumul: 263},
@@ -483,13 +483,13 @@ func TestRuneTableNormalizationGroundTruth(t *testing.T) {
 	rtNoA := &unicode.RangeTable{
 		R16: []unicode.Range16{{Lo: 'x', Hi: 'z', Stride: 1}},
 	}
-	alphaNoA := FromRuneTables(rtNoA)
+	alphaNoA := mustFromRuneTables(t, rtNoA)
 	if alphaNoA.Target() != 'x' {
 		t.Fatalf("alphaNoA.Target() = %U, want 'x'", alphaNoA.Target())
 	}
 
 	// Stdlib unicode.Lower (uses Stride == 2 heavily) matches unicode.IsLower verbatim.
-	alphaLower := FromRuneTables(unicode.Lower)
+	alphaLower := mustFromRuneTables(t, unicode.Lower)
 	for r := rune(0); r <= 0x2000; r++ {
 		if alphaLower.Contains(r) != unicode.IsLower(r) {
 			t.Fatalf("unicode.Lower mismatch at %U: got %v want %v", r, alphaLower.Contains(r), unicode.IsLower(r))
@@ -527,8 +527,8 @@ func TestAlphabetIntersections(t *testing.T) {
 	}
 
 	// RuneAlphabet intersections across all mode combinations.
-	rInterval1 := FromRuneTables(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 'a', Hi: 'f', Stride: 1}, {Lo: 'm', Hi: 'p', Stride: 1}}})
-	rInterval2 := FromRuneTables(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 'd', Hi: 'n', Stride: 1}}})
+	rInterval1 := mustFromRuneTables(t, &unicode.RangeTable{R16: []unicode.Range16{{Lo: 'a', Hi: 'f', Stride: 1}, {Lo: 'm', Hi: 'p', Stride: 1}}})
+	rInterval2 := mustFromRuneTables(t, &unicode.RangeTable{R16: []unicode.Range16{{Lo: 'd', Hi: 'n', Stride: 1}}})
 	ri, ok := rInterval1.Intersect(rInterval2)
 	if !ok || ri.Len() != 5 || ri.Target() != 'd' {
 		t.Fatalf("interval x interval intersection = (ok=%v, len=%d, tgt=%U)", ok, ri.Len(), ri.Target())
@@ -559,8 +559,8 @@ func TestAlphabetIntersections(t *testing.T) {
 	if _, ok := rInterval1.Intersect(CustomRuneAlphabet("xyz")); ok {
 		t.Fatalf("disjoint interval x custom succeeded")
 	}
-	if _, ok := FromRuneTables(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 'a', Hi: 'b', Stride: 1}}}).
-		Intersect(FromRuneTables(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 'x', Hi: 'y', Stride: 1}}})); ok {
+	if _, ok := mustFromRuneTables(t, &unicode.RangeTable{R16: []unicode.Range16{{Lo: 'a', Hi: 'b', Stride: 1}}}).
+		Intersect(mustFromRuneTables(t, &unicode.RangeTable{R16: []unicode.Range16{{Lo: 'x', Hi: 'y', Stride: 1}}})); ok {
 		t.Fatalf("disjoint interval x interval succeeded")
 	}
 
@@ -1565,6 +1565,7 @@ func TestPrimitiveOrderChoiceAndUintParseModels(t *testing.T) {
 		{0, 0, false},
 		{1, 0, false},
 		{2, 0, false},
+		{uint64(1) << 32, 0, false},
 		{math.MaxUint64, 0, false},
 	}
 	choiceCases := []struct {
@@ -1666,6 +1667,7 @@ func TestPrimitiveOrderChoiceAndUintParseModels(t *testing.T) {
 				{5, 5, true},
 				{6, 5, true},
 				{7, 5, true},
+				{uint64(1) << 32, 5, true},
 				{math.MaxUint64, 5, true},
 			},
 		},
@@ -2004,4 +2006,229 @@ func TestRuneRangeAlphabetModels(t *testing.T) {
 		{Lo: 0xE000, Hi: 0xE001, Cumul: 1},
 	})
 	checkedRuneAlphabetRank(t, inter, 3, rng)
+}
+
+func TestFloatBitsRankClampAndProjectionModels(t *testing.T) {
+	allFlags := []FloatFlags{
+		0, FloatSubnormal, FloatInf, FloatNaN,
+		FloatSubnormal | FloatInf, FloatSubnormal | FloatNaN, FloatInf | FloatNaN,
+		FloatSubnormal | FloatInf | FloatNaN,
+	}
+
+	// 1. Width-unified FloatBitsToRank and RankToFloatBits agreement with
+	// Float32ToRank/RankToFloat32 and Float64ToRank/RankToFloat64, including
+	// 32-bit dirty high-word masking and signaling/negative NaN canonicalization.
+	for _, flags := range allFlags {
+		maxR32, _ := FloatMaxRank(32, flags)
+		negZ32, _ := FloatNegZeroRank(32, flags)
+		posZ32, _ := FloatPosZeroRank(32, flags)
+		for _, r := range []uint64{0, 1, negZ32 - 1, negZ32, posZ32, posZ32 + 1, maxR32 / 2, maxR32 - 1, maxR32} {
+			bits32, okB := RankToFloatBits(32, r, flags)
+			f32, okF := RankToFloat32(r, flags)
+			if !okB || !okF || bits32 > math.MaxUint32 || bits32 != uint64(CanonicalFloat32Bits(f32)) {
+				t.Fatalf("RankToFloatBits(32, %d, %d) = (0x%x, %v) vs RankToFloat32 (%v, %v)",
+					r, flags, bits32, okB, f32, okF)
+			}
+			if back, ok := FloatBitsToRank(32, bits32, flags); !ok || back != r {
+				t.Fatalf("FloatBitsToRank(32, 0x%x, %d) = (%d, %v), want (%d, true)", bits32, flags, back, ok, r)
+			}
+			// Dirty upper 32 bits must be masked cleanly when bits == 32.
+			dirty := (uint64(0xdeadbeef) << 32) | bits32
+			if back, ok := FloatBitsToRank(32, dirty, flags); !ok || back != r {
+				t.Fatalf("FloatBitsToRank(32, dirty 0x%x, %d) = (%d, %v), want (%d, true)", dirty, flags, back, ok, r)
+			}
+		}
+		for _, nan32 := range []uint64{0x7f800001, 0x7fffffff, 0xff800001, (uint64(9) << 32) | 0x7f800001} {
+			r, ok := FloatBitsToRank(32, nan32, flags)
+			wantOK := flags&FloatNaN != 0
+			if ok != wantOK || (ok && r != maxR32) {
+				t.Fatalf("FloatBitsToRank(32, 0x%x, %d) = (%d, %v), want (%d, %v)", nan32, flags, r, ok, maxR32, wantOK)
+			}
+		}
+
+		maxR64, _ := FloatMaxRank(64, flags)
+		negZ64, _ := FloatNegZeroRank(64, flags)
+		posZ64, _ := FloatPosZeroRank(64, flags)
+		for _, r := range []uint64{0, 1, negZ64 - 1, negZ64, posZ64, posZ64 + 1, maxR64 / 2, maxR64 - 1, maxR64} {
+			bits64, okB := RankToFloatBits(64, r, flags)
+			f64, okF := RankToFloat64(r, flags)
+			if !okB || !okF || bits64 != CanonicalFloat64Bits(f64) {
+				t.Fatalf("RankToFloatBits(64, %d, %d) = (0x%x, %v) vs RankToFloat64 (%v, %v)",
+					r, flags, bits64, okB, f64, okF)
+			}
+			if back, ok := FloatBitsToRank(64, bits64, flags); !ok || back != r {
+				t.Fatalf("FloatBitsToRank(64, 0x%x, %d) = (%d, %v), want (%d, true)", bits64, flags, back, ok, r)
+			}
+		}
+		for _, nan64 := range []uint64{0x7ff0000000000001, 0x7fffffffffffffff, 0xfff0000000000001, 0xffffffffffffffff} {
+			r, ok := FloatBitsToRank(64, nan64, flags)
+			wantOK := flags&FloatNaN != 0
+			if ok != wantOK || (ok && r != maxR64) {
+				t.Fatalf("FloatBitsToRank(64, 0x%x, %d) = (%d, %v), want (%d, %v)", nan64, flags, r, ok, maxR64, wantOK)
+			}
+		}
+	}
+
+	// 2. Complete ClampFloatBitsToRank model across 32-bit and 64-bit widths:
+	// in-domain clamping, dirty 32-bit high words, disallowed NaN -> shrink target,
+	// allowed NaN clamped when maxRank < spaceMax vs preserved at spaceMax,
+	// disallowed -Inf -> minRank, disallowed +Inf -> clamp(maxNonNaNRank, minRank, maxRank),
+	// and disallowed +/-subnormals across intervals straddling zero, strictly positive,
+	// strictly negative, and ending at -0.0.
+	checkClampWidth := func(bits uint8) {
+		t.Helper()
+		l, _ := layoutFor(bits)
+		var loMid, hiMid, loPos, hiPos, loNeg, hiNeg, loToNegZ, hiToNegZ uint64
+		var rTwo uint64
+		if bits == 32 {
+			loMid, hiMid, _ = Float32RangeBounds(-10, 10, 0)
+			loPos, hiPos, _ = Float32RangeBounds(2, 5, 0)
+			loNeg, hiNeg, _ = Float32RangeBounds(-5, -2, 0)
+			loToNegZ, hiToNegZ, _ = Float32RangeBounds(-5, float32(math.Copysign(0, -1)), 0)
+			rTwo, _ = Float32ToRank(2.0, 0)
+		} else {
+			loMid, hiMid, _ = Float64RangeBounds(-10, 10, 0)
+			loPos, hiPos, _ = Float64RangeBounds(2, 5, 0)
+			loNeg, hiNeg, _ = Float64RangeBounds(-5, -2, 0)
+			loToNegZ, hiToNegZ, _ = Float64RangeBounds(-5, math.Copysign(0, -1), 0)
+			rTwo, _ = Float64ToRank(2.0, 0)
+		}
+		negZ, _ := FloatNegZeroRank(bits, 0)
+		posZ, _ := FloatPosZeroRank(bits, 0)
+		twoBits, _ := RankToFloatBits(bits, rTwo, 0)
+		belowLoBits, _ := RankToFloatBits(bits, loMid-5, 0)
+		aboveHiBits, _ := RankToFloatBits(bits, hiMid+5, 0)
+
+		minNaN := l.posInfBits + 1
+		negNaN := l.signBit | (l.posInfBits + 1)
+		posInf := l.posInfBits
+		negInf := l.signBit | l.posInfBits
+		posSubMin := uint64(1)
+		posSubMax := l.minNormal - 1
+		negSubMin := l.signBit | 1
+		negSubMax := l.signBit | (l.minNormal - 1)
+
+		maxNaNSpace, _ := FloatMaxRank(bits, FloatNaN)
+		maxNonNaN := maxNaNSpace - 1
+
+		cases := []struct {
+			name    string
+			rawBits uint64
+			minR    uint64
+			maxR    uint64
+			flags   FloatFlags
+			want    uint64
+		}{
+			{"in_domain_interior", twoBits, loMid, hiMid, 0, rTwo},
+			{"in_domain_singleton", twoBits, loPos, loPos, 0, loPos},
+			{"in_domain_below_min", belowLoBits, loMid, hiMid, 0, loMid},
+			{"in_domain_above_max", aboveHiBits, loMid, hiMid, 0, hiMid},
+			{"disallowed_pos_snan_mid", minNaN, loMid, hiMid, 0, posZ},
+			{"disallowed_neg_snan_mid", negNaN, loMid, hiMid, 0, posZ},
+			{"disallowed_nan_pos_range", l.canonNaN, loPos, hiPos, 0, loPos},
+			{"disallowed_nan_neg_range", l.canonNaN, loNeg, hiNeg, 0, hiNeg},
+			{"allowed_nan_full_space", minNaN, 0, maxNaNSpace, FloatNaN, maxNaNSpace},
+			{"allowed_nan_clamped_below_nan", minNaN, 0, maxNonNaN, FloatNaN, maxNonNaN},
+			{"disallowed_neg_inf_mid", negInf, loMid, hiMid, 0, loMid},
+			{"disallowed_pos_inf_mid", posInf, loMid, hiMid, 0, hiMid},
+			{"disallowed_pos_inf_under_nan_flag", posInf, 0, maxNaNSpace, FloatNaN, maxNonNaN},
+			{"disallowed_pos_inf_nan_singleton", posInf, maxNaNSpace, maxNaNSpace, FloatNaN, maxNaNSpace},
+			{"disallowed_neg_sub_min_mid", negSubMin, loMid, hiMid, 0, negZ},
+			{"disallowed_neg_sub_max_mid", negSubMax, loMid, hiMid, 0, negZ},
+			{"disallowed_neg_sub_pos_range", negSubMin, loPos, hiPos, 0, loPos},
+			{"disallowed_neg_sub_neg_range", negSubMin, loNeg, hiNeg, 0, hiNeg},
+			{"disallowed_pos_sub_min_mid", posSubMin, loMid, hiMid, 0, posZ},
+			{"disallowed_pos_sub_max_mid", posSubMax, loMid, hiMid, 0, posZ},
+			{"disallowed_pos_sub_pos_range", posSubMin, loPos, hiPos, 0, loPos},
+			{"disallowed_pos_sub_to_neg_zero", posSubMin, loToNegZ, hiToNegZ, 0, negZ},
+		}
+		for _, tc := range cases {
+			got, ok := ClampFloatBitsToRank(bits, tc.rawBits, tc.minR, tc.maxR, tc.flags)
+			if !ok || got != tc.want {
+				t.Fatalf("bits=%d %s: ClampFloatBitsToRank(0x%x, [%d,%d], %d) = (%d, %v), want (%d, true)",
+					bits, tc.name, tc.rawBits, tc.minR, tc.maxR, tc.flags, got, ok, tc.want)
+			}
+			if bits == 32 {
+				dirty := (uint64(0xfeedface) << 32) | tc.rawBits
+				if gotDirty, okDirty := ClampFloatBitsToRank(32, dirty, tc.minR, tc.maxR, tc.flags); !okDirty || gotDirty != tc.want {
+					t.Fatalf("bits=32 dirty %s: ClampFloatBitsToRank(0x%x) = (%d, %v), want (%d, true)",
+						tc.name, dirty, gotDirty, okDirty, tc.want)
+				}
+			}
+		}
+	}
+	checkClampWidth(32)
+	checkClampWidth(64)
+
+	// 3. Constructive ByteAlphabet.ProjectBytes and RuneAlphabet.ProjectString models.
+	bfBytes := ByteRangeAlphabet('b', 'f')
+	customBytes := CustomByteAlphabet([]byte("zyx"))
+	byteCases := []struct {
+		name   string
+		alpha  ByteAlphabet
+		src    []byte
+		minLen int
+		maxLen int
+		want   []byte
+	}{
+		{"empty_zero_bounds", bfBytes, nil, 0, 0, []byte{}},
+		{"truncate_to_zero", bfBytes, []byte("def"), 0, 0, []byte{}},
+		{"pad_from_nil", bfBytes, nil, 3, 5, []byte("bbb")},
+		{"pad_and_filter_range", bfBytes, []byte{'f', 'z', '!'}, 5, 6, []byte("fbbbb")},
+		{"truncate_and_filter_custom", customBytes, []byte("y!x?z"), 1, 4, []byte("yzxz")},
+		{"exact_in_domain", bfBytes, []byte("fed"), 2, 4, []byte("fed")},
+		{"negative_min_clamped", bfBytes, []byte("bc"), -3, 4, []byte("bc")},
+		{"negative_both_clamped", bfBytes, []byte("bc"), -3, -1, []byte{}},
+		{"inverted_max_clamped_to_min", bfBytes, []byte("fedcba"), 4, 2, []byte("fedc")},
+		{"zero_alphabet_passthrough_and_zero_pad", ByteAlphabet{}, []byte{0x42, 0xff}, 4, 6, []byte{0x42, 0xff, 0x00, 0x00}},
+	}
+	for _, tc := range byteCases {
+		srcCopy := slices.Clone(tc.src)
+		got := tc.alpha.ProjectBytes(srcCopy, tc.minLen, tc.maxLen)
+		if got == nil {
+			t.Fatalf("%s: ProjectBytes returned nil slice", tc.name)
+		}
+		if !bytes.Equal(got, tc.want) {
+			t.Fatalf("%s: ProjectBytes(%q, %d, %d) = %q, want %q",
+				tc.name, tc.src, tc.minLen, tc.maxLen, got, tc.want)
+		}
+		if len(srcCopy) > 0 && len(got) > 0 {
+			srcCopy[0] ^= 0xff
+			if !bytes.Equal(got, tc.want) {
+				t.Fatalf("%s: ProjectBytes aliased caller slice", tc.name)
+			}
+		}
+	}
+
+	bfRunes := CustomRuneAlphabet("bcdef")
+	asciiRunes := ASCIIAlphabet()
+	utf8Runes := UTF8Alphabet()
+	strCases := []struct {
+		name   string
+		alpha  RuneAlphabet
+		src    string
+		minLen int
+		maxLen int
+		want   string
+	}{
+		{"empty_zero_bounds", bfRunes, "", 0, 0, ""},
+		{"truncate_to_zero", bfRunes, "def", 0, 0, ""},
+		{"pad_from_empty", bfRunes, "", 3, 5, "bbb"},
+		{"filter_non_ascii_and_bad_byte_and_pad", asciiRunes, "Zλ\xff", 5, 6, "Zaaaa"},
+		{"filter_valid_fffd_and_invalid_byte_non_utf8_alpha", bfRunes, "c\uFFFD\xff", 3, 4, "cbb"},
+		{"preserve_valid_fffd_replace_invalid_byte", utf8Runes, "x\uFFFD\xff", 3, 3, "x\uFFFDa"},
+		{"multibyte_rune_count_truncate", utf8Runes, "λ🔥Ω", 1, 2, "λ🔥"},
+		{"overlong_and_surrogate_utf8_bytes", utf8Runes, "\xc0\xaf\xed\xa0\x80", 1, 8, "aaaaa"},
+		{"negative_min_clamped", bfRunes, "cd", -4, 4, "cd"},
+		{"negative_both_clamped", bfRunes, "cd", -4, -2, ""},
+		{"inverted_max_clamped_to_min", bfRunes, "fedcba", 4, 2, "fedc"},
+		{"zero_alphabet_passthrough_and_a_pad", RuneAlphabet{}, "Zλ\xff", 4, 6, "Zλaa"},
+	}
+	for _, tc := range strCases {
+		got := tc.alpha.ProjectString(tc.src, tc.minLen, tc.maxLen)
+		if got != tc.want {
+			t.Fatalf("%s: ProjectString(%q, %d, %d) = %q, want %q",
+				tc.name, tc.src, tc.minLen, tc.maxLen, got, tc.want)
+		}
+	}
 }

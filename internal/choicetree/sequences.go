@@ -1,52 +1,63 @@
 package choicetree
 
 import (
+	"bytes"
 	"math/rand/v2"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/greatliontech/assay/internal/ir"
 )
 
-func fitBytesHint(b []byte, l int, alpha ir.ByteAlphabet) []byte {
-	tgt := alpha.Target()
-	out := make([]byte, l)
-	n := min(len(b), l)
-	for i := range n {
-		c := b[i]
-		if !alpha.Contains(c) {
-			c = tgt
+func (w *WalkCursor) chooseOverflowValue(
+	kind ir.EventKind,
+	hint []byte,
+	hasHint bool,
+	numBounds int,
+	makeBound func(idx int) []byte,
+	makeRand func(*rand.Rand) []byte,
+) []byte {
+	w.nodeDepth++
+	var chosen []byte
+	var chosenKey ChoiceKey
+	picked := false
+	if hasHint {
+		k := w.tree.internValue(kind, hint)
+		if !w.isKeyExhausted(k, true) {
+			chosen = hint
+			chosenKey = k
+			picked = true
 		}
-		out[i] = c
 	}
-	for i := n; i < l; i++ {
-		out[i] = tgt
-	}
-	return out
-}
-
-func decodeHintRunes(s string, maxRunes int, alpha ir.RuneAlphabet) []rune {
-	tgt := alpha.Target()
-	out := make([]rune, 0, min(maxRunes, len(s)))
-	for i := 0; i < len(s) && len(out) < maxRunes; {
-		r, width := utf8.DecodeRuneInString(s[i:])
-		i += width
-		if (r == utf8.RuneError && width == 1) || !alpha.Contains(r) {
-			r = tgt
+	if !picked && w.inBoundaryPhase() {
+		startIdx := boundaryStartIdx(w.trialIdx, w.nodeDepth, numBounds)
+		for off := range numBounds {
+			buf := makeBound((startIdx + off) % numBounds)
+			k := w.tree.internValue(kind, buf)
+			if !w.isKeyExhausted(k, true) {
+				chosen = buf
+				chosenKey = k
+				picked = true
+				break
+			}
 		}
-		out = append(out, r)
 	}
-	return out
-}
-
-func padOrTrimRunes(rs []rune, l int, tgt rune) []rune {
-	if l <= len(rs) {
-		return rs[:l]
+	if !picked {
+		for range valueDedupRetries {
+			buf := makeRand(w.rng)
+			k := w.tree.internValue(kind, buf)
+			chosen = buf
+			chosenKey = k
+			if !w.isKeyExhausted(k, true) {
+				break
+			}
+		}
 	}
-	for len(rs) < l {
-		rs = append(rs, tgt)
-	}
-	return rs
+	w.advance(prefixStep{
+		key:     chosenKey,
+		finite:  false,
+		isValue: true,
+	})
+	return chosen
 }
 
 // ChooseBytes draws a legal byte slice of length [minBytes, maxBytes] over
@@ -77,16 +88,11 @@ func (w *WalkCursor) ChooseBytes(minBytes, maxBytes int, dist LenDist, alpha ir.
 		return []byte{}, nil
 	}
 	if alpha.Len() == 1 {
-		out := make([]byte, l)
-		tgt := alpha.Target()
-		for i := range out {
-			out[i] = tgt
-		}
-		return out, nil
+		return alpha.ProjectBytes(nil, l, l), nil
 	}
 	var hintBytes []byte
 	if hasHint {
-		hintBytes = fitBytesHint(rawHint, l, alpha)
+		hintBytes = alpha.ProjectBytes(rawHint, l, l)
 	}
 	if card, ok := ir.PowCard(alpha.Len(), l); ok {
 		var bounds []uint64
@@ -108,57 +114,23 @@ func (w *WalkCursor) ChooseBytes(minBytes, maxBytes int, dist LenDist, alpha ir.
 		out, _ := alpha.DecodeBytesRank(l, r)
 		return out, nil
 	}
-	// Non-enumerable overflow domain (AUTO mode only): try unexhausted hint first,
-	// then synchronized boundary phase across [all-target, all-max], then random value-set dedup.
-	w.nodeDepth++
-	var chosen []byte
-	var chosenKey ChoiceKey
-	picked := false
-	if hasHint {
-		k := w.tree.internValue(ir.EvBytes, hintBytes)
-		if !w.isKeyExhausted(k, true) {
-			chosen = hintBytes
-			chosenKey = k
-			picked = true
-		}
-	}
-	if !picked && w.inBoundaryPhase() {
-		fills := [2]byte{alpha.Target(), alpha.At(alpha.Len() - 1)}
-		startIdx := boundaryStartIdx(w.trialIdx, w.nodeDepth, 2)
-		for off := range 2 {
-			fill := fills[(startIdx+off)%2]
+	fills := [2]byte{alpha.Target(), alpha.At(alpha.Len() - 1)}
+	chosen := w.chooseOverflowValue(
+		ir.EvBytes,
+		hintBytes,
+		hasHint,
+		len(fills),
+		func(idx int) []byte {
+			return bytes.Repeat([]byte{fills[idx]}, l)
+		},
+		func(r *rand.Rand) []byte {
 			buf := make([]byte, l)
 			for i := range buf {
-				buf[i] = fill
+				buf[i] = SampleByte(r, alpha)
 			}
-			k := w.tree.internValue(ir.EvBytes, buf)
-			if !w.isKeyExhausted(k, true) {
-				chosen = buf
-				chosenKey = k
-				picked = true
-				break
-			}
-		}
-	}
-	if !picked {
-		for range valueDedupRetries {
-			buf := make([]byte, l)
-			for i := range buf {
-				buf[i] = SampleByte(w.rng, alpha)
-			}
-			k := w.tree.internValue(ir.EvBytes, buf)
-			chosen = buf
-			chosenKey = k
-			if !w.isKeyExhausted(k, true) {
-				break
-			}
-		}
-	}
-	w.advance(prefixStep{
-		key:     chosenKey,
-		finite:  false,
-		isValue: true,
-	})
+			return buf
+		},
+	)
 	return chosen, nil
 }
 
@@ -175,15 +147,17 @@ func (w *WalkCursor) ChooseRunes(minRunes, maxRunes int, dist LenDist, alpha ir.
 		}
 	}
 	isSingleton := minRunes == maxRunes && (minRunes == 0 || alpha.Len() == 1)
-	var rawRunes []rune
+	var projHint string
+	var hintRuneLen int
 	var hasHint bool
 	if !isSingleton && w.hasActiveHint() {
 		if hs, ok := w.hint.HintRunes(minRunes, maxRunes, alpha); ok {
-			rawRunes = decodeHintRunes(hs, maxRunes, alpha)
+			projHint = alpha.ProjectString(hs, minRunes, maxRunes)
+			hintRuneLen = utf8.RuneCountInString(projHint)
 			hasHint = true
 		}
 	}
-	l, err := w.chooseLenWithHint(minRunes, maxRunes, dist, int64(len(rawRunes)), hasHint)
+	l, err := w.chooseLenWithHint(minRunes, maxRunes, dist, int64(hintRuneLen), hasHint)
 	if err != nil {
 		return "", err
 	}
@@ -191,16 +165,15 @@ func (w *WalkCursor) ChooseRunes(minRunes, maxRunes int, dist LenDist, alpha ir.
 		return "", nil
 	}
 	if alpha.Len() == 1 {
-		var b strings.Builder
-		r := alpha.Target()
-		for range l {
-			b.WriteRune(r)
-		}
-		return b.String(), nil
+		return alpha.ProjectString("", l, l), nil
 	}
-	var hintRunes []rune
+	var hintStr string
 	if hasHint {
-		hintRunes = padOrTrimRunes(rawRunes, l, alpha.Target())
+		if l == hintRuneLen {
+			hintStr = projHint
+		} else {
+			hintStr = alpha.ProjectString(projHint, l, l)
+		}
 	}
 	if card, ok := ir.PowCard(alpha.Len(), l); ok {
 		base := alpha.Len()
@@ -231,7 +204,7 @@ func (w *WalkCursor) ChooseRunes(minRunes, maxRunes int, dist LenDist, alpha ir.
 		}
 		var hintRank uint64
 		if hasHint {
-			hintRank, _ = alpha.EncodeRunesRank(string(hintRunes))
+			hintRank, _ = alpha.EncodeRunesRank(hintStr)
 		}
 		rk, err := w.chooseU64(0, card-1, hintRank, hasHint, sampleFn, bounds)
 		if err != nil {
@@ -240,76 +213,44 @@ func (w *WalkCursor) ChooseRunes(minRunes, maxRunes int, dist LenDist, alpha ir.
 		s, _ := alpha.DecodeRunesRank(l, rk)
 		return s, nil
 	}
-	// Non-enumerable overflow domain (AUTO mode only): try unexhausted hint first,
-	// then synchronized boundary phase across deduplicated [target, At(0), At(len-1)], then random value-set dedup.
-	w.nodeDepth++
-	var chosen string
-	var chosenKey ChoiceKey
-	picked := false
-	if hasHint {
-		s := string(hintRunes)
-		k := w.tree.internValue(ir.EvRunes, []byte(s))
-		if !w.isKeyExhausted(k, true) {
-			chosen = s
-			chosenKey = k
-			picked = true
-		}
-	}
-	if !picked && w.inBoundaryPhase() {
-		var fills [3]rune
-		nb := 0
-		addFill := func(r rune) {
-			for i := range nb {
-				if fills[i] == r {
-					return
-				}
+	var fills [3]rune
+	nb := 0
+	for _, r := range [3]rune{alpha.Target(), alpha.At(0), alpha.At(alpha.Len() - 1)} {
+		dup := false
+		for i := range nb {
+			if fills[i] == r {
+				dup = true
+				break
 			}
+		}
+		if !dup {
 			fills[nb] = r
 			nb++
 		}
-		addFill(alpha.Target())
-		addFill(alpha.At(0))
-		addFill(alpha.At(alpha.Len() - 1))
-		startIdx := boundaryStartIdx(w.trialIdx, w.nodeDepth, nb)
-		for off := range nb {
-			r := fills[(startIdx+off)%nb]
-			var b strings.Builder
-			b.Grow(l)
-			for range l {
-				b.WriteRune(r)
-			}
-			s := b.String()
-			k := w.tree.internValue(ir.EvRunes, []byte(s))
-			if !w.isKeyExhausted(k, true) {
-				chosen = s
-				chosenKey = k
-				picked = true
-				break
-			}
-		}
 	}
-	if !picked {
-		for range valueDedupRetries {
-			var b strings.Builder
-			b.Grow(l)
-			for range l {
-				b.WriteRune(SampleRune(w.rng, alpha))
-			}
-			s := b.String()
-			k := w.tree.internValue(ir.EvRunes, []byte(s))
-			chosen = s
-			chosenKey = k
-			if !w.isKeyExhausted(k, true) {
-				break
-			}
-		}
+	var hintRaw []byte
+	if hasHint {
+		hintRaw = []byte(hintStr)
 	}
-	w.advance(prefixStep{
-		key:     chosenKey,
-		finite:  false,
-		isValue: true,
-	})
-	return chosen, nil
+	chosen := w.chooseOverflowValue(
+		ir.EvRunes,
+		hintRaw,
+		hasHint,
+		nb,
+		func(idx int) []byte {
+			var enc [utf8.UTFMax]byte
+			n := utf8.EncodeRune(enc[:], fills[idx])
+			return bytes.Repeat(enc[:n], l)
+		},
+		func(r *rand.Rand) []byte {
+			buf := make([]byte, 0, l)
+			for range l {
+				buf = utf8.AppendRune(buf, SampleRune(r, alpha))
+			}
+			return buf
+		},
+	)
+	return string(chosen), nil
 }
 
 // ChooseRune draws a single legal rune from alpha.
@@ -324,8 +265,8 @@ func (w *WalkCursor) ChooseRune(alpha ir.RuneAlphabet) (rune, error) {
 	var hasHint bool
 	if w.hasActiveHint() {
 		if hs, ok := w.hint.HintRunes(1, 1, alpha); ok {
-			rs := padOrTrimRunes(decodeHintRunes(hs, 1, alpha), 1, alpha.Target())
-			hintIdx, _ = alpha.IndexOf(rs[0])
+			r, _ := utf8.DecodeRuneInString(alpha.ProjectString(hs, 1, 1))
+			hintIdx, _ = alpha.IndexOf(r)
 			hasHint = true
 		}
 	}

@@ -62,33 +62,9 @@ func TestCardinalityExactBoundsAndOverflow(t *testing.T) {
 		t.Fatalf("UintCard(1,MaxUint64)=(%d,%v), want MaxUint64", c, ok)
 	}
 
-	// ChoiceCard and ClampChoiceArm deterministic contracts across empty, zero, and 64-bit bounds.
+	// ChoiceCard deterministic positive-arm count.
 	if c, ok := ChoiceCard([]uint32{0, 2, 0, 5, 1}); !ok || c != 3 {
 		t.Fatalf("ChoiceCard=(%d,%v), want 3", c, ok)
-	}
-	for _, zeroWeights := range [][]uint32{nil, {}, {0, 0, 0}} {
-		for _, raw := range []uint64{0, 1, 2, uint64(1) << 32, math.MaxUint64} {
-			if arm, ok := ClampChoiceArm(raw, zeroWeights); ok || arm != 0 {
-				t.Fatalf("ClampChoiceArm(%d, %v) = (%d, %v), want (0, false)", raw, zeroWeights, arm, ok)
-			}
-		}
-	}
-	clampContracts := []struct {
-		raw     uint64
-		weights []uint32
-		want    uint64
-	}{
-		{raw: 0, weights: []uint32{1, 0, 0}, want: 0},
-		{raw: 2, weights: []uint32{1, 0, 0}, want: 0},
-		{raw: 0, weights: []uint32{0, 0, 1}, want: 2},
-		{raw: 3, weights: []uint32{0, 2, 0, 0, 5}, want: 1},
-		{raw: uint64(1) << 32, weights: []uint32{0, 2, 0, 0, 5}, want: 4},
-		{raw: math.MaxUint64, weights: []uint32{0, 2, 0, 0, 5}, want: 4},
-	}
-	for _, tc := range clampContracts {
-		if arm, ok := ClampChoiceArm(tc.raw, tc.weights); !ok || arm != tc.want {
-			t.Fatalf("ClampChoiceArm(%d, %v) = (%d, %v), want (%d, true)", tc.raw, tc.weights, arm, ok, tc.want)
-		}
 	}
 
 	// PowCard & SeqCard exact boundaries (including O(1) termination on huge lengths).
@@ -187,20 +163,6 @@ func TestPanicPreconditionsAndDefensiveCloning(t *testing.T) {
 	mustPanic("CustomByteAlphabet_empty", func() { _ = CustomByteAlphabet(nil) })
 	mustPanic("CustomRuneAlphabet_empty", func() { _ = CustomRuneAlphabet("") })
 	mustPanic("CustomRuneAlphabet_invalid_utf8", func() { _ = CustomRuneAlphabet("\xff") })
-	mustPanic("FromRuneTables_empty", func() { _ = FromRuneTables() })
-	mustPanic("FromRuneTables_nil", func() { _ = FromRuneTables(nil) })
-	mustPanic("FromRuneTables_stride0_r16", func() {
-		_ = FromRuneTables(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 'a', Hi: 'z', Stride: 0}}})
-	})
-	mustPanic("FromRuneTables_stride0_r32", func() {
-		_ = FromRuneTables(&unicode.RangeTable{R32: []unicode.Range32{{Lo: 0x10000, Hi: 0x10010, Stride: 0}}})
-	})
-	mustPanic("FromRuneTables_empty_union_surrogates", func() {
-		_ = FromRuneTables(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 0xD800, Hi: 0xDFFF, Stride: 1}}})
-	})
-	mustPanic("FromRuneTables_empty_union_gt_max", func() {
-		_ = FromRuneTables(&unicode.RangeTable{R32: []unicode.Range32{{Lo: 0x110000, Hi: 0x110010, Stride: 1}}})
-	})
 	mustPanic("EncodeToken_non_wire_span", func() {
 		_ = EncodeToken(Token{Events: []Event{{Kind: EvPushSpan, SpanKind: SpanRoot}}})
 	})
@@ -557,52 +519,6 @@ func TestHelpersAndIdentityContracts(t *testing.T) {
 	if _, ok := ASCIIAlphabet().IndexOf('λ'); ok {
 		t.Fatalf("out-of-range ASCII IndexOf should fail")
 	}
-	// AdversarialRunes must be non-empty, deduplicated, valid within AdversarialUTF8Alphabet,
-	// and cover every required adversarial Unicode class.
-	adv := AdversarialUTF8Alphabet()
-	advList := AdversarialRunes()
-	if len(advList) == 0 {
-		t.Fatalf("AdversarialRunes returned empty slice")
-	}
-	seenAdv := make(map[rune]bool, len(advList))
-	var hasNUL, hasC0, hasC1, hasCf, hasMn, hasBOM, hasRepl, hasNonchar, hasSep, has4Byte bool
-	for _, r := range advList {
-		if !adv.Contains(r) {
-			t.Fatalf("AdversarialRunes contains %U not in AdversarialUTF8Alphabet", r)
-		}
-		if seenAdv[r] {
-			t.Fatalf("AdversarialRunes contains duplicate %U", r)
-		}
-		seenAdv[r] = true
-		switch {
-		case r == 0x0000:
-			hasNUL = true
-		case r > 0 && r <= 0x001F:
-			hasC0 = true
-		case r >= 0x0080 && r <= 0x009F:
-			hasC1 = true
-		case r == 0xFEFF:
-			hasBOM = true
-		case r == 0xFFFD:
-			hasRepl = true
-		case r == 0xFFFE || r == 0xFFFF:
-			hasNonchar = true
-		case r == 0x2028 || r == 0x2029:
-			hasSep = true
-		case r >= 0x10000:
-			has4Byte = true
-		}
-		if unicode.Is(unicode.Cf, r) {
-			hasCf = true
-		}
-		if unicode.Is(unicode.Mn, r) {
-			hasMn = true
-		}
-	}
-	if !hasNUL || !hasC0 || !hasC1 || !hasCf || !hasMn || !hasBOM || !hasRepl || !hasNonchar || !hasSep || !has4Byte {
-		t.Fatalf("AdversarialRunes missing required Unicode classes: NUL=%v C0=%v C1=%v Cf=%v Mn=%v BOM=%v FFFD=%v Nonchar=%v Sep=%v 4B=%v",
-			hasNUL, hasC0, hasC1, hasCf, hasMn, hasBOM, hasRepl, hasNonchar, hasSep, has4Byte)
-	}
 
 	// EncodeToken canonicalizes non-canonical NaN bits injected directly into Event structs.
 	rawNaNTok := Token{
@@ -738,13 +654,49 @@ func TestEventPackedSizeAndAdversarialRunePoolContracts(t *testing.T) {
 		0xE0001,
 		0x10FFFF,
 	}
+	adv := AdversarialUTF8Alphabet()
+	seenAdv := make(map[rune]bool, AdversarialRuneCount)
+	var hasNUL, hasC0, hasC1, hasCf, hasMn, hasBOM, hasRepl, hasNonchar, hasSep, has4Byte bool
 	for i, want := range wantPool {
-		if got := AdversarialRuneAt(i); got != want {
-			t.Fatalf("AdversarialRuneAt(%d) = %U, want %U", i, got, want)
+		r := AdversarialRuneAt(i)
+		if r != want {
+			t.Fatalf("AdversarialRuneAt(%d) = %U, want %U", i, r, want)
+		}
+		if !adv.Contains(r) {
+			t.Fatalf("AdversarialRuneAt(%d) = %U not in AdversarialUTF8Alphabet", i, r)
+		}
+		if seenAdv[r] {
+			t.Fatalf("AdversarialRuneAt(%d) duplicate %U", i, r)
+		}
+		seenAdv[r] = true
+		switch {
+		case r == 0x0000:
+			hasNUL = true
+		case r > 0 && r <= 0x001F:
+			hasC0 = true
+		case r >= 0x0080 && r <= 0x009F:
+			hasC1 = true
+		case r == 0xFEFF:
+			hasBOM = true
+		case r == 0xFFFD:
+			hasRepl = true
+		case r == 0xFFFE || r == 0xFFFF:
+			hasNonchar = true
+		case r == 0x2028 || r == 0x2029:
+			hasSep = true
+		case r >= 0x10000:
+			has4Byte = true
+		}
+		if unicode.Is(unicode.Cf, r) {
+			hasCf = true
+		}
+		if unicode.Is(unicode.Mn, r) {
+			hasMn = true
 		}
 	}
-	if gotSlice := AdversarialRunes(); !slices.Equal(gotSlice, wantPool[:]) {
-		t.Fatalf("AdversarialRunes() = %v, want %v", gotSlice, wantPool[:])
+	if !hasNUL || !hasC0 || !hasC1 || !hasCf || !hasMn || !hasBOM || !hasRepl || !hasNonchar || !hasSep || !has4Byte {
+		t.Fatalf("adversarial rune pool missing required Unicode classes: NUL=%v C0=%v C1=%v Cf=%v Mn=%v BOM=%v FFFD=%v Nonchar=%v Sep=%v 4B=%v",
+			hasNUL, hasC0, hasC1, hasCf, hasMn, hasBOM, hasRepl, hasNonchar, hasSep, has4Byte)
 	}
 
 	var sink rune

@@ -167,6 +167,10 @@ func FloatNegZeroRank(bits uint8, flags FloatFlags) (uint64, bool) {
 	return negZero, true
 }
 
+func clampRank(r, minRank, maxRank uint64) uint64 {
+	return min(max(r, minRank), maxRank)
+}
+
 // FloatShrinkTargetRank returns clampRank(rank(+0.0), minRank, maxRank).
 // Returns (0, false) if bits is invalid, minRank > maxRank, or maxRank exceeds
 // the (bits, flags) space maximum.
@@ -179,13 +183,7 @@ func FloatShrinkTargetRank(bits uint8, flags FloatFlags, minRank, maxRank uint64
 	if maxRank > spaceMax {
 		return 0, false
 	}
-	if posZero < minRank {
-		return minRank, true
-	}
-	if posZero > maxRank {
-		return maxRank, true
-	}
-	return posZero, true
+	return clampRank(posZero, minRank, maxRank), true
 }
 
 func bitsToRank(u uint64, l floatLayout, flags FloatFlags) (uint64, bool) {
@@ -274,16 +272,82 @@ func rankToBits(rank uint64, l floatLayout, flags FloatFlags) (uint64, bool) {
 	return mag, true
 }
 
+// FloatBitsToRank maps raw IEEE-754 float32 or float64 bits to their global
+// dense legal rank under (bits, flags). For bits == 32, only the low 32 bits of
+// rawBits are inspected (uint64(uint32(rawBits))), and any permitted NaN
+// payload maps to the single canonical NaN rank at the top of the space.
+// Returns (0, false) for unsupported widths or bit patterns excluded by flags.
+func FloatBitsToRank(bits uint8, rawBits uint64, flags FloatFlags) (uint64, bool) {
+	l, ok := layoutFor(bits)
+	if !ok {
+		return 0, false
+	}
+	if bits == 32 {
+		rawBits = uint64(uint32(rawBits))
+	}
+	return bitsToRank(rawBits, l, flags)
+}
+
+// RankToFloatBits maps a dense legal rank back to canonical IEEE-754 raw bits
+// (low 32 bits for bits == 32, full 64 bits for bits == 64) under (bits, flags).
+// Returns (0, false) for unsupported widths or out-of-domain ranks.
+func RankToFloatBits(bits uint8, rank uint64, flags FloatFlags) (uint64, bool) {
+	l, ok := layoutFor(bits)
+	if !ok {
+		return 0, false
+	}
+	return rankToBits(rank, l, flags)
+}
+
+// ClampFloatBitsToRank projects arbitrary 32-bit or 64-bit IEEE-754 rawBits
+// into [minRank, maxRank] within the (bits, flags) dense legal rank space. For
+// bits == 32, only the low 32 bits of rawBits are inspected. In-domain bit
+// patterns clamp directly to [minRank, maxRank], disallowed NaN defaults to
+// the clamped +0.0 shrink target rank, disallowed -Inf clamps to minRank,
+// disallowed +Inf clamps to the highest non-NaN rank within [minRank, maxRank],
+// and disallowed negative or positive subnormals clamp to the clamped -0.0 or
+// +0.0 rank respectively. Returns (0, false) if bits is unsupported,
+// minRank > maxRank, or maxRank exceeds the (bits, flags) space maximum.
+func ClampFloatBitsToRank(bits uint8, rawBits uint64, minRank, maxRank uint64, flags FloatFlags) (uint64, bool) {
+	l, ok := layoutFor(bits)
+	if !ok || minRank > maxRank {
+		return 0, false
+	}
+	_, _, negZero, posZero, maxFiniteOrInf, spaceMax := floatOffsets(l, flags)
+	if maxRank > spaceMax {
+		return 0, false
+	}
+	if bits == 32 {
+		rawBits = uint64(uint32(rawBits))
+	}
+	if r, valid := bitsToRank(rawBits, l, flags); valid {
+		return clampRank(r, minRank, maxRank), true
+	}
+	neg := (rawBits & l.signBit) != 0
+	mag := rawBits &^ l.signBit
+	if mag > l.posInfBits {
+		return clampRank(posZero, minRank, maxRank), true
+	}
+	if mag == l.posInfBits {
+		if neg {
+			return minRank, true
+		}
+		return clampRank(maxFiniteOrInf, minRank, maxRank), true
+	}
+	if neg {
+		return clampRank(negZero, minRank, maxRank), true
+	}
+	return clampRank(posZero, minRank, maxRank), true
+}
+
 // Float32ToRank maps a legal float32 to its global dense legal rank for flags.
 func Float32ToRank(v float32, flags FloatFlags) (uint64, bool) {
-	l, _ := layoutFor(32)
-	return bitsToRank(uint64(math.Float32bits(v)), l, flags)
+	return FloatBitsToRank(32, uint64(math.Float32bits(v)), flags)
 }
 
 // RankToFloat32 maps a dense legal rank back to its float32 value for flags.
 func RankToFloat32(rank uint64, flags FloatFlags) (float32, bool) {
-	l, _ := layoutFor(32)
-	u, ok := rankToBits(rank, l, flags)
+	u, ok := RankToFloatBits(32, rank, flags)
 	if !ok {
 		return 0, false
 	}
@@ -292,14 +356,12 @@ func RankToFloat32(rank uint64, flags FloatFlags) (float32, bool) {
 
 // Float64ToRank maps a legal float64 to its global dense legal rank for flags.
 func Float64ToRank(v float64, flags FloatFlags) (uint64, bool) {
-	l, _ := layoutFor(64)
-	return bitsToRank(math.Float64bits(v), l, flags)
+	return FloatBitsToRank(64, math.Float64bits(v), flags)
 }
 
 // RankToFloat64 maps a dense legal rank back to its float64 value for flags.
 func RankToFloat64(rank uint64, flags FloatFlags) (float64, bool) {
-	l, _ := layoutFor(64)
-	u, ok := rankToBits(rank, l, flags)
+	u, ok := RankToFloatBits(64, rank, flags)
 	if !ok {
 		return 0, false
 	}
@@ -312,8 +374,7 @@ func ValidateFloat32WireBits(u uint32, flags FloatFlags, minRank, maxRank uint64
 	if !IsCanonicalFloat32Bits(u) || minRank > maxRank {
 		return 0, 0, false
 	}
-	l, _ := layoutFor(32)
-	r, ok := bitsToRank(uint64(u), l, flags)
+	r, ok := FloatBitsToRank(32, uint64(u), flags)
 	if !ok || r < minRank || r > maxRank {
 		return 0, 0, false
 	}
@@ -326,8 +387,7 @@ func ValidateFloat64WireBits(u uint64, flags FloatFlags, minRank, maxRank uint64
 	if !IsCanonicalFloat64Bits(u) || minRank > maxRank {
 		return 0, 0, false
 	}
-	l, _ := layoutFor(64)
-	r, ok := bitsToRank(u, l, flags)
+	r, ok := FloatBitsToRank(64, u, flags)
 	if !ok || r < minRank || r > maxRank {
 		return 0, 0, false
 	}

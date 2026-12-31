@@ -583,7 +583,7 @@ func TestShrinkEdgeContractsAndZeroMetaMode(t *testing.T) {
 	// below 'a' (plus dynamic Recorded narrowing from UTF8 to 'A'..'C' mid-search): every coupled proposal
 	// MUST remain strictly inside 'A'..'C' (never proposing '\x00' outside shared).
 	u8All := ir.UTF8Alphabet()
-	acTable := ir.FromRuneTables(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 'A', Hi: 'C', Stride: 1}}})
+	acTable := mustFromRuneTables(t, &unicode.RangeTable{R16: []unicode.Range16{{Lo: 'A', Hi: 'C', Stride: 1}}})
 	resOOBRune := checkedShrinkOpts(t, Tape{
 		Events: []ir.Event{ir.RunesEvent("\u0200"), ir.RunesEvent("\u0200")},
 		Meta:   []EventMeta{RunesMeta(1, 1, &u8All), RunesMeta(1, 1, &acTable)},
@@ -631,11 +631,11 @@ func TestShrinkEdgeContractsAndZeroMetaMode(t *testing.T) {
 	}
 	// Symmetric cur < alpha0.Target() ('a') out-of-alphabet control when interval intersection ('x'..'z')
 	// lies strictly above 'a' while alpha0 contains '\x00' (not 'B'): MUST NOT propose '\x00' outside 'x'..'z'!
-	nulLowerTable := ir.FromRuneTables(&unicode.RangeTable{R16: []unicode.Range16{
+	nulLowerTable := mustFromRuneTables(t, &unicode.RangeTable{R16: []unicode.Range16{
 		{Lo: 0, Hi: 0, Stride: 1},
 		{Lo: 'a', Hi: 'z', Stride: 1},
 	}})
-	xyzOnlyTable := ir.FromRuneTables(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 'x', Hi: 'z', Stride: 1}}})
+	xyzOnlyTable := mustFromRuneTables(t, &unicode.RangeTable{R16: []unicode.Range16{{Lo: 'x', Hi: 'z', Stride: 1}}})
 	resOOBRuneNeg := checkedShrinkOpts(t, Tape{
 		Events: []ir.Event{ir.RunesEvent("B"), ir.RunesEvent("B")},
 		Meta:   []EventMeta{RunesMeta(1, 1, &nulLowerTable), RunesMeta(1, 1, &xyzOnlyTable)},

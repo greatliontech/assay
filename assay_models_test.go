@@ -1989,9 +1989,9 @@ func TestGeneratorDistributionsSwarmAndMetaShrinkingModels(t *testing.T) {
 	spyMultiRTShrink.requirePass(t)
 
 	//    - AdversarialUTF8 vs ASCII vs RuneTable (stripping surrogates & >0x10FFFF, 'a'-present vs non-'a' shrink target).
-	advPool := make(map[rune]bool)
-	for _, r := range ir.AdversarialRunes() {
-		advPool[r] = true
+	advPool := make(map[rune]bool, ir.AdversarialRuneCount)
+	for i := range ir.AdversarialRuneCount {
+		advPool[ir.AdversarialRuneAt(i)] = true
 	}
 	spyAdv := newSpyTB(t, "TestAdversarialUTF8PoolBias")
 	advHits, plainHits, defStrHits := 0, 0, 0

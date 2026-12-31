@@ -6,10 +6,20 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/greatliontech/assay/internal/ir"
 )
+
+func mustFromRuneTables(t *testing.T, tables ...*unicode.RangeTable) ir.RuneAlphabet {
+	t.Helper()
+	alpha, errMsg := ir.TryFromRuneTables(tables...)
+	if errMsg != "" {
+		t.Fatalf("TryFromRuneTables: %s", errMsg)
+	}
+	return alpha
+}
 
 // Universal candidate, span-tree, four-tier shrink-order, discard-taint,
 // budget, determinism, and fixpoint auditor plus Choice-IR ReplayCursor fixture

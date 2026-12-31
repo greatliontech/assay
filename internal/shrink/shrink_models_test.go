@@ -1321,7 +1321,7 @@ func TestShrinkSpanCollectionHeterogeneousAndOpenPrefixes(t *testing.T) {
 	}
 
 	zyxR := ir.CustomRuneAlphabet("zyx")
-	nulToZR := ir.FromRuneTables(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 0, Hi: 'Z', Stride: 1}}})
+	nulToZR := mustFromRuneTables(t, &unicode.RangeTable{R16: []unicode.Range16{{Lo: 0, Hi: 'Z', Stride: 1}}})
 	depRunesOOBInit := recordTape(func(r *recReplay) {
 		r.push(ir.SpanCollection, "", EventMeta{})
 		r.push(ir.SpanElement, "", EventMeta{})
@@ -3062,7 +3062,7 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 	// 5c. UTF8 (target 'a') intersected with interval RuneTable('A'..'Z') (where 'Z' is closest to 'a'!)
 	//     MUST shrink ("AA", "AA") -> ("ZZ", "ZZ") unconstrained and -> ("MM", "MM") under r <= 'M'.
 	u8First := ir.UTF8Alphabet()
-	upperTable := ir.FromRuneTables(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 'A', Hi: 'Z', Stride: 1}}})
+	upperTable := mustFromRuneTables(t, &unicode.RangeTable{R16: []unicode.Range16{{Lo: 'A', Hi: 'Z', Stride: 1}}})
 	upperInit := recordTape(func(r *recReplay) {
 		_ = r.Runes(2, 2, &u8First)
 		_ = r.Runes(2, 2, &upperTable)
@@ -3099,7 +3099,7 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 	//     - from ("\u0105\u0105", "\u0105\u0105") (positive side, dist 164, key 327) under runeOrderKey >= 62
 	//       mirrors across 'a' into negative spans {'0'..'2'} U {'A'..'C'} (>= 2 disjoint spans < 'a') and
 	//       binary-searches across both spans to ("BB", "BB") (dist 31, key 62).
-	straddleTable := ir.FromRuneTables(&unicode.RangeTable{R16: []unicode.Range16{
+	straddleTable := mustFromRuneTables(t, &unicode.RangeTable{R16: []unicode.Range16{
 		{Lo: '0', Hi: '2', Stride: 1},
 		{Lo: 'A', Hi: 'C', Stride: 1},
 		{Lo: 'x', Hi: 'z', Stride: 1},
@@ -3269,7 +3269,7 @@ func TestShrinkCoupledDrawsPasses(t *testing.T) {
 	//       and binary-search midpoint ('y') without panicking on Spans(), continuing to "ww",
 	//     - Custom ("zyxm") -> Interval (UTF8 x UTF8, 1.1M scalar values) re-dispatching to O(log |UTF8|)
 	//       interval binary search down to "dd" without materializing 1.1M runes in reorderCustomRuneAlpha.
-	xyzTable := ir.FromRuneTables(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 'x', Hi: 'z', Stride: 1}}})
+	xyzTable := mustFromRuneTables(t, &unicode.RangeTable{R16: []unicode.Range16{{Lo: 'x', Hi: 'z', Stride: 1}}})
 	wxyzCustom := ir.CustomRuneAlphabet("zyxw")
 	intToCustProg := func(r *recReplay, forbidX bool) bool {
 		s0 := r.Runes(2, 2, &u8First)

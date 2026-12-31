@@ -710,16 +710,6 @@ func TestTryFromRuneTablesAndParseASCIIUint64FaultMatrix(t *testing.T) {
 			if !reflect.DeepEqual(alpha, RuneAlphabet{}) {
 				t.Fatalf("TryFromRuneTables returned non-zero alphabet on error: %+v", alpha)
 			}
-			func() {
-				defer func() {
-					rec := recover()
-					wantPanic := "assay/ir: " + tc.wantSuffix
-					if rec != wantPanic {
-						t.Fatalf("FromRuneTables panic = %v, want %q", rec, wantPanic)
-					}
-				}()
-				_ = FromRuneTables(tc.tables...)
-			}()
 		})
 	}
 
@@ -755,30 +745,6 @@ func TestTryFromRuneTablesAndParseASCIIUint64FaultMatrix(t *testing.T) {
 	for _, bad := range badUintInputs {
 		if got, ok := ParseASCIIUint64(bad); ok || got != 0 {
 			t.Fatalf("ParseASCIIUint64(%q) = (%d, %v), want (0, false)", bad, got, ok)
-		}
-	}
-
-	// Paired valid controls and empty/all-zero refusal controls for ClampChoiceArm.
-	validClampControls := []struct {
-		raw     uint64
-		weights []uint32
-		want    uint64
-	}{
-		{raw: 0, weights: []uint32{1, 0, 0}, want: 0},
-		{raw: 0, weights: []uint32{0, 0, 1}, want: 2},
-		{raw: 3, weights: []uint32{0, 1, 0, 0, 5}, want: 1},
-		{raw: ^uint64(0), weights: []uint32{0, 1, 0, 0, 5}, want: 4},
-	}
-	for _, vc := range validClampControls {
-		if got, ok := ClampChoiceArm(vc.raw, vc.weights); !ok || got != vc.want {
-			t.Fatalf("valid ClampChoiceArm(%d, %v) = (%d, %v), want (%d, true)", vc.raw, vc.weights, got, ok, vc.want)
-		}
-	}
-	for _, badWeights := range [][]uint32{nil, {}, {0}, {0, 0, 0}} {
-		for _, raw := range []uint64{0, 1, 2, ^uint64(0)} {
-			if got, ok := ClampChoiceArm(raw, badWeights); ok || got != 0 {
-				t.Fatalf("ClampChoiceArm(%d, %v) = (%d, %v), want (0, false)", raw, badWeights, got, ok)
-			}
 		}
 	}
 }
@@ -835,5 +801,96 @@ func TestRuneRangeAlphabetFaultMatrix(t *testing.T) {
 			}()
 			_ = RuneRangeAlphabet(tc.lo, tc.hi)
 		})
+	}
+}
+
+func TestFloatBitsRankAndClampFaultMatrix(t *testing.T) {
+	// Paired valid controls across 32-bit and 64-bit widths.
+	max32, _ := FloatMaxRank(32, 0)
+	max64, _ := FloatMaxRank(64, 0)
+	posZ32, _ := FloatPosZeroRank(32, 0)
+	posZ64, _ := FloatPosZeroRank(64, 0)
+	if r, ok := FloatBitsToRank(32, 0, 0); !ok || r != posZ32 {
+		t.Fatalf("valid FloatBitsToRank(32, 0, 0) = (%d, %v), want (%d, true)", r, ok, posZ32)
+	}
+	if r, ok := FloatBitsToRank(64, 0, 0); !ok || r != posZ64 {
+		t.Fatalf("valid FloatBitsToRank(64, 0, 0) = (%d, %v), want (%d, true)", r, ok, posZ64)
+	}
+	if u, ok := RankToFloatBits(32, max32, 0); !ok || u != uint64(f32MaxFinite) {
+		t.Fatalf("valid RankToFloatBits(32, max32, 0) = (0x%x, %v), want (0x%x, true)", u, ok, f32MaxFinite)
+	}
+	if u, ok := RankToFloatBits(64, max64, 0); !ok || u != f64MaxFinite {
+		t.Fatalf("valid RankToFloatBits(64, max64, 0) = (0x%x, %v), want (0x%x, true)", u, ok, f64MaxFinite)
+	}
+	if r, ok := ClampFloatBitsToRank(32, 0, 0, max32, 0); !ok || r != posZ32 {
+		t.Fatalf("valid ClampFloatBitsToRank(32) = (%d, %v), want (%d, true)", r, ok, posZ32)
+	}
+	if r, ok := ClampFloatBitsToRank(64, 0, 0, max64, 0); !ok || r != posZ64 {
+		t.Fatalf("valid ClampFloatBitsToRank(64) = (%d, %v), want (%d, true)", r, ok, posZ64)
+	}
+
+	// Unsupported widths rejected across all three width-unified helpers.
+	for _, badBits := range []uint8{0, 8, 16, 31, 33, 63, 65, 128, 255} {
+		if r, ok := FloatBitsToRank(badBits, 0, 0); ok || r != 0 {
+			t.Fatalf("FloatBitsToRank(bits=%d) = (%d, %v), want (0, false)", badBits, r, ok)
+		}
+		if u, ok := RankToFloatBits(badBits, 0, 0); ok || u != 0 {
+			t.Fatalf("RankToFloatBits(bits=%d) = (0x%x, %v), want (0, false)", badBits, u, ok)
+		}
+		if r, ok := ClampFloatBitsToRank(badBits, 0, 0, 0, 0); ok || r != 0 {
+			t.Fatalf("ClampFloatBitsToRank(bits=%d) = (%d, %v), want (0, false)", badBits, r, ok)
+		}
+	}
+
+	// Disallowed IEEE-754 classes rejected by FloatBitsToRank at both widths.
+	disallowedBits := []struct {
+		name  string
+		bits  uint8
+		raw   uint64
+		flags FloatFlags
+	}{
+		{"f32_nan_no_flag", 32, uint64(CanonicalNaN32Bits), FloatSubnormal | FloatInf},
+		{"f32_snan_no_flag", 32, 0x7f800001, 0},
+		{"f32_pos_inf_no_flag", 32, uint64(f32PosInfBits), FloatSubnormal | FloatNaN},
+		{"f32_neg_inf_no_flag", 32, uint64(f32SignBit | f32PosInfBits), FloatSubnormal | FloatNaN},
+		{"f32_pos_sub_no_flag", 32, 1, FloatInf | FloatNaN},
+		{"f32_neg_sub_no_flag", 32, uint64(f32SignBit | f32MantMask), FloatInf | FloatNaN},
+		{"f64_nan_no_flag", 64, CanonicalNaN64Bits, FloatSubnormal | FloatInf},
+		{"f64_snan_no_flag", 64, 0x7ff0000000000001, 0},
+		{"f64_pos_inf_no_flag", 64, f64PosInfBits, FloatSubnormal | FloatNaN},
+		{"f64_neg_inf_no_flag", 64, f64SignBit | f64PosInfBits, FloatSubnormal | FloatNaN},
+		{"f64_pos_sub_no_flag", 64, 1, FloatInf | FloatNaN},
+		{"f64_neg_sub_no_flag", 64, f64SignBit | f64MantMask, FloatInf | FloatNaN},
+	}
+	for _, tc := range disallowedBits {
+		if r, ok := FloatBitsToRank(tc.bits, tc.raw, tc.flags); ok || r != 0 {
+			t.Fatalf("%s: FloatBitsToRank(%d, 0x%x, %d) = (%d, %v), want (0, false)",
+				tc.name, tc.bits, tc.raw, tc.flags, r, ok)
+		}
+	}
+
+	// Out-of-domain ranks and ClampFloatBitsToRank domain faults rejected across all flag sets.
+	for _, bits := range []uint8{32, 64} {
+		for _, flags := range []FloatFlags{0, FloatSubnormal, FloatInf, FloatNaN, FloatSubnormal | FloatInf | FloatNaN} {
+			spaceMax, _ := FloatMaxRank(bits, flags)
+			for _, badRank := range []uint64{spaceMax + 1, spaceMax + 100, math.MaxUint64} {
+				if u, ok := RankToFloatBits(bits, badRank, flags); ok || u != 0 {
+					t.Fatalf("RankToFloatBits(%d, %d, %d) = (0x%x, %v), want (0, false)",
+						bits, badRank, flags, u, ok)
+				}
+			}
+			if r, ok := ClampFloatBitsToRank(bits, 0, 10, 9, flags); ok || r != 0 {
+				t.Fatalf("ClampFloatBitsToRank(%d, inverted [10,9], %d) = (%d, %v), want (0, false)",
+					bits, flags, r, ok)
+			}
+			if r, ok := ClampFloatBitsToRank(bits, 0, 0, spaceMax+1, flags); ok || r != 0 {
+				t.Fatalf("ClampFloatBitsToRank(%d, maxRank=spaceMax+1, %d) = (%d, %v), want (0, false)",
+					bits, flags, r, ok)
+			}
+			if r, ok := ClampFloatBitsToRank(bits, 0, spaceMax+1, spaceMax+1, flags); ok || r != 0 {
+				t.Fatalf("ClampFloatBitsToRank(%d, [spaceMax+1,spaceMax+1], %d) = (%d, %v), want (0, false)",
+					bits, flags, r, ok)
+			}
+		}
 	}
 }

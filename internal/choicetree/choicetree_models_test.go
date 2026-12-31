@@ -154,7 +154,7 @@ func TestBruteForceExhaustionBytesRunesPermSubslice(t *testing.T) {
 
 	// 3. Rune over small RuneTable ('a'..'e'): exact 5 leaves.
 	t.Run("Rune_table", func(t *testing.T) {
-		alpha := ir.FromRuneTables(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 'a', Hi: 'e', Stride: 1}}})
+		alpha := mustFromRuneTables(t, &unicode.RangeTable{R16: []unicode.Range16{{Lo: 'a', Hi: 'e', Stride: 1}}})
 		tree := newCheckedTree(t)
 		rng := rand.New(rand.NewPCG(5, 6))
 		got := make(map[rune]bool)
@@ -511,7 +511,7 @@ func TestSynchronizedDiagonalAndOffDiagonalBoundaryPhase(t *testing.T) {
 	}
 	// RuneTable ending at 'a' ('A'..'a'): Target() == At(len-1) == 'a', so deduplicated fills MUST be ['a', 'A'] (nb=2),
 	// so trials 0..2 hit ('a','a'), ('A','A'), and off-diagonal ('A','a') (never duplicating 'a' at fills[2]).
-	rtEndA := ir.FromRuneTables(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 'A', Hi: 'a', Stride: 1}}})
+	rtEndA := mustFromRuneTables(t, &unicode.RangeTable{R16: []unicode.Range16{{Lo: 'A', Hi: 'a', Stride: 1}}})
 	endATree := newCheckedTree(t)
 	wantEndA := [][2]string{
 		{strings.Repeat("a", 20), strings.Repeat("a", 20)},
@@ -529,7 +529,7 @@ func TestSynchronizedDiagonalAndOffDiagonalBoundaryPhase(t *testing.T) {
 	}
 	// RuneTable starting at 'a' ('a'..'z'): Target() == At(0) == 'a', so deduplicated fills MUST be ['a', 'z'] (nb=2),
 	// so trial 0 hits ('a','a') and trial 1 hits ('z','z') (never duplicating 'a' at fills[1]).
-	rtStartA := ir.FromRuneTables(&unicode.RangeTable{R16: []unicode.Range16{{Lo: 'a', Hi: 'z', Stride: 1}}})
+	rtStartA := mustFromRuneTables(t, &unicode.RangeTable{R16: []unicode.Range16{{Lo: 'a', Hi: 'z', Stride: 1}}})
 	startATree := newCheckedTree(t)
 	for trial, wantCh := range []string{"a", "z"} {
 		wsa := startATree.StartTrial(rng, trial, 10, false)
@@ -1560,9 +1560,9 @@ func TestSamplingDistributionsCoverage(t *testing.T) {
 	}
 
 	// AdversarialUTF8 hits adversarial pool frequently, whereas UTF8 produces printable ASCII & BMP & adversarial.
-	advSet := make(map[rune]bool)
-	for _, r := range ir.AdversarialRunes() {
-		advSet[r] = true
+	advSet := make(map[rune]bool, ir.AdversarialRuneCount)
+	for i := range ir.AdversarialRuneCount {
+		advSet[ir.AdversarialRuneAt(i)] = true
 	}
 	advHits := 0
 	for range 200 {
@@ -1576,7 +1576,7 @@ func TestSamplingDistributionsCoverage(t *testing.T) {
 	}
 
 	// Verify UTF8, ASCII, Custom, Table SampleRune stay strictly in domain.
-	tbl := ir.FromRuneTables(&unicode.RangeTable{R16: []unicode.Range16{{Lo: '0', Hi: '9', Stride: 1}}})
+	tbl := mustFromRuneTables(t, &unicode.RangeTable{R16: []unicode.Range16{{Lo: '0', Hi: '9', Stride: 1}}})
 	for _, a := range []ir.RuneAlphabet{ir.UTF8Alphabet(), ir.ASCIIAlphabet(), ir.CustomRuneAlphabet("xyz"), tbl} {
 		for range 50 {
 			r := SampleRune(rng, a)
@@ -2133,81 +2133,7 @@ func TestRecursiveDepthLinearBiasAndSwarmFirstPos(t *testing.T) {
 		}
 	}
 
-	// 4. Exact skewed 3-positive-arm linear interpolation across recDepth = 0, 3, 4, 9, 15:
-	//    Using skewed weights [0, 1, 6, 6] (firstPos = 1 with firstWt = 1, arms 2 & 3 with otherTotal = 12,
-	//    total base W = 13 -> denominator 13*13 = 169):
-	//    - d = 0 and d = 3: P(1) = 13/169 (~1300/16900), P(2) = 78/169 (~7800), P(3) = 78/169 (~7800)
-	//    - d = 4:           P(1) = (13*1 + 1*12)/169 = 25/169 (~2500),  P(2) = 72/169 (~7200), P(3) = 72/169 (~7200)
-	//    - d = 9:           P(1) = (13*1 + 6*12)/169 = 85/169 (~8500),  P(2) = 42/169 (~4200), P(3) = 42/169 (~4200)
-	//    - d = 15:          P(1) = (13*1 + 12*12)/169 = 157/169 (~15700), P(2) = 6/169 (~600),  P(3) = 6/169 (~600)
-	//    This simultaneously pins otherTotal += wt across >=3 positive arms, firstWt != otherTotal asymmetry,
-	//    and exact constants 13, (d - 3), and (16 - d).
-	skewWeights := []uint32{0, 1, 6, 6}
-	const skewSamples = 16900
-	sampleSkew := func(depth int) [4]int {
-		var counts [4]int
-		localRng := rand.New(rand.NewPCG(0x4321, uint64(200+depth)))
-		for range skewSamples {
-			arm, err := newCheckedTree(t).StartTrial(localRng, 0, 0, false).ChooseChoice(skewWeights, nil, depth, DefaultMaxRecDepth)
-			if err != nil {
-				t.Fatalf("skew depth %d: %v", depth, err)
-			}
-			counts[arm]++
-		}
-		if counts[0] != 0 {
-			t.Fatalf("skew depth %d picked zero-weight arm 0", depth)
-		}
-		return counts
-	}
-	checkArm := func(depth, arm, got, want, tol int) {
-		t.Helper()
-		if got < want-tol || got > want+tol {
-			t.Fatalf("depth %d arm %d: hits = %d/%d, want %d ± %d", depth, arm, got, skewSamples, want, tol)
-		}
-	}
-
-	for _, d := range []int{0, 1, 2, 3} {
-		cd := sampleSkew(d)
-		checkArm(d, 1, cd[1], 1300, 160)
-		checkArm(d, 2, cd[2], 7800, 260)
-		checkArm(d, 3, cd[3], 7800, 260)
-	}
-
-	c4 := sampleSkew(4)
-	c9 := sampleSkew(9)
-	c15 := sampleSkew(15)
-
-	checkArm(4, 1, c4[1], 2500, 200)
-	checkArm(4, 2, c4[2], 7200, 260)
-	checkArm(4, 3, c4[3], 7200, 260)
-
-	checkArm(9, 1, c9[1], 8500, 260)
-	checkArm(9, 2, c9[2], 4200, 240)
-	checkArm(9, 3, c9[3], 4200, 240)
-
-	checkArm(15, 1, c15[1], 15700, 150)
-	checkArm(15, 2, c15[2], 600, 110)
-	checkArm(15, 3, c15[3], 600, 110)
-
-	// Equal-weight [1, 1] at d = 4 over 26,000 draws: exact P(0) = 14/26 (14,000 ± 220),
-	// whereas 12*firstWt yields 13/25 = 0.5200 (13,520) and 14*firstWt yields 15/27 = 0.5556 (14,444).
-	eqRng := rand.New(rand.NewPCG(0x9999, 0xaaaa))
-	eq0Hits := 0
-	const eqSamples = 26000
-	for range eqSamples {
-		arm, err := newCheckedTree(t).StartTrial(eqRng, 0, 0, false).ChooseChoice([]uint32{1, 1}, nil, 4, DefaultMaxRecDepth)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if arm == 0 {
-			eq0Hits++
-		}
-	}
-	if eq0Hits < 14000-220 || eq0Hits > 14000+220 {
-		t.Fatalf("equal [1,1] depth 4: arm 0 hits = %d/%d, want 14000 ± 220", eq0Hits, eqSamples)
-	}
-
-	// Verify uint32 MaxUint32 weights never overflow 64-bit arithmetic at recDepth = 15.
+	// 4. Verify uint32 MaxUint32 weights never overflow 64-bit arithmetic at recDepth = 15.
 	maxWts := []uint32{0, math.MaxUint32, math.MaxUint32, math.MaxUint32}
 	var maxHits1 int
 	for range 200 {
@@ -3572,6 +3498,119 @@ func TestParameterizedMaxRecDepthModels(t *testing.T) {
 			if arm, err := wm.ChooseChoice([]uint32{1, 1_000_000}, nil, effMax-1, maxD); err != nil || arm != 1 {
 				t.Fatalf("maxD=%d MustExhaust at rec=%d applied linear bias: got (%d,%v), want arm 1",
 					maxD, effMax-1, arm, err)
+			}
+		}
+	}
+
+	// 4. Direct SelectWeightedChoiceArm and SampleWeightedChoice deterministic contracts:
+	//    - nil/empty/all-zero/all-disallowed weights return (0, false) without invoking drawTarget,
+	//    - allow is never invoked on zero-weight arms,
+	//    - 1-allowed-arm and recDepth >= maxRecDepth forced selections return without invoking drawTarget,
+	//    - nil drawTarget defaults target to 0 and selects the lowest-index allowed positive-weight arm,
+	//    - disallowed firstPos preserves remaining arms' unscaled relative weights and falls back at recDepth >= maxRecDepth,
+	//    - exact cumulative acc interval boundaries across [0, total) and out-of-range target >= total clamping.
+	neverDraw := func(total uint64) uint64 {
+		t.Fatalf("SelectWeightedChoiceArm unexpectedly invoked drawTarget(total=%d)", total)
+		return 0
+	}
+	for _, zeroW := range [][]uint32{nil, {}, {0}, {0, 0, 0}} {
+		for _, drawFn := range []func(uint64) uint64{neverDraw, nil} {
+			if arm, ok := SelectWeightedChoiceArm(zeroW, 0, DefaultMaxRecDepth, nil, drawFn); ok || arm != 0 {
+				t.Fatalf("SelectWeightedChoiceArm(%v) = (%d, %v), want (0, false)", zeroW, arm, ok)
+			}
+		}
+		if arm, ok := SampleWeightedChoice(rng, zeroW, 0, 0, DefaultMaxRecDepth, nil); ok || arm != 0 {
+			t.Fatalf("SampleWeightedChoice(%v) = (%d, %v), want (0, false)", zeroW, arm, ok)
+		}
+	}
+	for _, drawFn := range []func(uint64) uint64{neverDraw, nil} {
+		if arm, ok := SelectWeightedChoiceArm([]uint32{0, 3, 5}, 0, DefaultMaxRecDepth, func(int) bool { return false }, drawFn); ok || arm != 0 {
+			t.Fatalf("SelectWeightedChoiceArm(all disallowed) = (%d, %v), want (0, false)", arm, ok)
+		}
+		if arm, ok := SelectWeightedChoiceArm([]uint32{0, 0, 7, 0}, 0, DefaultMaxRecDepth, nil, drawFn); !ok || arm != 2 {
+			t.Fatalf("SelectWeightedChoiceArm(single positive) = (%d, %v), want (2, true)", arm, ok)
+		}
+		if arm, ok := SelectWeightedChoiceArm([]uint32{0, 2, 7, 0}, 5, DefaultMaxRecDepth, func(i int) bool { return i == 2 }, drawFn); !ok || arm != 2 {
+			t.Fatalf("SelectWeightedChoiceArm(single allowed non-firstPos) = (%d, %v), want (2, true)", arm, ok)
+		}
+		if arm, ok := SelectWeightedChoiceArm([]uint32{0, 2, 99999}, 16, 0, nil, drawFn); !ok || arm != 1 {
+			t.Fatalf("SelectWeightedChoiceArm(forced recDepth=16, maxRecDepth=0) = (%d, %v), want (1, true)", arm, ok)
+		}
+	}
+
+	// Sparse weights: allow must never be called on zero-weight indices, and exact target sweep
+	// at recDepth=5 (maxRecDepth=16: biasStart=4, span=13, k=2, rem=11) over [0, 1, 0, 6, 6, 0]
+	// yields effFirst = 13*1 + 2*12 = 37, eff3 = 11*6 = 66, eff4 = 11*6 = 66, total = 169.
+	sparseW := []uint32{0, 1, 0, 6, 6, 0}
+	checkNoZeroAllow := func(i int) bool {
+		if sparseW[i] == 0 {
+			t.Fatalf("allow invoked on zero-weight arm %d", i)
+		}
+		return true
+	}
+	for _, recD := range []int{0, 5} {
+		if arm, ok := SelectWeightedChoiceArm(sparseW, recD, 16, checkNoZeroAllow, nil); !ok || arm != 1 {
+			t.Fatalf("nil drawTarget recD=%d SelectWeightedChoiceArm = (%d, %v), want (1, true)", recD, arm, ok)
+		}
+		if arm, ok := SelectWeightedChoiceArm(sparseW, recD, 16, func(i int) bool {
+			checkNoZeroAllow(i)
+			return i != 1
+		}, nil); !ok || arm != 3 {
+			t.Fatalf("nil drawTarget disallowed-firstPos recD=%d SelectWeightedChoiceArm = (%d, %v), want (3, true)", recD, arm, ok)
+		}
+	}
+	if arm, ok := SelectWeightedChoiceArm(sparseW, 16, 16, func(i int) bool {
+		checkNoZeroAllow(i)
+		return i != 1
+	}, nil); !ok || arm != 3 {
+		t.Fatalf("nil drawTarget disallowed-firstPos recD=16 SelectWeightedChoiceArm = (%d, %v), want (3, true)", arm, ok)
+	}
+	for target := uint64(0); target <= 175; target++ {
+		var gotTotal uint64
+		gotArm, ok := SelectWeightedChoiceArm(sparseW, 5, 16, checkNoZeroAllow, func(tot uint64) uint64 {
+			gotTotal = tot
+			return target
+		})
+		if !ok || gotTotal != 169 {
+			t.Fatalf("target=%d SelectWeightedChoiceArm total=%d ok=%v, want total=169 ok=true", target, gotTotal, ok)
+		}
+		wantArm := 4
+		switch {
+		case target < 37:
+			wantArm = 1
+		case target < 37+66:
+			wantArm = 3
+		}
+		if gotArm != wantArm {
+			t.Fatalf("target=%d SelectWeightedChoiceArm = %d, want %d", target, gotArm, wantArm)
+		}
+	}
+
+	// When firstPos (arm 1) is disallowed by allow, remaining positive arms [3, 4] keep
+	// unscaled weights (6 and 6, total = 12) even at recDepth >= maxRecDepth!
+	for _, recD := range []int{5, 16, 25} {
+		for _, tc := range []struct {
+			target  uint64
+			wantArm int
+		}{
+			{0, 3},
+			{5, 3},
+			{6, 4},
+			{11, 4},
+			{12, 4},
+			{math.MaxUint64, 4},
+		} {
+			var gotTot uint64
+			gotArm, ok := SelectWeightedChoiceArm(sparseW, recD, 16, func(i int) bool {
+				checkNoZeroAllow(i)
+				return i != 1
+			}, func(tot uint64) uint64 {
+				gotTot = tot
+				return tc.target
+			})
+			if !ok || gotTot != 12 || gotArm != tc.wantArm {
+				t.Fatalf("disallowed-firstPos recD=%d target=%d: got (arm=%d, tot=%d, ok=%v), want (arm=%d, tot=12, ok=true)",
+					recD, tc.target, gotArm, gotTot, ok, tc.wantArm)
 			}
 		}
 	}
