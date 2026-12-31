@@ -111,10 +111,14 @@ func assertAssayPanics(t *testing.T, name string, fn func(), wantSubs ...string)
 
 func TestLawConstructorNilPanicPreconditionMatrix(t *testing.T) {
 	intGen := assay.Range(0, 10)
+	u64Gen := assay.Int[uint64]()
 	var nilGen *assay.Gen[int]
+	var nilU64Gen *assay.Gen[uint64]
 
 	intDiff := law.Equal[int]()
+	u64Diff := law.Equal[uint64]()
 	var nilDiff law.Diff[int]
+	var nilU64Diff law.Diff[uint64]
 	errDiff := law.ErrPresence()
 	var nilErrDiff law.ErrDiff
 
@@ -127,19 +131,51 @@ func TestLawConstructorNilPanicPreconditionMatrix(t *testing.T) {
 		DecodePrefix: func(b []byte) (int, int, error) { return int(b[0]), 1, nil },
 	}
 	goodCmp := func(a, b int) int { return a - b }
-	goodUnary := func(x int) int { return x }
-	goodBin := func(a, b int) int { return a + b }
-	goodOracle := func(x int) (int, error) { return x, nil }
+	goodUnary := law.Pure(func(x int) int { return x })
+	goodBin := law.Pure2(func(a, b int) int { return a + b })
+	goodOracle := law.PureErr(func(x int) (int, error) { return x, nil })
 
-	// SliceDiff
+	// SliceDiff & MapDiff
 	assertLawPanics(t, "SliceDiff(nil)", func() {
 		law.SliceDiff[int](nil)
 	}, "SliceDiff requires non-nil Diff")
+	assertLawPanics(t, "MapDiff(nil)", func() {
+		law.MapDiff[string, int](nil)
+	}, "MapDiff requires non-nil Diff")
 
-	// ErrClass
+	// ErrIs & ErrClass
+	wantErr := errors.New("invalid int")
+	assertLawPanics(t, "ErrIs(nil)", func() {
+		law.ErrIs(nil)
+	}, "ErrIs requires non-nil sentinel targets")
+	assertLawPanics(t, "ErrIs(wantErr, nil)", func() {
+		law.ErrIs(wantErr, nil)
+	}, "ErrIs requires non-nil sentinel targets")
 	assertLawPanics(t, "ErrClass(nil)", func() {
 		law.ErrClass[int](nil)
 	}, "ErrClass requires non-nil classify")
+
+	// Pure, Pure2, PureErr
+	assertLawPanics(t, "Pure(nil)", func() {
+		law.Pure[int, int](nil)
+	}, "Pure requires non-nil fn callback")
+	assertLawPanics(t, "Pure2(nil)", func() {
+		law.Pure2[int, int, int](nil)
+	}, "Pure2 requires non-nil fn callback")
+	assertLawPanics(t, "PureErr(nil)", func() {
+		law.PureErr[int, int](nil)
+	}, "PureErr requires non-nil fn callback")
+
+	// PureFault
+	assertLawPanics(t, "PureFault empty name", func() {
+		law.PureFault("", wantErr, func(v int) int { return v })
+	}, "PureFault requires non-empty valid UTF-8 name")
+	assertLawPanics(t, "PureFault invalid UTF-8 name", func() {
+		law.PureFault("bad-\xff-utf8", wantErr, func(v int) int { return v })
+	}, "PureFault requires non-empty valid UTF-8 name")
+	assertLawPanics(t, "PureFault nil apply", func() {
+		law.PureFault[int, error]("neg", wantErr, nil)
+	}, "PureFault requires non-nil apply callback")
 
 	// RoundTrip
 	assertLawPanics(t, "RoundTrip nil gen", func() {
@@ -155,7 +191,7 @@ func TestLawConstructorNilPanicPreconditionMatrix(t *testing.T) {
 		law.RoundTrip(intGen, goodCodec, nilDiff)
 	}, "RoundTrip requires non-nil Diff")
 
-	// BijectionRoundTrip
+	// BijectionRoundTrip & BijectionCanonical
 	goodBijection := law.Bijection[int, uint64]{
 		Forward: func(v int) (uint64, error) { return uint64(v), nil },
 		Reverse: func(u uint64) (int, error) { return int(u), nil },
@@ -172,6 +208,25 @@ func TestLawConstructorNilPanicPreconditionMatrix(t *testing.T) {
 	assertLawPanics(t, "BijectionRoundTrip nil Diff", func() {
 		law.BijectionRoundTrip(intGen, goodBijection, nilDiff)
 	}, "BijectionRoundTrip requires non-nil Diff")
+
+	assertLawPanics(t, "BijectionCanonical nil genA", func() {
+		law.BijectionCanonical(nilGen, u64Gen, goodBijection, intDiff, u64Diff)
+	}, "BijectionCanonical requires non-nil *assay.Gen")
+	assertLawPanics(t, "BijectionCanonical nil genB", func() {
+		law.BijectionCanonical(intGen, nilU64Gen, goodBijection, intDiff, u64Diff)
+	}, "BijectionCanonical requires non-nil *assay.Gen")
+	assertLawPanics(t, "BijectionCanonical nil Forward", func() {
+		law.BijectionCanonical(intGen, u64Gen, law.Bijection[int, uint64]{Reverse: goodBijection.Reverse}, intDiff, u64Diff)
+	}, "BijectionCanonical requires non-nil Bijection.Forward")
+	assertLawPanics(t, "BijectionCanonical nil Reverse", func() {
+		law.BijectionCanonical(intGen, u64Gen, law.Bijection[int, uint64]{Forward: goodBijection.Forward}, intDiff, u64Diff)
+	}, "BijectionCanonical requires non-nil Bijection.Reverse")
+	assertLawPanics(t, "BijectionCanonical nil diffA", func() {
+		law.BijectionCanonical(intGen, u64Gen, goodBijection, nilDiff, u64Diff)
+	}, "BijectionCanonical requires non-nil Diff")
+	assertLawPanics(t, "BijectionCanonical nil diffB", func() {
+		law.BijectionCanonical(intGen, u64Gen, goodBijection, intDiff, nilU64Diff)
+	}, "BijectionCanonical requires non-nil Diff")
 
 	// Canonical
 	assertLawPanics(t, "Canonical nil gen", func() {
@@ -329,18 +384,13 @@ func TestLawConstructorNilPanicPreconditionMatrix(t *testing.T) {
 	}, "JoinSemilattice requires non-nil Diff")
 
 	// SingleFault structural and baseline-distinctness preconditions
-	wantErr := errors.New("invalid int")
-	goodEvalErr := func(v int) error {
+	goodEvalErr := law.Pure(func(v int) error {
 		if v < 0 {
 			return wantErr
 		}
 		return nil
-	}
-	goodFault := law.Fault[int, error]{
-		Name:  "negative",
-		Apply: func(_ *assay.T, _ int) int { return -1 },
-		Want:  wantErr,
-	}
+	})
+	goodFault := law.PureFault("negative", wantErr, func(int) int { return -1 })
 	goodFaults := []law.Fault[int, error]{goodFault}
 
 	assertLawPanics(t, "SingleFault nil gen", func() {
@@ -398,7 +448,7 @@ func TestLawConstructorNilPanicPreconditionMatrix(t *testing.T) {
 	assertLawPanics(t, "SingleFault empty []string Want matches nil clean under SlicesEqual", func() {
 		law.SingleFault(
 			intGen,
-			func(int) []string { return nil },
+			law.Pure(func(int) []string { return nil }),
 			nil,
 			law.SlicesEqual[string](),
 			[]law.Fault[int, []string]{
@@ -409,7 +459,7 @@ func TestLawConstructorNilPanicPreconditionMatrix(t *testing.T) {
 	assertLawPanics(t, "SingleFault empty []string Want matches nil clean under SliceDiff", func() {
 		law.SingleFault(
 			intGen,
-			func(int) []string { return nil },
+			law.Pure(func(int) []string { return nil }),
 			nil,
 			law.SliceDiff(law.Equal[string]()),
 			[]law.Fault[int, []string]{
@@ -420,7 +470,7 @@ func TestLawConstructorNilPanicPreconditionMatrix(t *testing.T) {
 	assertLawPanics(t, "SingleFault bool Want matches clean true", func() {
 		law.SingleFault(
 			intGen,
-			func(v int) bool { return v >= 0 },
+			law.Pure(func(v int) bool { return v >= 0 }),
 			true,
 			law.Equal[bool](),
 			[]law.Fault[int, bool]{
@@ -474,6 +524,287 @@ func TestLawConstructorNilPanicPreconditionMatrix(t *testing.T) {
 			{Name: "arm-1", Apply: nil, Want: wantErr},
 		})
 	}, "SingleFault requires non-nil Fault.Apply")
+}
+
+func TestPureAdaptersAndFaultBuilderValueCopyImmutability(t *testing.T) {
+	// 1. Type-inferred Pure, Pure2, and PureErr adapters.
+	u := law.Pure(func(s string) int { return len(s) })
+	b2 := law.Pure2(func(s string, n int) bool { return len(s) == n })
+	pe := law.PureErr(func(n int) (string, error) {
+		if n < 0 {
+			return "", errTestDomain
+		}
+		return "ok", nil
+	})
+	if u(nil, "assay") != 5 || !b2(nil, "assay", 5) || b2(nil, "assay", 4) {
+		t.Fatalf("Pure/Pure2 adapter output mismatch")
+	}
+	if s, err := pe(nil, 1); err != nil || s != "ok" {
+		t.Fatalf("PureErr(1) = (%q, %v), want (\"ok\", nil)", s, err)
+	}
+	if _, err := pe(nil, -1); !errors.Is(err, errTestDomain) {
+		t.Fatalf("PureErr(-1) err = %v, want errTestDomain", err)
+	}
+
+	// 2. PureFault, Fault.When, Fault.Check, and Bijection.Inverse value-copy immutability.
+	wantErr := errors.New("negated")
+	f0 := law.PureFault("negate", wantErr, func(v int) int { return -v })
+	if f0.Name != "negate" || f0.Want != wantErr || f0.Pre != nil || f0.Post != nil || f0.Apply == nil {
+		t.Fatalf("PureFault initial struct fields mismatch: %+v", f0)
+	}
+	if got := f0.Apply(nil, 9); got != -9 {
+		t.Fatalf("PureFault Apply(9) = %d, want -9", got)
+	}
+
+	f1 := f0.When(func(v int) bool { return v > 0 })
+	if f0.Pre != nil || f1.Pre == nil || !f1.Pre(3) || f1.Pre(0) || f1.Post != nil {
+		t.Fatalf("Fault.When mutated receiver or misconfigured copy: f0.Pre=%v f1.Pre=%v", f0.Pre != nil, f1.Pre != nil)
+	}
+	f1Cleared := f1.When(nil)
+	if f1.Pre == nil || f1Cleared.Pre != nil {
+		t.Fatalf("Fault.When(nil) did not clear Pre without mutating f1")
+	}
+
+	f2 := f1.Check(func(base, faulted int, got error) string {
+		if faulted != -base || got != wantErr {
+			return "bad post"
+		}
+		return ""
+	})
+	if f1.Post != nil || f2.Post == nil || f2.Pre == nil || f2.Post(4, -4, wantErr) != "" || f2.Post(4, -3, wantErr) == "" {
+		t.Fatalf("Fault.Check mutated receiver or misconfigured copy")
+	}
+	f2Cleared := (&f2).Check(nil)
+	if f2.Post == nil || f2Cleared.Post != nil || f2Cleared.Pre == nil {
+		t.Fatalf("(*Fault).Check(nil) did not clear Post without mutating f2")
+	}
+
+	bij := law.Bijection[int, string]{
+		Forward: func(n int) (string, error) {
+			if n == 1 {
+				return "one", nil
+			}
+			return "", errTestEncode
+		},
+		Reverse: func(s string) (int, error) {
+			if s == "one" {
+				return 1, nil
+			}
+			return 0, errTestDecode
+		},
+	}
+	inv := bij.Inverse()
+	if got, err := inv.Forward("one"); err != nil || got != 1 {
+		t.Fatalf("Bijection.Inverse Forward = (%d, %v), want (1, nil)", got, err)
+	}
+	if got, err := inv.Reverse(1); err != nil || got != "one" {
+		t.Fatalf("Bijection.Inverse Reverse = (%q, %v), want (\"one\", nil)", got, err)
+	}
+}
+
+func TestWithoutDrawsContractRefusalMatrixAcrossEvaluatorCallbacks(t *testing.T) {
+	baseTemp := t.TempDir()
+	intGen := assay.Range(1, 5)
+	intDiff := law.Equal[int]()
+	wantErr := errors.New("fault-err")
+	errDiff := law.ErrIs(wantErr)
+
+	miniDrv := assay.NewDriver([]assay.Operation[int, *int]{
+		assay.Op("Inc", func(m *int) { *m++ }, func(_ *assay.T, s *int) { *s++ }),
+	}, assay.WithSteps(1, 2))
+
+	forbiddenActions := []struct {
+		name string
+		act  func(*assay.T)
+		want string
+	}{
+		{
+			name: "GenDraw",
+			act: func(at *assay.T) {
+				_ = assay.Bool().Draw(at, "illegal_draw")
+			},
+			want: "WithoutDraws",
+		},
+		{
+			name: "Discard",
+			act: func(at *assay.T) {
+				at.Discard("illegal-discard")
+			},
+			want: "WithoutDraws",
+		},
+		{
+			name: "DriverRun",
+			act: func(at *assay.T) {
+				m, s := 0, 0
+				miniDrv.Run(at, &m, &s)
+			},
+			want: "WithoutDraws",
+		},
+	}
+
+	for _, fa := range forbiddenActions {
+		sites := []struct {
+			name string
+			prop func(*assay.T)
+		}{
+			{
+				name: "Differential_SUT",
+				prop: law.Differential(intGen, func(at *assay.T, x int) int {
+					fa.act(at)
+					return x
+				}, law.Pure(func(x int) int { return x }), intDiff),
+			},
+			{
+				name: "Differential_Ref",
+				prop: law.Differential(intGen, law.Pure(func(x int) int { return x }), func(at *assay.T, x int) int {
+					fa.act(at)
+					return x
+				}, intDiff),
+			},
+			{
+				name: "DifferentialErr_SUT",
+				prop: law.DifferentialErr(intGen, func(at *assay.T, x int) (int, error) {
+					fa.act(at)
+					return x, nil
+				}, law.PureErr(func(x int) (int, error) { return x, nil }), intDiff, errDiff),
+			},
+			{
+				name: "DifferentialErr_Ref",
+				prop: law.DifferentialErr(intGen, law.PureErr(func(x int) (int, error) { return x, nil }), func(at *assay.T, x int) (int, error) {
+					fa.act(at)
+					return x, nil
+				}, intDiff, errDiff),
+			},
+			{
+				name: "Idempotent_Fn",
+				prop: law.Idempotent(intGen, func(at *assay.T, x int) int {
+					fa.act(at)
+					return x
+				}, intDiff),
+			},
+			{
+				name: "Commutative_Op",
+				prop: law.Commutative(intGen, func(at *assay.T, a, b int) int {
+					fa.act(at)
+					return a + b
+				}, intDiff),
+			},
+			{
+				name: "Associative_Op",
+				prop: law.Associative(intGen, func(at *assay.T, a, b int) int {
+					fa.act(at)
+					return a + b
+				}, intDiff),
+			},
+			{
+				name: "JoinSemilattice_Join",
+				prop: law.JoinSemilattice(intGen, func(at *assay.T, a, b int) int {
+					fa.act(at)
+					return max(a, b)
+				}, intDiff),
+			},
+			{
+				name: "SingleFault_BaselineEval",
+				prop: law.SingleFault(intGen, func(at *assay.T, v int) error {
+					fa.act(at)
+					if v < 0 {
+						return wantErr
+					}
+					return nil
+				}, nil, errDiff, []law.Fault[int, error]{
+					law.PureFault("neg", wantErr, func(v int) int { return -v }),
+				}),
+			},
+			{
+				name: "SingleFault_FaultedEval",
+				prop: law.SingleFault(intGen, func(at *assay.T, v int) error {
+					if v < 0 {
+						fa.act(at)
+						return wantErr
+					}
+					return nil
+				}, nil, errDiff, []law.Fault[int, error]{
+					law.PureFault("neg", wantErr, func(v int) int { return -v }),
+				}),
+			},
+			{
+				name: "SingleFault_FaultPost",
+				prop: func() func(*assay.T) {
+					var capturedT *assay.T
+					return law.SingleFault(intGen, law.Pure(func(v int) error {
+						if v < 0 {
+							return wantErr
+						}
+						return nil
+					}), nil, errDiff, []law.Fault[int, error]{
+						{
+							Name: "neg-with-post",
+							Apply: func(at *assay.T, v int) int {
+								capturedT = at
+								return -v
+							},
+							Want: wantErr,
+							Post: func(_, _ int, _ error) string {
+								fa.act(capturedT)
+								return ""
+							},
+						},
+					})
+				}(),
+			},
+		}
+
+		for _, site := range sites {
+			caseName := site.name + "_" + fa.name
+			st, failed, panicked, diag := runIsolatedCheckStats(
+				baseTemp,
+				"WithoutDraws_"+caseName,
+				site.prop,
+				[]assay.Option{assay.WithChecks(10), assay.WithSeed(1)},
+			)
+			if !failed || panicked || st.ShrinkTrials != 0 || strings.Contains(diag, "ASSAY_REPLAY=") || !strings.Contains(diag, fa.want) {
+				t.Fatalf("%s: expected non-shrinkable WithoutDraws contract failure, got failed=%v panicked=%v stats=%+v diag=%s",
+					caseName, failed, panicked, st, diag)
+			}
+		}
+	}
+
+	// Paired positive control: Gen.Draw and conditional t.Discard inside Fault.Apply
+	// execute outside WithoutDraws and succeed cleanly.
+	applyDrawProp := law.SingleFault(
+		assay.Range(1, 10),
+		law.Pure(func(v int) error {
+			if v < 0 {
+				return wantErr
+			}
+			return nil
+		}),
+		nil,
+		errDiff,
+		[]law.Fault[int, error]{
+			{
+				Name: "draw-and-conditional-discard-in-apply",
+				Apply: func(at *assay.T, v int) int {
+					delta := assay.Range(0, 3).Draw(at, "delta")
+					if delta == 0 {
+						at.Discard("zero delta skipped in Apply")
+					}
+					return -(v + delta)
+				},
+				Want: wantErr,
+			},
+		},
+	)
+	stOK, fOK, pOK, dOK := runIsolatedCheckStats(
+		baseTemp,
+		"SingleFault_ApplyDrawsAllowed",
+		applyDrawProp,
+		[]assay.Option{assay.WithChecks(30), assay.WithSeed(7)},
+	)
+	if fOK || pOK || stOK.Checks != 30 {
+		t.Fatalf("SingleFault Apply draws/discards unexpectedly failed: failed=%v panicked=%v stats=%+v diag=%s",
+			fOK, pOK, stOK, dOK)
+	}
 }
 
 func TestPublicRunnerEntrypointTestingTScopeAndTypedNilPreconditions(t *testing.T) {

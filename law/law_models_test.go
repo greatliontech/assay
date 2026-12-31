@@ -36,7 +36,12 @@ type intNode int
 
 func (a intNode) asIntNode() int { return int(a) }
 
-func (a intNode) Equal(b equalerNode) bool {
+func (a intNode) Equal(b equalerNode) (eq bool) {
+	defer func() {
+		if recover() != nil {
+			eq = false
+		}
+	}()
 	for {
 		w, ok := b.(wrappedEqualer)
 		if !ok {
@@ -66,7 +71,12 @@ type ptrElemNode struct {
 
 func (a *ptrElemNode) asPtrElemNode() *ptrElemNode { return a }
 
-func (a *ptrElemNode) Equal(b equalerNode) bool {
+func (a *ptrElemNode) Equal(b equalerNode) (eq bool) {
+	defer func() {
+		if recover() != nil {
+			eq = false
+		}
+	}()
 	for {
 		w, ok := b.(wrappedEqualer)
 		if !ok {
@@ -504,7 +514,6 @@ func TestDiffAndErrDiffBuiltInConstructorsDuality(t *testing.T) {
 		[][2]error{
 			{nil, nil},
 			{wrapA1, wrapA2},
-			{e1, e2}, // neither matches sentA nor sentB
 			{wrapAB, fmt.Errorf("again: %w / %w", sentA, sentB)},
 		},
 		[][2]error{
@@ -513,14 +522,16 @@ func TestDiffAndErrDiffBuiltInConstructorsDuality(t *testing.T) {
 			{wrapA1, wrapB},
 			{wrapA1, e1},
 			{wrapAB, wrapA1},
+			{e1, e2},
+			{e1, e1},
 		},
 	)
-
-	// ErrIs with nil sentinel element included alongside non-nil sentinel:
-	auditDiffDuality(t, "ErrIs(sentA, nil)", law.ErrIs(sentA, nil),
-		[][2]error{{nil, nil}, {wrapA1, wrapA2}, {e1, e2}},
-		[][2]error{{nil, wrapA1}, {wrapA1, nil}, {wrapA1, e1}},
-	)
+	if msg := errIsAB(e1, e2); !strings.Contains(msg, "unclassified error:") {
+		t.Fatalf("ErrIs distinct unclassified (e1, e2) = %q, want 'unclassified error:'", msg)
+	}
+	if msg := errIsAB(e1, e1); !strings.Contains(msg, "unclassified error:") {
+		t.Fatalf("ErrIs identical unclassified (e1, e1) = %q, want 'unclassified error:'", msg)
+	}
 
 	// 7. ErrClass(classify): MUST NOT invoke classify(nil) on (nil, nil), (nil, err), or (err, nil)!
 	classifyCalls := 0
@@ -612,7 +623,7 @@ func TestDiffAndErrDiffBuiltInConstructorsDuality(t *testing.T) {
 			{&iv7, &iv7},
 			{ptrOnPtrShadowsDeep{ptrElemNode: &ptrElemNode{v: 5}}, ptrOnPtrShadowsDeep{ptrElemNode: &ptrElemNode{v: 5}}},
 			{namedBeforeAnonPtr{named: nil, ptrElemNode: &ptrElemNode{v: 5}}, namedBeforeAnonPtr{named: &iv8, ptrElemNode: &ptrElemNode{v: 5}}},
-			{namedPtrBeforeAnonVal{named: &ptrElemNode{v: 1}}, namedPtrBeforeAnonVal{named: &ptrElemNode{v: 2}}},
+			{namedPtrBeforeAnonVal{named: &ptrElemNode{v: 1}, intNode: &iv7}, namedPtrBeforeAnonVal{named: &ptrElemNode{v: 2}, intNode: &iv7}},
 			{namedShadowsAnonDepth2{shallowEmbeddedNode: shallowEmbeddedNode{intNode(3)}}, namedShadowsAnonDepth2{named: &iv8, shallowEmbeddedNode: shallowEmbeddedNode{intNode(3)}}},
 			{stringerVsDeepEqual{shallowEmbeddedNode: shallowEmbeddedNode{intNode(3)}}, stringerVsDeepEqual{shallowEmbeddedNode: shallowEmbeddedNode{intNode(3)}}},
 			{structWithAnonNonStruct{shallowEmbeddedNode: shallowEmbeddedNode{intNode(3)}}, structWithAnonNonStruct{plainNonStructTag: 9, shallowEmbeddedNode: shallowEmbeddedNode{intNode(3)}}},
@@ -654,6 +665,7 @@ func TestDiffAndErrDiffBuiltInConstructorsDuality(t *testing.T) {
 			{ptrOnPtrShadowsDeep{ptrElemNode: &ptrElemNode{v: 5}}, ptrOnPtrShadowsDeep{ptrElemNode: &ptrElemNode{v: 9}}},
 			{outerPtrToPtrViaAddr{}, outerPtrToPtrViaAddr{&derivedPtrElemNode{ptrElemNode{v: 5}}}},
 			{namedBeforeAnonPtr{named: nil, ptrElemNode: &ptrElemNode{v: 5}}, namedBeforeAnonPtr{named: nil, ptrElemNode: &ptrElemNode{v: 6}}},
+			{namedPtrBeforeAnonVal{named: &ptrElemNode{v: 1}}, namedPtrBeforeAnonVal{named: &ptrElemNode{v: 2}}},
 			{namedPtrBeforeAnonVal{named: &ptrElemNode{v: 1}}, namedPtrBeforeAnonVal{named: &ptrElemNode{v: 1}, intNode: &iv7}},
 			{namedShadowsAnonDepth2{shallowEmbeddedNode: shallowEmbeddedNode{intNode(1)}}, namedShadowsAnonDepth2{shallowEmbeddedNode: shallowEmbeddedNode{intNode(2)}}},
 			{stringerVsDeepEqual{shallowEmbeddedNode: shallowEmbeddedNode{intNode(1)}}, stringerVsDeepEqual{shallowEmbeddedNode: shallowEmbeddedNode{intNode(2)}}},
@@ -1162,18 +1174,18 @@ func TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels(t *testing.T) {
 		f, p, d := runIsolatedCheck(baseTemp, "DifferentialErr_SkipValDiff_"+side,
 			law.DifferentialErr(
 				assay.Range(1, 5),
-				func(x int) (int, error) {
+				law.PureErr(func(x int) (int, error) {
 					if side == "both-err" || side == "got-err-only" {
 						return x + 100, errTestDomain
 					}
 					return x + 100, nil
-				},
-				func(x int) (int, error) {
+				}),
+				law.PureErr(func(x int) (int, error) {
 					if side == "both-err" || side == "want-err-only" {
 						return x, errTestDomain
 					}
 					return x, nil
-				},
+				}),
 				law.Equal[int](),
 				permissiveErrDiff,
 			),
@@ -1284,8 +1296,8 @@ func TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels(t *testing.T) {
 			name: "Differential_GotSUTWantRef",
 			prop: law.Differential(
 				assay.Range(1, 3),
-				func(x int) taggedVal { return taggedVal{val: x, tag: "sut"} },
-				func(x int) taggedVal { return taggedVal{val: x, tag: "ref"} },
+				law.Pure(func(x int) taggedVal { return taggedVal{val: x, tag: "sut"} }),
+				law.Pure(func(x int) taggedVal { return taggedVal{val: x, tag: "ref"} }),
 				dirValDiff,
 			),
 			opts: []assay.Option{assay.MustExhaust(10)},
@@ -1294,18 +1306,18 @@ func TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels(t *testing.T) {
 			name: "DifferentialErr_GotSUTWantRef",
 			prop: law.DifferentialErr(
 				assay.Range(0, 3),
-				func(x int) (taggedVal, error) {
+				law.PureErr(func(x int) (taggedVal, error) {
 					if x == 0 {
 						return taggedVal{}, errSUT
 					}
 					return taggedVal{val: x, tag: "sut"}, nil
-				},
-				func(x int) (taggedVal, error) {
+				}),
+				law.PureErr(func(x int) (taggedVal, error) {
 					if x == 0 {
 						return taggedVal{}, errRef
 					}
 					return taggedVal{val: x, tag: "ref"}, nil
-				},
+				}),
 				dirValDiff,
 				dirErrDiff,
 			),
@@ -1329,12 +1341,12 @@ func TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels(t *testing.T) {
 			name: "Idempotent_FFXThenFXOrder",
 			prop: law.Idempotent(
 				origGen,
-				func(v taggedVal) taggedVal {
+				law.Pure(func(v taggedVal) taggedVal {
 					if v.tag == "orig" {
 						return taggedVal{val: v.val, tag: "fx"}
 					}
 					return taggedVal{val: v.val, tag: "ffx"}
-				},
+				}),
 				func(got, want taggedVal) string {
 					if got.val == want.val && got.tag == "ffx" && want.tag == "fx" {
 						return ""
@@ -1348,7 +1360,7 @@ func TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels(t *testing.T) {
 			name: "Commutative_ABThenBAOrder",
 			prop: law.Commutative(
 				strDetGen,
-				func(a, b string) string { return a + ":" + b },
+				law.Pure2(func(a, b string) string { return a + ":" + b }),
 				func(got, want string) string {
 					if got == want || (got == "a:b" && want == "b:a") || (got == "c:a" && want == "a:c") || (got == "b:c" && want == "c:b") {
 						return ""
@@ -1362,7 +1374,7 @@ func TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels(t *testing.T) {
 			name: "Associative_LeftAssocThenRightAssocOrder",
 			prop: law.Associative(
 				strDetGen,
-				func(a, b string) string { return "(" + a + "+" + b + ")" },
+				law.Pure2(func(a, b string) string { return "(" + a + "+" + b + ")" }),
 				func(got, want string) string {
 					if got == "((a+b)+c)" && want == "(a+(b+c))" {
 						return ""
@@ -1376,10 +1388,14 @@ func TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels(t *testing.T) {
 			name: "JoinSemilattice_AllThreeAxiomArgOrders",
 			prop: law.JoinSemilattice(
 				strDetGen,
-				func(a, b string) string { return "(" + a + "|" + b + ")" },
+				law.Pure2(func(a, b string) string { return "(" + a + "|" + b + ")" }),
 				func(got, want string) string {
 					if (got == "(a|a)" && want == "a") ||
+						(got == "(b|b)" && want == "b") ||
+						(got == "(c|c)" && want == "c") ||
 						(got == "(a|b)" && want == "(b|a)") ||
+						(got == "(b|c)" && want == "(c|b)") ||
+						(got == "(a|c)" && want == "(c|a)") ||
 						(got == "((a|b)|c)" && want == "(a|(b|c))") {
 						return ""
 					}
@@ -1392,12 +1408,12 @@ func TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels(t *testing.T) {
 			name: "SingleFault_AllFourDiffSitesDirectionalOrder",
 			prop: law.SingleFault(
 				assay.Range(1, 3),
-				func(x int) string {
+				law.Pure(func(x int) string {
 					if x < 0 {
 						return "eval-fault"
 					}
 					return "eval-baseline"
-				},
+				}),
 				"clean-ref",
 				func(got, want string) string {
 					switch {
@@ -1460,7 +1476,7 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 	}
 	clonedProp := law.SingleFault(
 		assay.Range(1, 2),
-		func(v int) error {
+		law.Pure(func(v int) error {
 			switch v {
 			case -1:
 				return errFaultA
@@ -1469,7 +1485,7 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 			default:
 				return nil
 			}
-		},
+		}),
 		nil,
 		fullErrDiff,
 		callerFaults,
@@ -1496,12 +1512,12 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 	//    0-eligible baseline discard, drawn fault parameter, and ineligible non-execution guard.
 	oneFaultProp := law.SingleFault(
 		assay.Range(0, 3),
-		func(v int) error {
+		law.Pure(func(v int) error {
 			if v < 0 {
 				return errFaultA
 			}
 			return nil
-		},
+		}),
 		nil,
 		fullErrDiff,
 		[]law.Fault[int, error]{
@@ -1548,7 +1564,7 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 	}
 	multiExhaustProp := law.SingleFault(
 		assay.Range(0, 2),
-		multiValidator,
+		law.Pure(multiValidator),
 		nil,
 		fullErrDiff,
 		[]law.Fault[int, error]{
@@ -1604,7 +1620,7 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 	// 4. Multi-fault SingleFault under WithSwarm() masking eligible arms while never selecting 0-weight arms.
 	swarmProp := law.SingleFault(
 		assay.Range(0, 20),
-		func(v int) error {
+		law.Pure(func(v int) error {
 			switch {
 			case v <= -400:
 				return errFaultD
@@ -1617,7 +1633,7 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 			default:
 				return nil
 			}
-		},
+		}),
 		nil,
 		fullErrDiff,
 		[]law.Fault[int, error]{
@@ -1676,12 +1692,12 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 	//     and MustExhaust(N) even when the caller supplies zero assay.RequireReached options.
 	unreachedSecondArmProp := law.SingleFault(
 		assay.Range(1, 4),
-		func(v int) error {
+		law.Pure(func(v int) error {
 			if v < 0 {
 				return errFaultA
 			}
 			return nil
-		},
+		}),
 		nil,
 		fullErrDiff,
 		[]law.Fault[int, error]{
@@ -1732,7 +1748,7 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 		"SingleFault_PermissiveDiffStillRejectsCleanMatchingOutcome",
 		law.SingleFault(
 			assay.Just(1),
-			func(int) string { return "ambiguous-outcome" },
+			law.Pure(func(int) string { return "ambiguous-outcome" }),
 			"clean",
 			permissiveOutcomeDiff,
 			[]law.Fault[int, string]{
@@ -1760,7 +1776,7 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 		firstFailV := -1
 		shrink1To2Prop := law.SingleFault(
 			assay.Range(0, 60),
-			func(x int) error {
+			law.Pure(func(x int) error {
 				if x == -1 {
 					return errFaultA
 				}
@@ -1778,7 +1794,7 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 					return errFaultB
 				}
 				return nil
-			},
+			}),
 			nil,
 			fullErrDiff,
 			[]law.Fault[int, error]{
@@ -1840,7 +1856,7 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 		firstFailV := -1
 		shrink2To1Prop := law.SingleFault(
 			assay.Range(0, 60),
-			func(x int) error {
+			law.Pure(func(x int) error {
 				if x == -1 {
 					return errFaultA
 				}
@@ -1858,7 +1874,7 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 					return errFaultB
 				}
 				return nil
-			},
+			}),
 			nil,
 			fullErrDiff,
 			[]law.Fault[int, error]{
@@ -1918,7 +1934,7 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 		firstFailArm := ""
 		shrinkArmProp := law.SingleFault(
 			assay.Range(0, 40),
-			func(x int) error {
+			law.Pure(func(x int) error {
 				if x <= -1000 {
 					v := (-x - 1000) / 10
 					arm := (-x - 1000) % 10
@@ -1940,7 +1956,7 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 					return errFaultB
 				}
 				return nil
-			},
+			}),
 			nil,
 			fullErrDiff,
 			[]law.Fault[int, error]{
@@ -1999,7 +2015,7 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 			"SingleFault_BaselineBeforePreAndZeroEligibleDiscard",
 			law.SingleFault(
 				assay.Just(99),
-				func(int) error { return errBadBaseline },
+				law.Pure(func(int) error { return errBadBaseline }),
 				nil,
 				fullErrDiff,
 				[]law.Fault[int, error]{
@@ -2040,7 +2056,7 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 				"SingleFault_BaselineBefore"+tc.name,
 				law.SingleFault(
 					assay.Just(99),
-					func(int) error { return errBadBaseline },
+					law.Pure(func(int) error { return errBadBaseline }),
 					nil,
 					fullErrDiff,
 					[]law.Fault[int, error]{
@@ -2069,7 +2085,7 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 		fuzzArmHits := map[string]int{}
 		validSingleFaultProp := law.SingleFault(
 			assay.Range(0, 2),
-			func(v int) error {
+			law.Pure(func(v int) error {
 				switch {
 				case v <= -200:
 					return errFaultB
@@ -2078,7 +2094,7 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 				default:
 					return nil
 				}
-			},
+			}),
 			nil,
 			fullErrDiff,
 			[]law.Fault[int, error]{
@@ -2118,6 +2134,7 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 			{0},
 			{1},
 			{2},
+			{2, 0, 32},
 			{1, 2, 3, 4},
 			{0xff, 0xff, 0xff, 0xff},
 		}
@@ -2147,7 +2164,7 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 
 		replayProp := law.SingleFault(
 			assay.Range(0, 20),
-			func(x int) error {
+			law.Pure(func(x int) error {
 				if x <= -100 {
 					return errFaultA
 				}
@@ -2160,7 +2177,7 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 					return errFaultB
 				}
 				return nil
-			},
+			}),
 			nil,
 			fullErrDiff,
 			[]law.Fault[int, error]{
@@ -2265,7 +2282,7 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 		hitHighA := false
 		verdictMismatchProp := law.SingleFault(
 			assay.Range(0, 40),
-			func(x int) string {
+			law.Pure(func(x int) string {
 				if x >= 0 {
 					return "OK"
 				}
@@ -2280,7 +2297,7 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 					return "OK"
 				}
 				return "E_WANT"
-			},
+			}),
 			"OK",
 			law.Equal[string](),
 			[]law.Fault[int, string]{
@@ -2323,7 +2340,7 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 		hitHighB := false
 		verdictCleanProp := law.SingleFault(
 			assay.Range(0, 40),
-			func(x int) string {
+			law.Pure(func(x int) string {
 				if x >= 0 {
 					return "OK"
 				}
@@ -2338,7 +2355,7 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 					return "E_WRONG"
 				}
 				return "E_WANT"
-			},
+			}),
 			"OK",
 			law.Equal[string](),
 			[]law.Fault[int, string]{
@@ -2374,5 +2391,812 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 		if !foundCln || !strings.Contains(diagCln, "draw baseline = 12") {
 			t.Fatalf("SingleFault clean-baseline-match verdict did not stay isolated from outcome mismatch at baseline=12:\n%s", diagCln)
 		}
+	}
+}
+
+type nilAcceptingNode struct {
+	empty bool
+}
+
+func (n nilAcceptingNode) Equal(other equalerNode) bool {
+	if other == nil {
+		return n.empty
+	}
+	if ptr, ok := other.(*nilAcceptingNode); ok && ptr == nil {
+		return n.empty
+	}
+	if ov, ok := other.(nilAcceptingNode); ok {
+		return n.empty == ov.empty
+	}
+	return false
+}
+
+type (
+	sharedPtrMid struct {
+		ptrElemNode
+	}
+	sharedPtrHolder struct {
+		*sharedPtrMid
+	}
+	// sharedAddrDiamond promotes (*ptrElemNode).Equal on *sharedAddrDiamond at
+	// depth 2 via sharedPtrMid, shadowing depth-3 sharedPtrHolder.*sharedPtrMid.
+	sharedAddrDiamond struct {
+		sharedPtrMid
+		sharedPtrHolder
+	}
+)
+
+type outerSibPtrStruct struct {
+	outerTag string
+	*structWithPtrToValNode
+}
+
+type outerSibIfaceStruct struct {
+	outerID int
+	equalerNode
+}
+
+type nestedSibMeta struct {
+	label string
+	dyn   any
+}
+
+type unexportedSibNode struct {
+	secret int
+	fixed  [2]int
+	dynArr [2]any
+	dyn    any
+	nested nestedSibMeta
+	*intNode
+}
+
+type zeroLenUncompElem struct {
+	F []int
+}
+
+type zeroLenArraySibNode struct {
+	arr [0]zeroLenUncompElem
+	*intNode
+}
+
+type sliceSibNode struct {
+	items []int
+	*intNode
+}
+
+type multiUnwrapErr struct {
+	msg  string
+	errs []error
+}
+
+func (e *multiUnwrapErr) Error() string   { return e.msg }
+func (e *multiUnwrapErr) Unwrap() []error { return e.errs }
+
+type customIsMultiErr struct {
+	tag  string
+	errs []error
+}
+
+func (e *customIsMultiErr) Error() string { return e.tag }
+func (e *customIsMultiErr) Is(target error) bool {
+	other, ok := target.(*customIsMultiErr)
+	return ok && other.tag == e.tag
+}
+func (e *customIsMultiErr) Unwrap() []error { return e.errs }
+
+type panicOnNilIsErr struct {
+	cause error
+}
+
+func (e *panicOnNilIsErr) Error() string { return "panic-on-nil-is" }
+func (e *panicOnNilIsErr) Is(target error) bool {
+	if target == nil {
+		panic("errors.Is must never be queried with nil target")
+	}
+	return target == e.cause
+}
+
+type identFormatKey struct {
+	id int
+}
+
+func TestEqualerAddressabilitySiblingsNilWantAndFormatValueModels(t *testing.T) {
+	eqDiff := law.Equaler[equalerNode]()
+	iv8 := intNode(8)
+
+	// 1. Addressability transitions across pointer roots, value roots crossing embedded pointers,
+	//    interface-unwrapped pointer structs, and shared-mid diamonds:
+	auditDiffDuality(t, "Equaler_AddressabilityDiamonds", eqDiff,
+		[][2]equalerNode{
+			// Value root outerPtrToPtrViaAddr (rootAddr=false) transitions to addr=true across *derivedPtrElemNode:
+			{outerPtrToPtrViaAddr{}, outerPtrToPtrViaAddr{}},
+			{
+				outerPtrToPtrViaAddr{&derivedPtrElemNode{ptrElemNode{v: 5}}},
+				outerPtrToPtrViaAddr{&derivedPtrElemNode{ptrElemNode{v: 5}}},
+			},
+			// Value root structWithEmbeddedIface (rootAddr=false) unwraps equalerNode to *addrShallowVsDeep (rootAddr=true),
+			// where depth-1 (*ptrElemNode).Equal shadows depth-2 *intNode (even when *intNode is nil!):
+			{
+				structWithEmbeddedIface{equalerNode: &addrShallowVsDeep{ptrElemNode: ptrElemNode{v: 5}}},
+				structWithEmbeddedIface{equalerNode: &addrShallowVsDeep{ptrElemNode: ptrElemNode{v: 5}, structWithPtrToValNode: structWithPtrToValNode{intNode: &iv8}}},
+			},
+			// Shared-mid diamond on *sharedAddrDiamond: depth-2 sharedPtrMid.ptrElemNode shadows depth-3 sharedPtrHolder.*sharedPtrMid:
+			{(*sharedAddrDiamond)(nil), (*sharedAddrDiamond)(nil)},
+			{
+				&sharedAddrDiamond{sharedPtrMid: sharedPtrMid{ptrElemNode{v: 5}}},
+				&sharedAddrDiamond{
+					sharedPtrMid:    sharedPtrMid{ptrElemNode{v: 5}},
+					sharedPtrHolder: sharedPtrHolder{&sharedPtrMid{ptrElemNode{v: 999}}},
+				},
+			},
+		},
+		[][2]equalerNode{
+			{
+				outerPtrToPtrViaAddr{},
+				outerPtrToPtrViaAddr{&derivedPtrElemNode{ptrElemNode{v: 5}}},
+			},
+			{
+				structWithEmbeddedIface{equalerNode: &addrShallowVsDeep{ptrElemNode: ptrElemNode{v: 5}}},
+				structWithEmbeddedIface{equalerNode: &addrShallowVsDeep{ptrElemNode: ptrElemNode{v: 6}}},
+			},
+			{
+				(*sharedAddrDiamond)(nil),
+				&sharedAddrDiamond{sharedPtrMid: sharedPtrMid{ptrElemNode{v: 5}}},
+			},
+			{
+				&sharedAddrDiamond{sharedPtrMid: sharedPtrMid{ptrElemNode{v: 5}}},
+				&sharedAddrDiamond{sharedPtrMid: sharedPtrMid{ptrElemNode{v: 6}}},
+			},
+		},
+	)
+
+	// 2. Callable got vs untyped nil and typed-nil want MUST invoke got.Equal(want) directly!
+	var typedNilAccept equalerNode = (*nilAcceptingNode)(nil)
+	auditDiffDuality(t, "Equaler_CallableGotWithNilWant", eqDiff,
+		[][2]equalerNode{
+			{nilAcceptingNode{empty: true}, nil},
+			{nilAcceptingNode{empty: true}, typedNilAccept},
+			{nilAcceptingNode{empty: true}, nilAcceptingNode{empty: true}},
+			{typedNilAccept, (*nilAcceptingNode)(nil)},
+		},
+		[][2]equalerNode{
+			{nilAcceptingNode{empty: false}, nil},
+			{nilAcceptingNode{empty: false}, typedNilAccept},
+			// Reverse direction: got is uncallable nil while want is callable non-nil!
+			{nil, nilAcceptingNode{empty: true}},
+			{typedNilAccept, nilAcceptingNode{empty: true}},
+		},
+	)
+
+	// 3. Non-nil enclosing structs with equal vs differing vs uncomparable sibling fields
+	//    across direct structs, pointers, nested value/pointer chains, interface unwraps,
+	//    unexported fields, arrays, interfaces, and Go 1.25 [0]struct{ F []int } zero-length arrays!
+	auditDiffDuality(t, "Equaler_UncallableSiblingsMatrix", eqDiff,
+		[][2]equalerNode{
+			{structWithPtrToValNode{pad: 42}, structWithPtrToValNode{pad: 42}},
+			{&structWithPtrToValNode{pad: 42}, &structWithPtrToValNode{pad: 42}},
+			{deepEmbeddedNode{structWithPtrToValNode{pad: 7}}, deepEmbeddedNode{structWithPtrToValNode{pad: 7}}},
+			{
+				outerSibPtrStruct{outerTag: "ok", structWithPtrToValNode: &structWithPtrToValNode{pad: 9}},
+				outerSibPtrStruct{outerTag: "ok", structWithPtrToValNode: &structWithPtrToValNode{pad: 9}},
+			},
+			{
+				outerSibIfaceStruct{outerID: 5, equalerNode: structWithPtrToValNode{pad: 9}},
+				outerSibIfaceStruct{outerID: 5, equalerNode: structWithPtrToValNode{pad: 9}},
+			},
+			{
+				unexportedSibNode{
+					secret: 11,
+					fixed:  [2]int{1, 2},
+					dynArr: [2]any{"a", 3},
+					dyn:    nil,
+					nested: nestedSibMeta{label: "m", dyn: 99},
+				},
+				unexportedSibNode{
+					secret: 11,
+					fixed:  [2]int{1, 2},
+					dynArr: [2]any{"a", 3},
+					dyn:    nil,
+					nested: nestedSibMeta{label: "m", dyn: 99},
+				},
+			},
+		},
+		[][2]equalerNode{
+			{structWithPtrToValNode{pad: 1}, structWithPtrToValNode{pad: 2}},
+			{&structWithPtrToValNode{pad: 1}, &structWithPtrToValNode{pad: 2}},
+			{deepEmbeddedNode{structWithPtrToValNode{pad: 1}}, deepEmbeddedNode{structWithPtrToValNode{pad: 2}}},
+			{
+				outerSibPtrStruct{outerTag: "a", structWithPtrToValNode: &structWithPtrToValNode{pad: 9}},
+				outerSibPtrStruct{outerTag: "b", structWithPtrToValNode: &structWithPtrToValNode{pad: 9}},
+			},
+			{
+				outerSibPtrStruct{outerTag: "a", structWithPtrToValNode: &structWithPtrToValNode{pad: 1}},
+				outerSibPtrStruct{outerTag: "a", structWithPtrToValNode: &structWithPtrToValNode{pad: 2}},
+			},
+			{
+				outerSibIfaceStruct{outerID: 5, equalerNode: structWithPtrToValNode{pad: 1}},
+				outerSibIfaceStruct{outerID: 5, equalerNode: structWithPtrToValNode{pad: 2}},
+			},
+			{
+				outerSibIfaceStruct{outerID: 5, equalerNode: structWithPtrToValNode{pad: 9}},
+				outerSibIfaceStruct{outerID: 6, equalerNode: structWithPtrToValNode{pad: 9}},
+			},
+			// Differing unexported scalar sibling field:
+			{
+				unexportedSibNode{secret: 1},
+				unexportedSibNode{secret: 2},
+			},
+			// Differing unexported fixed array:
+			{
+				unexportedSibNode{fixed: [2]int{1, 2}},
+				unexportedSibNode{fixed: [2]int{1, 3}},
+			},
+			// Uncomparable dynamic slice inside [2]any:
+			{
+				unexportedSibNode{dynArr: [2]any{1, []int{1}}},
+				unexportedSibNode{dynArr: [2]any{1, []int{1}}},
+			},
+			// Uncomparable dynamic slice inside any (either side):
+			{
+				unexportedSibNode{dyn: []int{1}},
+				unexportedSibNode{dyn: 1},
+			},
+			{
+				unexportedSibNode{dyn: 1},
+				unexportedSibNode{dyn: []int{1}},
+			},
+			// Go 1.25 [0]struct{ F []int } boxed inside any AND as a direct struct field:
+			{
+				unexportedSibNode{dyn: [0]zeroLenUncompElem{}},
+				unexportedSibNode{dyn: [0]zeroLenUncompElem{}},
+			},
+			{
+				zeroLenArraySibNode{},
+				zeroLenArraySibNode{},
+			},
+			// Direct []int slice sibling field (even when both nil, slices are non-comparable):
+			{
+				sliceSibNode{},
+				sliceSibNode{},
+			},
+			// Uncomparable dynamic slice inside nested struct sibling field:
+			{
+				unexportedSibNode{nested: nestedSibMeta{label: "m", dyn: []int{1}}},
+				unexportedSibNode{nested: nestedSibMeta{label: "m", dyn: []int{1}}},
+			},
+		},
+	)
+
+	// 4. Pointer-dereferencing assay.FormatValue diagnostics without raw 0xc000 hex pointer addresses:
+	v1, v2 := 101, 202
+	for _, diagCase := range []struct {
+		name string
+		msg  string
+		want string
+	}{
+		{"Equal[*int]", law.Equal[*int]()(&v1, &v2), "&[]int{101}[0]"},
+		{"Equaler[*ptrBox]", law.Equaler[*ptrBox]()(&ptrBox{v: 101}, &ptrBox{v: 202}), "&law_test.ptrBox"},
+		{"SlicesEqual[*int]", law.SlicesEqual[*int]()([]*int{&v1}, []*int{&v2}), "&[]int{101}[0]"},
+		{"SliceDiff[*int]", law.SliceDiff(law.Equal[*int]())([]*int{&v1}, []*int{&v1, &v2}), "&[]int{101}[0]"},
+		{"MapsEqual[string,*int]", law.MapsEqual[string, *int]()(map[string]*int{"k": &v1}, map[string]*int{"k": &v2}), "&[]int{101}[0]"},
+		{"MapDiff[string,*int]", law.MapDiff[string](law.Equal[*int]())(map[string]*int{"k": &v1}, map[string]*int{"k": &v1, "k2": &v2}), "&[]int{101}[0]"},
+		{"ErrClass[*int]", law.ErrClass(func(err error) *int {
+			if err.Error() == "e1" {
+				return &v1
+			}
+			return &v2
+		})(errors.New("e1"), errors.New("e2")), "&[]int{101}[0]"},
+	} {
+		if !strings.Contains(diagCase.msg, diagCase.want) || strings.Contains(diagCase.msg, "0x") {
+			t.Fatalf("%s diagnostic = %q, want dereferenced %q with zero raw hex addresses",
+				diagCase.name, diagCase.msg, diagCase.want)
+		}
+	}
+}
+
+func TestMapsEqualMapDiffAndErrTargetModels(t *testing.T) {
+	// 1. MapsEqual[K, V comparable]():
+	auditDiffDuality(t, "MapsEqual[string,int]", law.MapsEqual[string, int](),
+		[][2]map[string]int{
+			{nil, nil},
+			{nil, {}},
+			{{}, nil},
+			{{"a": 1, "b": 2}, {"b": 2, "a": 1}},
+		},
+		[][2]map[string]int{
+			{nil, {"a": 1}},
+			{{"a": 1}, nil},
+			{{"a": 1}, {"a": 2}},
+			{{"a": 1}, {"b": 1}},
+			{{"a": 1}, {"a": 1, "b": 2}},
+		},
+	)
+	nan1 := math.NaN()
+	auditDiffDuality(t, "MapsEqual[float64,int]_NaN", law.MapsEqual[float64, int](),
+		[][2]map[float64]int{
+			{{1.5: 7}, {1.5: 7}},
+		},
+		[][2]map[float64]int{
+			{{nan1: 1}, {nan1: 1}},
+		},
+	)
+
+	// 2. MapDiff[K comparable, V any](elem Diff[V]):
+	richMapDiff := law.MapDiff[string](law.Equaler[richDiag]())
+	auditDiffDuality(t, "MapDiff[string,richDiag]", richMapDiff,
+		[][2]map[string]richDiag{
+			{nil, nil},
+			{nil, {}},
+			{{}, nil},
+			{
+				{"k1": {code: "E1", label: "Auth", tags: []string{"v1"}}, "k2": {code: "E2", label: "DB"}},
+				{"k2": {code: "E2", label: "db"}, "k1": {code: "E1", label: "auth", tags: []string{"v1"}}},
+			},
+		},
+		[][2]map[string]richDiag{
+			{nil, {"k1": {code: "E1"}}},
+			{{"k1": {code: "E1"}}, nil},
+			{{"k1": {code: "E1"}}, {"k2": {code: "E1"}}},
+			{{"k1": {code: "E1", tags: []string{"a"}}}, {"k1": {code: "E1", tags: []string{"b"}}}},
+		},
+	)
+
+	// Zero heap allocations on equal maps:
+	eqMapA := map[string]int{"alpha": 1, "beta": 2, "gamma": 3}
+	eqMapB := map[string]int{"gamma": 3, "alpha": 1, "beta": 2}
+	intMapDiff := law.MapDiff[string](law.Equal[int]())
+	if allocs := testing.AllocsPerRun(50, func() {
+		if d := intMapDiff(eqMapA, eqMapB); d != "" {
+			t.Fatal(d)
+		}
+	}); allocs != 0 {
+		t.Fatalf("MapDiff equal maps allocated %.1f objects/op, want 0", allocs)
+	}
+
+	// O(1) length-mismatch short-circuit AND missing-key / NaN-key lookup failure MUST NOT invoke elem:
+	neverElemMapDiff := law.MapDiff[string](func(_, _ int) string {
+		panic("MapDiff must not invoke elem on length mismatch or missing key")
+	})
+	if msg := neverElemMapDiff(map[string]int{"a": 1}, map[string]int{"a": 1, "b": 2}); !strings.Contains(msg, "map length mismatch:") {
+		t.Fatalf("MapDiff length mismatch = %q, want 'map length mismatch:'", msg)
+	}
+	if msg := neverElemMapDiff(map[string]int{"a": 1}, map[string]int{"b": 1}); msg != `key "a" missing in want (got 1)` {
+		t.Fatalf("MapDiff missing key = %q", msg)
+	}
+
+	nanA := math.Float64frombits(0x7ff8000000000001)
+	nanB := math.Float64frombits(0x7ff8000000000002)
+	neverElemFloatMapDiff := law.MapDiff[float64](func(_, _ int) string {
+		panic("MapDiff must not invoke elem on NaN key lookup miss")
+	})
+	if msg := neverElemFloatMapDiff(map[float64]int{nanA: 10, nanB: 20}, map[float64]int{nanA: 10, nanB: 20}); msg != "key math.NaN() missing in want (got 10)" {
+		t.Fatalf("MapDiff NaN tie-breaking = %q, want exact %q", msg, "key math.NaN() missing in want (got 10)")
+	}
+
+	// Directional elem(got[k], want[k]) ordering in MapDiff:
+	dirMapDiff := law.MapDiff[string](law.Equaler[prefixText]())
+	if d := dirMapDiff(map[string]prefixText{"k": "foobar"}, map[string]prefixText{"k": "foo"}); d != "" {
+		t.Fatalf("MapDiff directional forward unexpected mismatch: %q", d)
+	}
+	if d := dirMapDiff(map[string]prefixText{"k": "foo"}, map[string]prefixText{"k": "foobar"}); d != `key "k" mismatch: got "foo", want "foobar"` {
+		t.Fatalf("MapDiff directional reverse = %q", d)
+	}
+
+	// Deterministic minimum (FormatValue(key), diag) selection across randomized multi-key maps
+	// AND across distinct pointer keys with identical FormatValue strings:
+	for range 32 {
+		gotM := map[string]int{"zeta": 9, "mu": 5, "alpha": 1, "delta": 4}
+		wantM := map[string]int{"zeta": 90, "mu": 50, "alpha": 10, "omega": 40}
+		if d := intMapDiff(gotM, wantM); d != `key "alpha" mismatch: got 1, want 10` {
+			t.Fatalf("MapDiff multi-key tie-break = %q, want key \"alpha\"", d)
+		}
+	}
+	ptrMapDiff := law.MapDiff[*identFormatKey](law.Equal[int]())
+	for range 32 {
+		k1 := &identFormatKey{id: 7}
+		k2 := &identFormatKey{id: 7}
+		gotPtrM := map[*identFormatKey]int{k1: 20, k2: 10}
+		wantPtrM := map[*identFormatKey]int{k1: 99, k2: 99}
+		wantDiag := "key &law_test.identFormatKey{id: 7} mismatch: got 10, want 99"
+		if d := ptrMapDiff(gotPtrM, wantPtrM); d != wantDiag {
+			t.Fatalf("MapDiff identical-key-format diag tie-break = %q, want %q", d, wantDiag)
+		}
+	}
+
+	// 3. ErrTarget() directional matcher:
+	sentA := errors.New("target-A")
+	sentB := errors.New("target-B")
+	sentC := errors.New("target-C")
+	wrapA := fmt.Errorf("wrapA: %w", sentA)
+	wrapAB := fmt.Errorf("wrapAB: %w + %w", sentA, sentB)
+	wrapABC := fmt.Errorf("wrapABC: %w + %w + %w", sentA, sentB, sentC)
+	et := law.ErrTarget()
+
+	auditDiffDuality(t, "ErrTarget", et,
+		[][2]error{
+			{nil, nil},
+			{sentA, sentA},
+			{wrapA, sentA},
+			// Directional: got carries sentA & sentB, satisfying single target sentA!
+			{wrapAB, sentA},
+			{wrapAB, errors.Join(sentA, sentB)},
+			{wrapABC, errors.Join(sentA, errors.Join(sentB, sentC))},
+			// Custom Unwrap() []error with mixed nil slice entries skips nil without querying errors.Is(got, nil)!
+			{&panicOnNilIsErr{cause: sentA}, &multiUnwrapErr{msg: "mixed-nil", errs: []error{nil, sentA, nil}}},
+			// Custom Is(error) bool + Unwrap() []error matches when errors.Is(got, want) holds:
+			{&customIsMultiErr{tag: "same", errs: []error{sentB}}, &customIsMultiErr{tag: "same", errs: []error{sentA}}},
+		},
+		[][2]error{
+			{nil, sentA},
+			{sentA, nil},
+			{sentA, sentB},
+			// Directional asymmetry: got has only sentA while want requires both sentA and sentB!
+			{sentA, wrapAB},
+			{wrapA, errors.Join(sentA, sentB)},
+			{wrapAB, errors.Join(sentA, errors.Join(sentB, sentC))},
+			// Empty and all-nil Unwrap() []error fail closed!
+			{sentA, &multiUnwrapErr{msg: "empty", errs: nil}},
+			{sentA, &multiUnwrapErr{msg: "empty-slice", errs: []error{}}},
+			{&panicOnNilIsErr{cause: sentA}, &multiUnwrapErr{msg: "all-nil", errs: []error{nil, nil}}},
+			// Custom Is(error) bool on want prevents decomposing Unwrap() []error as a conjunction!
+			{wrapA, &customIsMultiErr{tag: "unmatched", errs: []error{sentA}}},
+		},
+	)
+	if msg := et(wrapA, errors.Join(sentA, sentB)); !strings.Contains(msg, "does not match target target-B") {
+		t.Fatalf("ErrTarget partial conjunction miss = %q, want missed target-B", msg)
+	}
+}
+
+func TestBijectionCanonicalDirectionalAndThreeWayAlgebraicPairModels(t *testing.T) {
+	baseTemp := t.TempDir()
+
+	// 1. BijectionCanonical exact directional (got, want) argument order at all 4 diffA/diffB sites:
+	type taggedA struct {
+		n   int
+		src string
+	}
+	type taggedB struct {
+		n   int
+		src string
+	}
+	var fwdCall int
+	dirBijProp := law.BijectionCanonical(
+		assay.Just(taggedA{n: 5, src: "genA"}),
+		assay.Just(taggedB{n: 5, src: "probeB"}),
+		law.Bijection[taggedA, taggedB]{
+			Forward: func(a taggedA) (taggedB, error) {
+				switch a.src {
+				case "genA":
+					fwdCall++
+					if fwdCall%2 == 1 {
+						return taggedB{n: a.n, src: "b1"}, nil
+					}
+					return taggedB{n: a.n, src: "b2"}, nil
+				case "gotA":
+					return taggedB{n: a.n, src: "reB"}, nil
+				case "probeV":
+					return taggedB{n: a.n, src: "reProbeB"}, nil
+				default:
+					return taggedB{}, errTestEncode
+				}
+			},
+			Reverse: func(b taggedB) (taggedA, error) {
+				if b.src == "b1" {
+					return taggedA{n: b.n, src: "gotA"}, nil
+				}
+				if b.src == "probeB" {
+					return taggedA{n: b.n, src: "probeV"}, nil
+				}
+				return taggedA{}, errTestDecode
+			},
+		},
+		func(got, want taggedA) string {
+			if got.n == want.n && got.src == "gotA" && want.src == "genA" {
+				return ""
+			}
+			return fmt.Sprintf("wrong diffA order: got=%+v want=%+v", got, want)
+		},
+		func(got, want taggedB) string {
+			if got.n == want.n && ((got.src == "b1" && want.src == "b2") ||
+				(got.src == "reB" && want.src == "b1") ||
+				(got.src == "reProbeB" && want.src == "probeB")) {
+				return ""
+			}
+			return fmt.Sprintf("wrong diffB order: got=%+v want=%+v", got, want)
+		},
+	)
+	if f, p, d := runIsolatedCheck(baseTemp, "BijectionCanonical_DirectionalOrder", dirBijProp, []assay.Option{assay.WithChecks(3)}); f || p {
+		t.Fatalf("BijectionCanonical directional order failed=%v panicked=%v diag=%s", f, p, d)
+	}
+
+	// 2. Single-trial WithChecks(1) detection of TotalOrder antisymmetry breaches strictly on (b, c) and strictly on (a, c):
+	type taggedSlot struct {
+		slot int
+		key  int
+	}
+	for _, antiCase := range []struct {
+		name     string
+		keys     [3]int
+		wantPair string
+	}{
+		{"bc_only", [3]int{0, 1, 1}, "cmp(law_test.taggedSlot{slot: 1, key: 1}, law_test.taggedSlot{slot: 2, key: 1})==0"},
+		{"ac_only", [3]int{1, 2, 1}, "cmp(law_test.taggedSlot{slot: 0, key: 1}, law_test.taggedSlot{slot: 2, key: 1})==0"},
+	} {
+		idx := 0
+		detGen := assay.Custom(func(at *assay.T) taggedSlot {
+			_ = assay.Bool().Draw(at, "tick")
+			s := idx % 3
+			idx++
+			return taggedSlot{slot: s, key: antiCase.keys[s]}
+		})
+		f, p, d := runIsolatedCheck(
+			baseTemp,
+			"TotalOrder_SingleTrialAntisymmetry_"+antiCase.name,
+			law.TotalOrder(detGen, func(u, v taggedSlot) int {
+				return u.key - v.key
+			}, law.Equal[taggedSlot]()),
+			[]assay.Option{assay.WithChecks(1), assay.WithShrinkTrials(0)},
+		)
+		if !f || p || !strings.Contains(d, "TotalOrder: antisymmetry violated") || !strings.Contains(d, antiCase.wantPair) {
+			t.Fatalf("%s: failed=%v panicked=%v want=%q diag=%s", antiCase.name, f, p, antiCase.wantPair, d)
+		}
+	}
+
+	// 3. Single-trial WithChecks(1) detection of JoinSemilattice idempotence breaches on b and c
+	//    and commutativity breaches strictly on (b, c) and strictly on (a, c):
+	for _, semiCase := range []struct {
+		name string
+		join func(int, int) int
+		want string
+	}{
+		{
+			name: "idempotence_on_b_only",
+			join: func(u, v int) int {
+				if u == 1 && v == 1 {
+					return 99
+				}
+				return max(u, v)
+			},
+			want: "JoinSemilattice: idempotence violated on 1:",
+		},
+		{
+			name: "idempotence_on_c_only",
+			join: func(u, v int) int {
+				if u == 2 && v == 2 {
+					return 99
+				}
+				return max(u, v)
+			},
+			want: "JoinSemilattice: idempotence violated on 2:",
+		},
+		{
+			name: "commutativity_on_bc_only",
+			join: func(u, v int) int {
+				if u == 1 && v == 2 {
+					return 77
+				}
+				return max(u, v)
+			},
+			want: "JoinSemilattice: commutativity violated on (1, 2):",
+		},
+		{
+			name: "commutativity_on_ac_only",
+			join: func(u, v int) int {
+				if u == 0 && v == 2 {
+					return 88
+				}
+				return max(u, v)
+			},
+			want: "JoinSemilattice: commutativity violated on (0, 2):",
+		},
+	} {
+		idx := 0
+		detGen := assay.Custom(func(at *assay.T) int {
+			_ = assay.Bool().Draw(at, "tick")
+			s := idx % 3
+			idx++
+			return s
+		})
+		f, p, d := runIsolatedCheck(
+			baseTemp,
+			"JoinSemilattice_SingleTrial_"+semiCase.name,
+			law.JoinSemilattice(detGen, law.Pure2(semiCase.join), law.Equal[int]()),
+			[]assay.Option{assay.WithChecks(1), assay.WithShrinkTrials(0)},
+		)
+		if !f || p || !strings.Contains(d, semiCase.want) {
+			t.Fatalf("%s: failed=%v panicked=%v want=%q diag=%s", semiCase.name, f, p, semiCase.want, d)
+		}
+	}
+}
+
+func TestSingleFaultLarge60ArmCoverageReplayShrinkingAndPostVerdictModels(t *testing.T) {
+	baseTemp := t.TempDir()
+
+	// 1. 60-arm SingleFault table built with PureFault / When / Check + ErrTarget:
+	//    Verify 100% convergence within <= 80 checks across 8 seeds under both default AUTO search and WithSwarm().
+	const numArms = 60
+	errCat := errors.New("60-arm-category")
+	armSentinels := make([]error, numArms)
+	faults60 := make([]law.Fault[int, error], numArms)
+	for i := range numArms {
+		armIdx := i
+		sent := fmt.Errorf("arm-sentinel-%02d", armIdx)
+		armSentinels[armIdx] = sent
+		name := fmt.Sprintf("arm-%02d", armIdx)
+		faults60[armIdx] = law.PureFault(name, errors.Join(errCat, sent), func(base int) int {
+			return -(10000 + armIdx*100 + base)
+		}).When(func(base int) bool {
+			return base >= 0
+		}).Check(func(base, faulted int, got error) string {
+			var de *lawDomainErr
+			if !errors.As(got, &de) || de.lo != faulted || de.hi != base {
+				return fmt.Sprintf("coord mismatch: got %+v, want lo=%d hi=%d", de, faulted, base)
+			}
+			return ""
+		})
+	}
+	eval60 := func(brokenArmA, brokenArmB, minFailBase int) func(*assay.T, int) error {
+		return law.Pure(func(v int) error {
+			if v >= 0 {
+				return nil
+			}
+			enc := -v - 10000
+			armIdx := enc / 100
+			base := enc % 100
+			if (armIdx == brokenArmA || armIdx == brokenArmB) && base >= minFailBase {
+				return nil
+			}
+			return &lawDomainErr{
+				field:    fmt.Sprintf("arm-%02d", armIdx),
+				lo:       v,
+				hi:       base,
+				category: errCat,
+				cause:    armSentinels[armIdx],
+			}
+		})
+	}
+
+	valid60Prop := law.SingleFault(assay.Range(0, 50), eval60(-1, -1, 0), nil, law.ErrTarget(), faults60)
+	for seed := uint64(1); seed <= 8; seed++ {
+		for _, mode := range []struct {
+			name string
+			opts []assay.Option
+		}{
+			{"Auto", []assay.Option{assay.WithChecks(80), assay.WithSeed(seed)}},
+			{"WithSwarm", []assay.Option{assay.WithSwarm(), assay.WithChecks(80), assay.WithSeed(seed)}},
+		} {
+			st, f, p, d := runIsolatedCheckStats(
+				baseTemp,
+				fmt.Sprintf("SingleFault60_%s_Seed%d", mode.name, seed),
+				valid60Prop,
+				mode.opts,
+			)
+			if f || p || st.Checks != 80 || len(st.Labels) != numArms {
+				t.Fatalf("60-arm SingleFault (%s, seed=%d) failed=%v panicked=%v checks=%d reached=%d/%d diag=%s",
+					mode.name, seed, f, p, st.Checks, len(st.Labels), numArms, d)
+			}
+		}
+	}
+
+	// 2. >12-arm Choice binary-search shrinking + ASSAY_REPLAY parity on 60-arm SingleFault:
+	//    2a. Both arm-13 and arm-47 fail for base >= 5: when search first hits arm-47,
+	//        shrinking minimizes arm index 47 -> 13 and baseline -> 5.
+	shrink60TwoArmsProp := law.SingleFault(assay.Range(0, 50), eval60(13, 47, 5), nil, law.ErrTarget(), faults60)
+	_, fTwo, pTwo, dTwo := runIsolatedCheckStats(
+		baseTemp,
+		"SingleFault60_Shrink47To13",
+		shrink60TwoArmsProp,
+		[]assay.Option{assay.WithChecks(80), assay.WithSeed(3)},
+	)
+	if !fTwo || pTwo ||
+		!strings.Contains(dTwo, "SingleFault (arm-13): eval(-11305) matched clean baseline") ||
+		!strings.Contains(dTwo, "draw baseline = 5") {
+		t.Fatalf("60-arm SingleFault >12-arm Choice shrink mismatch: failed=%v panicked=%v diag=%s",
+			fTwo, pTwo, dTwo)
+	}
+
+	//    2b. Single failing arm-47 for base >= 6: shrinks baseline to 6 and replays in 1 trial via ASSAY_REPLAY.
+	const replay60Name = "TestSingleFault60Replay/Arm47"
+	shrink60OneArmProp := law.SingleFault(assay.Range(0, 50), eval60(47, -1, 6), nil, law.ErrTarget(), faults60)
+	_, f47, p47, d47 := runIsolatedCheckStats(
+		baseTemp,
+		replay60Name,
+		shrink60OneArmProp,
+		[]assay.Option{assay.WithChecks(80), assay.WithSeed(5)},
+	)
+	if !f47 || p47 ||
+		!strings.Contains(d47, "SingleFault (arm-47): eval(-14706) matched clean baseline") ||
+		!strings.Contains(d47, "draw baseline = 6") {
+		t.Fatalf("60-arm SingleFault arm-47 shrink mismatch: failed=%v panicked=%v diag=%s",
+			f47, p47, d47)
+	}
+	_, afterPrefix, okPfx := strings.Cut(d47, `ASSAY_REPLAY="`)
+	tok60, _, okEnd := strings.Cut(afterPrefix, `"`)
+	if !okPfx || !okEnd || !strings.HasPrefix(tok60, "assay1:") {
+		t.Fatalf("missing ASSAY_REPLAY token in 60-arm failure:\n%s", d47)
+	}
+	stRep60, fRep60, pRep60, dRep60 := runIsolatedCheckStats(
+		baseTemp,
+		replay60Name,
+		shrink60OneArmProp,
+		[]assay.Option{
+			assay.WithEnv(func(key string) (string, bool) {
+				if key == "ASSAY_REPLAY" {
+					return tok60, true
+				}
+				return "", false
+			}),
+		},
+	)
+	if !fRep60 || pRep60 || stRep60.Checks != 1 || stRep60.ShrinkTrials != 0 ||
+		stRep60.Labels["arm-47"] != 1 || !strings.Contains(dRep60, "SingleFault (arm-47): eval(-14706) matched clean baseline") {
+		t.Fatalf("60-arm ASSAY_REPLAY mismatch: failed=%v panicked=%v stats=%+v diag=%s",
+			fRep60, pRep60, stRep60, dRep60)
+	}
+
+	// 3. Fault.Post 3rd distinct failure-site verdict preservation across shrinking:
+	//    v >= 12 passes clean!=got and Want==got, then fails Fault.Post ("Post(...) failed").
+	//    6 <= v < 12 fails Want ("outcome mismatch"), and 3 <= v < 6 matches clean ("OK").
+	//    Shrinking from v >= 12 MUST preserve the 3rd verdict site and stop at draw baseline = 12!
+	var muPost sync.Mutex
+	hitPostHigh := false
+	postVerdictProp := law.SingleFault(
+		assay.Range(0, 40),
+		law.Pure(func(x int) string {
+			if x >= 0 {
+				return "OK"
+			}
+			v := -x - 1
+			if v >= 12 {
+				muPost.Lock()
+				hitPostHigh = true
+				muPost.Unlock()
+				return "E_WANT"
+			}
+			if v >= 6 {
+				return "E_WRONG"
+			}
+			if v >= 3 {
+				return "OK"
+			}
+			return "E_WANT"
+		}),
+		"OK",
+		law.Equal[string](),
+		[]law.Fault[int, string]{
+			law.PureFault("post-verdict", "E_WANT", func(v int) int {
+				return -(v + 1)
+			}).Check(func(base, _ int, _ string) string {
+				if base >= 12 {
+					return fmt.Sprintf("span coordinate %d out of bounds", base)
+				}
+				return ""
+			}),
+		},
+	)
+	foundPost := false
+	var diagPost string
+	for seed := uint64(1); seed <= 64; seed++ {
+		muPost.Lock()
+		hitPostHigh = false
+		muPost.Unlock()
+		f, p, d := runIsolatedCheck(baseTemp, "SingleFault_VerdictPreservedPost", postVerdictProp, []assay.Option{
+			assay.WithChecks(40),
+			assay.WithSeed(seed),
+		})
+		if !f || p {
+			t.Fatalf("seed=%d expected failure, got failed=%v panicked=%v", seed, f, p)
+		}
+		muPost.Lock()
+		hi := hitPostHigh
+		muPost.Unlock()
+		if hi && strings.Contains(d, "Post(-13) failed: span coordinate 12 out of bounds") {
+			foundPost = true
+			diagPost = d
+			break
+		}
+	}
+	if !foundPost || !strings.Contains(diagPost, "draw baseline = 12") {
+		t.Fatalf("SingleFault Fault.Post verdict did not stay isolated from clean/Want verdicts at baseline=12:\n%s", diagPost)
 	}
 }

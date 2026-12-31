@@ -10,6 +10,8 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/greatliontech/assay"
@@ -148,6 +150,24 @@ func (a exampleSpan) Equal(b exampleSpan) bool {
 	return a.name == b.name && slices.Equal(a.tags, b.tags)
 }
 
+type exampleFieldError struct {
+	field string
+	kind  error
+	cause error
+}
+
+func (e *exampleFieldError) Error() string {
+	return fmt.Sprintf("field %s: %v (%v)", e.field, e.kind, e.cause)
+}
+
+func (e *exampleFieldError) Is(target error) bool {
+	return target == e.kind
+}
+
+func (e *exampleFieldError) Unwrap() error {
+	return e.cause
+}
+
 func ExampleSliceDiff() {
 	diff := law.SliceDiff(law.Equaler[exampleSpan]())
 
@@ -162,6 +182,47 @@ func ExampleSliceDiff() {
 	)
 
 	fmt.Println(sameEmpty == "", sameItems == "", diffItem != "")
+	// Output:
+	// true true true
+}
+
+func ExampleMapDiff() {
+	diff := law.MapDiff[string](law.Equaler[exampleSpan]())
+
+	sameEmpty := diff(nil, map[string]exampleSpan{})
+	sameEntries := diff(
+		map[string]exampleSpan{"primary": {name: "auth", tags: []string{"v1"}}},
+		map[string]exampleSpan{"primary": {name: "auth", tags: []string{"v1"}}},
+	)
+	diffEntry := diff(
+		map[string]exampleSpan{
+			"zeta":  {name: "cache", tags: []string{"ro"}},
+			"alpha": {name: "db", tags: []string{"ro"}},
+		},
+		map[string]exampleSpan{
+			"zeta":  {name: "cache", tags: []string{"rw"}},
+			"alpha": {name: "db", tags: []string{"rw"}},
+		},
+	)
+
+	fmt.Println(sameEmpty == "", sameEntries == "", strings.HasPrefix(diffEntry, `key "alpha" mismatch:`))
+	// Output:
+	// true true true
+}
+
+func ExampleErrTarget() {
+	errSyntax := errors.New("syntax error")
+	errRange := errors.New("out of range")
+	errOther := errors.New("other failure")
+
+	got := &exampleFieldError{field: "port", kind: errSyntax, cause: errRange}
+	match := law.ErrTarget()
+
+	okSingle := match(got, errSyntax) == ""
+	okBoth := match(got, errors.Join(errSyntax, errRange)) == ""
+	missOther := match(got, errors.Join(errSyntax, errOther)) != ""
+
+	fmt.Println(okSingle, okBoth, missOther)
 	// Output:
 	// true true true
 }
@@ -222,6 +283,75 @@ func ExampleBijectionRoundTrip() {
 	fmt.Println("failed:", tb.Failed(), "checks:", stats.Checks)
 	// Output:
 	// failed: false checks: 50
+}
+
+func ExampleBijectionCanonical() {
+	type coord struct {
+		Row int
+		Col int
+	}
+	parseStrictNonNeg := func(s string) (int, bool) {
+		if s == "" || (len(s) > 1 && s[0] == '0') {
+			return 0, false
+		}
+		for i := range len(s) {
+			if s[i] < '0' || s[i] > '9' {
+				return 0, false
+			}
+		}
+		n, err := strconv.Atoi(s)
+		return n, err == nil && n >= 0 && n <= 99
+	}
+	coordBijection := law.Bijection[coord, string]{
+		Forward: func(c coord) (string, error) {
+			if c.Row < 0 || c.Row > 99 || c.Col < 0 || c.Col > 99 {
+				return "", errors.New("coordinate out of bounds")
+			}
+			return strconv.Itoa(c.Row) + ":" + strconv.Itoa(c.Col), nil
+		},
+		Reverse: func(s string) (coord, error) {
+			rStr, cStr, ok := strings.Cut(s, ":")
+			if !ok {
+				return coord{}, errors.New("missing separator")
+			}
+			r, okR := parseStrictNonNeg(rStr)
+			c, okC := parseStrictNonNeg(cStr)
+			if !okR || !okC {
+				return coord{}, errors.New("non-canonical coordinate")
+			}
+			return coord{Row: r, Col: c}, nil
+		},
+	}
+	coordGen := assay.Custom(func(t *assay.T) coord {
+		return coord{
+			Row: assay.Range(0, 99).Draw(t, "row"),
+			Col: assay.Range(0, 99).Draw(t, "col"),
+		}
+	})
+	probeGen := assay.OneOf(
+		assay.String(0, 8, assay.Alphabet("0123456789:")),
+		assay.Just("00:1"),
+	)
+
+	opts := []assay.Option{assay.WithChecks(40), assay.WithSeed(1), assay.WithEnv(nil)}
+	tbFwd := newExampleTB("ExampleBijectionCanonical/forward")
+	defer tbFwd.close()
+	s1 := assay.Check(tbFwd, law.BijectionCanonical(
+		coordGen, probeGen, coordBijection, law.Equal[coord](), law.Equal[string](),
+	), opts...)
+
+	canonicalStrGen := assay.Map(coordGen, func(c coord) string {
+		return strconv.Itoa(c.Row) + ":" + strconv.Itoa(c.Col)
+	})
+	tbInv := newExampleTB("ExampleBijectionCanonical/inverse")
+	defer tbInv.close()
+	s2 := assay.Check(tbInv, law.BijectionRoundTrip(
+		canonicalStrGen, coordBijection.Inverse(), law.Equal[string](),
+	), opts...)
+
+	fmt.Println("failed:", tbFwd.Failed() || tbInv.Failed(), "checks:", s1.Checks+s2.Checks)
+	// Output:
+	// failed: false checks: 80
 }
 
 func ExampleCanonical() {
@@ -314,8 +444,8 @@ func ExampleDifferential() {
 
 	prop := law.Differential(
 		assay.Range(0, 1000),
-		fastIsqrt,
-		refIsqrt,
+		law.Pure(fastIsqrt),
+		law.Pure(refIsqrt),
 		law.Equal[int](),
 	)
 	stats := assay.Check(tb, prop, assay.WithChecks(50), assay.WithSeed(1), assay.WithEnv(nil))
@@ -362,8 +492,8 @@ func ExampleDifferentialErr() {
 
 	prop := law.DifferentialErr(
 		assay.Range(-20, 1000),
-		fastIsqrt,
-		refIsqrt,
+		law.PureErr(fastIsqrt),
+		law.PureErr(refIsqrt),
 		law.Equal[int](),
 		law.ErrIs(errNegative),
 	)
@@ -409,12 +539,72 @@ func ExampleJoinSemilattice() {
 	joinMax := func(a, b int) int {
 		return max(a, b)
 	}
-	prop := law.JoinSemilattice(assay.Range(-100, 100), joinMax, law.Equal[int]())
+	prop := law.JoinSemilattice(assay.Range(-100, 100), law.Pure2(joinMax), law.Equal[int]())
 	stats := assay.Check(tb, prop, assay.WithChecks(50), assay.WithSeed(1), assay.WithEnv(nil))
 
 	fmt.Println("failed:", tb.Failed(), "checks:", stats.Checks)
 	// Output:
 	// failed: false checks: 50
+}
+
+func ExamplePureFault() {
+	// In a real test, pass t (*testing.T).
+	tb := newExampleTB("ExamplePureFault")
+	defer tb.close()
+
+	type routeRule struct {
+		Path    string
+		Retries int
+	}
+	errInvalidRule := errors.New("invalid route rule")
+	errEmptyPath := errors.New("empty path")
+	errNegativeRetries := errors.New("negative retries")
+
+	validateRule := func(r routeRule) error {
+		if r.Path == "" {
+			return &exampleFieldError{field: "path", kind: errInvalidRule, cause: errEmptyPath}
+		}
+		if r.Retries < 0 {
+			return &exampleFieldError{field: r.Path, kind: errInvalidRule, cause: errNegativeRetries}
+		}
+		return nil
+	}
+	ruleGen := assay.Custom(func(t *assay.T) routeRule {
+		return routeRule{
+			Path:    "/" + assay.String(1, 8, assay.RuneRange('a', 'z')).Draw(t, "seg"),
+			Retries: assay.Range(0, 5).Draw(t, "retries"),
+		}
+	})
+
+	prop := law.SingleFault(
+		ruleGen,
+		law.Pure(validateRule),
+		nil,
+		law.ErrTarget(),
+		[]law.Fault[routeRule, error]{
+			law.PureFault("empty-path", errors.Join(errInvalidRule, errEmptyPath), func(r routeRule) routeRule {
+				r.Path = ""
+				return r
+			}),
+			law.PureFault("negative-retries", errors.Join(errInvalidRule, errNegativeRetries), func(r routeRule) routeRule {
+				r.Retries = -r.Retries
+				return r
+			}).When(func(r routeRule) bool {
+				return r.Retries > 0
+			}).Check(func(base, _ routeRule, got error) string {
+				var fe *exampleFieldError
+				if !errors.As(got, &fe) || fe.field != base.Path {
+					return fmt.Sprintf("got error %v, want field %q", got, base.Path)
+				}
+				return ""
+			}),
+		},
+	)
+	stats := assay.Check(tb, prop, assay.WithChecks(40), assay.WithSeed(1), assay.WithEnv(nil))
+
+	fmt.Println("failed:", tb.Failed(), "checks:", stats.Checks)
+	// Output:
+	// failed: false checks: 40
 }
 
 func ExampleSingleFault() {
@@ -453,18 +643,14 @@ func ExampleSingleFault() {
 
 	prop := law.SingleFault(
 		cfgGen,
-		validateEndpoint,
+		law.Pure(validateEndpoint),
 		nil,
 		law.ErrIs(errEmptyHost, errInvalidPort, errNegativeRetries),
 		[]law.Fault[endpointConfig, error]{
-			{
-				Name: "empty-host",
-				Apply: func(_ *assay.T, cfg endpointConfig) endpointConfig {
-					cfg.Host = ""
-					return cfg
-				},
-				Want: errEmptyHost,
-			},
+			law.PureFault("empty-host", errEmptyHost, func(cfg endpointConfig) endpointConfig {
+				cfg.Host = ""
+				return cfg
+			}),
 			{
 				Name: "port-out-of-range",
 				Apply: func(t *assay.T, cfg endpointConfig) endpointConfig {
@@ -476,15 +662,12 @@ func ExampleSingleFault() {
 				},
 				Want: errInvalidPort,
 			},
-			{
-				Name: "negative-retries",
-				Pre:  func(cfg endpointConfig) bool { return cfg.MaxRetries > 0 },
-				Apply: func(_ *assay.T, cfg endpointConfig) endpointConfig {
-					cfg.MaxRetries = -cfg.MaxRetries
-					return cfg
-				},
-				Want: errNegativeRetries,
-			},
+			law.PureFault("negative-retries", errNegativeRetries, func(cfg endpointConfig) endpointConfig {
+				cfg.MaxRetries = -cfg.MaxRetries
+				return cfg
+			}).When(func(cfg endpointConfig) bool {
+				return cfg.MaxRetries > 0
+			}),
 		},
 	)
 	stats := assay.Check(
@@ -528,18 +711,14 @@ func ExampleSingleFault_diagnosticCodes() {
 
 	prop := law.SingleFault(
 		ruleGen,
-		lintRule,
+		law.Pure(lintRule),
 		nil,
 		law.SlicesEqual[string](),
 		[]law.Fault[ruleSpec, []string]{
-			{
-				Name: "empty-name",
-				Apply: func(_ *assay.T, r ruleSpec) ruleSpec {
-					r.Name = ""
-					return r
-				},
-				Want: []string{"E_EMPTY_NAME"},
-			},
+			law.PureFault("empty-name", []string{"E_EMPTY_NAME"}, func(r ruleSpec) ruleSpec {
+				r.Name = ""
+				return r
+			}),
 			{
 				Name: "non-positive-weight",
 				Apply: func(t *assay.T, r ruleSpec) ruleSpec {

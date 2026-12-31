@@ -17,8 +17,8 @@
 - **Exact finite exhaustion (`MustExhaust`)**: Explores an entire finite choice space without replacement over a path-compressed choice tree and fails if the space exceeds the caller's bound or yields zero non-discarded checks.
 - **Targeted score maximization and Swarm subset masking**: Guides search toward higher non-`NaN` objective scores via `T.Target` and varies active branch and operation subsets per trial via `WithSwarm`.
 - **Native `testing.F` fuzzing bridge (`MakeFuzz`)**: Adapts any `func(*assay.T)` property into a deterministic `func(*testing.T, []byte)` fuzz target for `go test -fuzz`.
-- **Typed model-isolated state-machine testing (`NewDriver`)**: Constructs immutable state-machine drivers over `Op`, `OpOut`, `OpIn`, and `OpInOut` where executors and `WithInvariant` checks never receive access to the mutable model pointer `*M`.
-- **Reusable codec, bijection, differential, algebraic, and single-fault law kits (`assay/law`)**: Verifies complete-frame and prefix-delimited codecs, typed in-memory domain bijections, implementation-versus-reference equivalence, total orders, algebraic identities, and paired single-fault negative attribution (`Fault`, `SingleFault`).
+- **Typed model-isolated state-machine testing (`NewDriver`)**: Constructs immutable state-machine drivers over `Op`, `OpOut`, `OpIn`, and `OpInOut` (with `WithRequireOpsReached` operation-coverage enforcement) where executors and `WithInvariant` checks never receive access to the mutable model pointer `*M`.
+- **Reusable codec, bijection, differential, algebraic, and single-fault law kits (`assay/law`)**: Verifies complete-frame and prefix-delimited codecs, typed in-memory domain bijections (`BijectionRoundTrip`, `BijectionCanonical`, `Bijection.Inverse`), draw-locked trial-scoped implementation-versus-reference equivalence (`Differential`, `DifferentialErr`, `Pure`, `Pure2`, `PureErr`), total orders, algebraic identities, and paired single-fault negative attribution (`Fault`, `PureFault`, `SingleFault`, `ErrTarget`).
 - **`testing/synctest` bubble compatibility**: Performs zero ambient wall-clock reads and zero unsolicited filesystem reads, executing deterministically inside `testing/synctest` bubbles.
 
 ## Installation
@@ -65,7 +65,7 @@ When a property fails, `assay.Check` verifies determinism, shrinks to a minimal 
 ASSAY_REPLAY="assay1:..." go test github.com/acme/sliceutil -run '^TestDoubleReverse$'
 ```
 
-Each `assay.Check` call owns one `t.Name()` target scope for deterministic seed derivation and `ASSAY_REPLAY` target verification. Calling `assay.Check` more than once on the same live `*testing.T` panics immediately with guidance to wrap each `assay.Check` call in its own `t.Run` subtest.
+Each `assay.Check` or `assay.AssertShrinks` call owns one `t.Name()` target scope for deterministic seed derivation and `ASSAY_REPLAY` target verification. Calling `assay.Check` or `assay.AssertShrinks` more than once on the same live `*testing.T` panics immediately with guidance to wrap each property call in its own `t.Run` subtest.
 
 ## Guides and Recipes
 
@@ -73,10 +73,10 @@ Each `assay.Check` call owns one `t.Name()` target scope for deterministic seed 
 
 `*assay.Gen[V]` values are immutable and safe for concurrent reuse across goroutines:
 
-- **Primitives**: `Bool`, `Chance`, `Int`, `Range`, `Frac` (`Fraction.Index`), `Float`, `FloatRange`, `Bytes` (`ByteAlphabet`, `ByteRange`), `Rune`, and `String` (`UTF8`, `AdversarialUTF8`, `ASCII`, `Alphabet`, `RuneTable`).
+- **Primitives**: `Bool`, `Chance`, `Int`, `Range`, `Frac` (`Fraction.Index`), `Float`, `FloatRange`, `Bytes` (`ByteAlphabet`, `ByteRange`), `Rune`, and `String` (`UTF8`, `AdversarialUTF8`, `ASCII`, `Alphabet`, `RuneRange`, `RuneTable`).
 - **Collections**: `Slice`, prefix-dependent `DepSlice`, `UniqueSlice`, `UniqueSliceBy`, `MapOf`, `Perm`, `PermSlice`, and order-preserving `Subslice`.
-- **Composition and recursion**: `Just`, `Sample`, `OneOf`, `Weighted` with `Alt`, `Map`, `Custom`, lazy recursive `Deferred`, and mode-sound `Gen.Filter`.
-- **Compile-time sealed option subtyping**: Shared option constructors implement only the sealed interfaces where they apply. For example, `Uniform()` is accepted by `Int`, `Range`, and `FloatRange`, `WithSubnormal()` is accepted by `Float` and `FloatRange`, `WithNaN()` and `WithInf()` are accepted only by `Float`, length distributions (`SmallLen`, `BoundaryLen`, `UniformLen`) apply across `Bytes`, `String`, collection constructors, and `NewDriver`, rune alphabets (`UTF8`, `AdversarialUTF8`, `ASCII`, `Alphabet`, `RuneTable`) apply to `Rune` and `String`, and `WithSwarm()` applies to `Check`, `AssertShrinks`, and `NewDriver`.
+- **Composition, recursion, and formatting**: `Just`, `Sample`, `OneOf`, `Weighted` with `Alt`, `Map`, `Custom`, self-referential `Recursive` and lazy `Deferred` (`WithMaxDepth`), mode-sound `Gen.Filter`, and cycle-safe pointer-dereferencing `FormatValue`.
+- **Compile-time sealed option subtyping**: Shared option constructors implement only the sealed interfaces where they apply. For example, `Uniform()` is accepted by `Int`, `Range`, and `FloatRange`, `WithSubnormal()` is accepted by `Float` and `FloatRange`, `WithNaN()` and `WithInf()` are accepted only by `Float`, length distributions (`SmallLen`, `BoundaryLen`, `UniformLen`) apply across `Bytes`, `String`, collection constructors, and `NewDriver`, rune alphabets (`UTF8`, `AdversarialUTF8`, `ASCII`, `Alphabet`, `RuneRange`, `RuneTable`) apply to `Rune` and `String`, `WithMaxDepth` applies to `Deferred` and `Recursive`, `WithRequireOpsReached()` applies to `NewDriver`, `WithMinChecks` and `WithMaxChecks` apply to `Check`, and `WithSwarm()` applies to `Check`, `AssertShrinks`, and `NewDriver`.
 
 ```go
 package catalog_test
@@ -101,21 +101,23 @@ func TestGeneratorsAndCombinators(t *testing.T) {
 	accountGen := assay.Custom(func(t *assay.T) account {
 		return account{
 			id:   assay.Range(1, 1000, assay.ShrinkTo(1), assay.Uniform()).Draw(t, "id"),
-			name: assay.String(1, 16, assay.ASCII(), assay.SmallLen()).Draw(t, "name"),
+			name: assay.String(1, 16, assay.RuneRange('a', 'z'), assay.SmallLen()).Draw(t, "name"),
 		}
 	})
 
-	var exprGen *assay.Gen[expr]
-	exprGen = assay.Weighted(
-		assay.Alt(4, assay.Map(assay.Range(0, 10), func(v int) expr {
-			return expr{lit: v}
-		})),
-		assay.Alt(1, assay.Deferred(func() *assay.Gen[expr] {
-			return assay.Map(assay.Slice(exprGen, 1, 2), func(ch []expr) expr {
+	// Wrap the entire recursive sum in assay.Recursive with the base leaf arm first
+	// so every node shares one recursive identity for subtree-lifting shrinking and
+	// forces the base arm cleanly at WithMaxDepth(4).
+	exprGen := assay.Recursive(func(self *assay.Gen[expr]) *assay.Gen[expr] {
+		return assay.Weighted(
+			assay.Alt(4, assay.Map(assay.Range(0, 10), func(v int) expr {
+				return expr{lit: v}
+			})),
+			assay.Alt(1, assay.Map(assay.Slice(self, 1, 2), func(ch []expr) expr {
 				return expr{children: ch}
-			})
-		})),
-	)
+			})),
+		)
+	}, assay.WithMaxDepth(4))
 
 	evenGen := assay.Int[int32]().Filter(func(n int32) bool {
 		return n%2 == 0
@@ -160,10 +162,11 @@ func TestGeneratorsAndCombinators(t *testing.T) {
 			t.Fatalf("unexpected empty selection")
 		}
 		if even%2 != 0 || unitFloat < -1.0 || unitFloat > 1.0 || len(increasing) == 0 || len(uniqueIDs) == 0 {
-			t.Fatalf("domain violation: enabled=%v sampled=%v float=%v delim=%q label=%q accounts=%d tags=%d tree=%v",
-				enabled, sampled, anyFloat, delim, label, len(accounts), len(tags), tree)
+			t.Fatalf("domain violation: enabled=%v sampled=%v float=%v delim=%q label=%q accounts=%s tags=%s tree=%s",
+				enabled, sampled, anyFloat, delim, label,
+				assay.FormatValue(accounts), assay.FormatValue(tags), assay.FormatValue(tree))
 		}
-	})
+	}, assay.WithMaxChecks(200))
 }
 ```
 
@@ -280,6 +283,7 @@ func buildKVDriver() (
 		[]assay.Operation[map[string]int, *kvStore]{putOp, delOp, lenOp, resetOp},
 		assay.WithSteps(1, 20),
 		assay.WithSwarm(),
+		assay.WithRequireOpsReached(),
 	)
 	drv = assay.WithInvariant(
 		drv,
@@ -358,7 +362,7 @@ func FuzzSplitHostPort(f *testing.F) {
 
 ### Codec, Bijection, Differential, Algebraic, and Single-Fault Laws
 
-Companion package `github.com/greatliontech/assay/law` provides ready-to-run `func(*assay.T)` properties backed by typed `Diff` (`ErrDiff = Diff[error]`, `SliceDiff`) comparison seams, covering byte codecs, typed in-memory bijections, single-return and error-returning differential equivalence (`Differential`, `DifferentialErr`), order and algebraic identities, and paired single-fault negative attribution (`Fault`, `SingleFault`, which automatically requires every declared fault arm to be reached via pre-draw `(*assay.T).RequireReached`). No function in `assay/law` accepts `*testing.T` or creates `t.Run` subtests internally, so wrap each `assay.Check` call in its own `t.Run` subtest when grouping multiple laws in one test:
+Companion package `github.com/greatliontech/assay/law` provides ready-to-run `func(*assay.T)` properties backed by typed `Diff` (`ErrDiff = Diff[error]`, `SliceDiff`, `MapsEqual`, `MapDiff`, `ErrIs`, `ErrTarget`) comparison seams. It covers byte codecs, typed in-memory bijections (`BijectionRoundTrip`, `BijectionCanonical`, `Bijection.Inverse`), single-return and error-returning differential equivalence (`Differential`, `DifferentialErr`), order and algebraic identities, and paired single-fault negative attribution (`Fault`, `PureFault`, `SingleFault`, which automatically requires every declared fault arm to be reached via pre-draw `(*assay.T).RequireReached` and biases search toward unreached arms via `(*assay.T).HasReached`). Evaluator and operator callbacks receive the draw-locked trial-scoped `*assay.T` inside `(*assay.T).WithoutDraws` for `TempDir`, `Context`, and `Cleanup` lifecycle access, while `law.Pure`, `law.Pure2`, and `law.PureErr` adapt stateless functions with full type inference. No function in `assay/law` accepts `*testing.T` or creates `t.Run` subtests internally, so wrap each `assay.Check` call in its own `t.Run` subtest when grouping multiple laws in one test:
 
 ```go
 package wire_test
@@ -433,14 +437,41 @@ func TestCodecDifferentialAndAlgebraicLaws(t *testing.T) {
 	}
 	gridBijection := law.Bijection[int, gridPos]{
 		Forward: func(idx int) (gridPos, error) {
+			if idx < 0 || idx > 255 {
+				return gridPos{}, errors.New("grid index out of range")
+			}
 			return gridPos{Row: idx / 16, Col: idx % 16}, nil
 		},
 		Reverse: func(p gridPos) (int, error) {
+			if p.Row < 0 || p.Row >= 16 || p.Col < 0 || p.Col >= 16 {
+				return 0, errors.New("grid coordinates out of range")
+			}
 			return p.Row*16 + p.Col, nil
 		},
 	}
-	t.Run("BijectionRoundTrip", func(t *testing.T) {
-		assay.Check(t, law.BijectionRoundTrip(assay.Range(0, 255), gridBijection, law.Equal[int]()))
+	gridProbeGen := assay.Custom(func(t *assay.T) gridPos {
+		return gridPos{
+			Row: assay.Range(-4, 20).Draw(t, "row"),
+			Col: assay.Range(-4, 20).Draw(t, "col"),
+		}
+	})
+	t.Run("BijectionCanonical", func(t *testing.T) {
+		assay.Check(t, law.BijectionCanonical(
+			assay.Range(0, 255),
+			gridProbeGen,
+			gridBijection,
+			law.Equal[int](),
+			law.Equal[gridPos](),
+		))
+	})
+	t.Run("BijectionInverseRoundTrip", func(t *testing.T) {
+		validGridGen := assay.Custom(func(t *assay.T) gridPos {
+			return gridPos{
+				Row: assay.Range(0, 15).Draw(t, "row"),
+				Col: assay.Range(0, 15).Draw(t, "col"),
+			}
+		})
+		assay.Check(t, law.BijectionRoundTrip(validGridGen, gridBijection.Inverse(), law.Equal[gridPos]()))
 	})
 
 	spanGen := assay.Custom(func(t *assay.T) taggedSpan {
@@ -449,17 +480,17 @@ func TestCodecDifferentialAndAlgebraicLaws(t *testing.T) {
 			tags:  assay.Slice(assay.String(1, 4, assay.ASCII()), 0, 4).Draw(t, "tags"),
 		}
 	})
-	normalizeFast := func(in []taggedSpan) []taggedSpan {
-		out := make([]taggedSpan, len(in))
-		for i, sp := range in {
+	indexFast := func(in []taggedSpan) map[string]taggedSpan {
+		out := make(map[string]taggedSpan, len(in))
+		for _, sp := range in {
 			tags := slices.Clone(sp.tags)
 			slices.Sort(tags)
-			out[i] = taggedSpan{label: sp.label, tags: slices.Compact(tags)}
+			out[sp.label] = taggedSpan{label: sp.label, tags: slices.Compact(tags)}
 		}
 		return out
 	}
-	normalizeRef := func(in []taggedSpan) []taggedSpan {
-		out := make([]taggedSpan, 0, len(in))
+	indexRef := func(in []taggedSpan) map[string]taggedSpan {
+		out := make(map[string]taggedSpan, len(in))
 		for _, sp := range in {
 			var uniq []string
 			for _, tag := range sp.tags {
@@ -468,16 +499,16 @@ func TestCodecDifferentialAndAlgebraicLaws(t *testing.T) {
 				}
 			}
 			slices.Sort(uniq)
-			out = append(out, taggedSpan{label: sp.label, tags: uniq})
+			out[sp.label] = taggedSpan{label: sp.label, tags: uniq}
 		}
 		return out
 	}
 	t.Run("Differential", func(t *testing.T) {
 		assay.Check(t, law.Differential(
 			assay.Slice(spanGen, 0, 5),
-			normalizeFast,
-			normalizeRef,
-			law.SliceDiff(law.Equaler[taggedSpan]()),
+			law.Pure(indexFast),
+			law.Pure(indexRef),
+			law.MapDiff[string](law.Equaler[taggedSpan]()),
 		))
 	})
 
@@ -513,8 +544,8 @@ func TestCodecDifferentialAndAlgebraicLaws(t *testing.T) {
 	t.Run("DifferentialErr", func(t *testing.T) {
 		assay.Check(t, law.DifferentialErr(
 			assay.Range(-20, 1000),
-			fastIsqrt,
-			refIsqrt,
+			law.PureErr(fastIsqrt),
+			law.PureErr(refIsqrt),
 			law.Equal[int](),
 			law.ErrIs(errNegative),
 		))
@@ -526,7 +557,7 @@ func TestCodecDifferentialAndAlgebraicLaws(t *testing.T) {
 	t.Run("JoinSemilattice", func(t *testing.T) {
 		assay.Check(t, law.JoinSemilattice(
 			assay.Range(-100, 100),
-			func(a, b int) int { return max(a, b) },
+			law.Pure2(func(a, b int) int { return max(a, b) }),
 			law.Equal[int](),
 		))
 	})
@@ -546,16 +577,16 @@ func TestCodecDifferentialAndAlgebraicLaws(t *testing.T) {
 				return errEmptyHost
 			}
 			if ep.port < 1 || ep.port > 65535 {
-				return errInvalidPort
+				return fmt.Errorf("host %s: %w", ep.host, errInvalidPort)
 			}
 			if ep.retries < 0 {
-				return errNegativeRetries
+				return fmt.Errorf("host %s: %w", ep.host, errNegativeRetries)
 			}
 			return nil
 		}
 		endpointGen := assay.Custom(func(t *assay.T) endpoint {
 			return endpoint{
-				host:    assay.String(1, 12, assay.ASCII()).Draw(t, "host"),
+				host:    assay.String(1, 12, assay.RuneRange('a', 'z')).Draw(t, "host"),
 				port:    assay.Range(1, 65535).Draw(t, "port"),
 				retries: assay.Range(0, 5).Draw(t, "retries"),
 			}
@@ -565,18 +596,14 @@ func TestCodecDifferentialAndAlgebraicLaws(t *testing.T) {
 			t,
 			law.SingleFault(
 				endpointGen,
-				validateEndpoint,
+				law.Pure(validateEndpoint),
 				nil,
-				law.ErrIs(errEmptyHost, errInvalidPort, errNegativeRetries),
+				law.ErrTarget(),
 				[]law.Fault[endpoint, error]{
-					{
-						Name: "empty-host",
-						Apply: func(_ *assay.T, ep endpoint) endpoint {
-							ep.host = ""
-							return ep
-						},
-						Want: errEmptyHost,
-					},
+					law.PureFault("empty-host", errEmptyHost, func(ep endpoint) endpoint {
+						ep.host = ""
+						return ep
+					}),
 					{
 						Name: "port-out-of-range",
 						Apply: func(t *assay.T, ep endpoint) endpoint {
@@ -588,15 +615,18 @@ func TestCodecDifferentialAndAlgebraicLaws(t *testing.T) {
 						},
 						Want: errInvalidPort,
 					},
-					{
-						Name: "negative-retries",
-						Pre:  func(ep endpoint) bool { return ep.retries > 0 },
-						Apply: func(_ *assay.T, ep endpoint) endpoint {
-							ep.retries = -ep.retries
-							return ep
-						},
-						Want: errNegativeRetries,
-					},
+					law.PureFault("negative-retries", errNegativeRetries, func(ep endpoint) endpoint {
+						ep.retries = -ep.retries
+						return ep
+					}).When(func(ep endpoint) bool {
+						return ep.retries > 0
+					}).Check(func(base, _ endpoint, got error) string {
+						wantPrefix := "host " + base.host + ":"
+						if len(got.Error()) < len(wantPrefix) || got.Error()[:len(wantPrefix)] != wantPrefix {
+							return fmt.Sprintf("got %q, missing prefix %q", got.Error(), wantPrefix)
+						}
+						return ""
+					}),
 				},
 			),
 			assay.WithSwarm(),
@@ -618,7 +648,7 @@ func TestCodecDifferentialAndAlgebraicLaws(t *testing.T) {
 | `ASSAY_EAGER_REPRO` | `"0"` or `"1"` | Emits or suppresses per-trial `ASSAY_SEED` headers before each top-level trial |
 | `ASSAY_VERBOSE` | `"0"` or `"1"` | Logs completion summaries and label hit distributions |
 
-Code-level proof contracts (`MustExhaust`, `WithSeed`, `WithMinChecks`, `RequireReached`, and `RequireCoverage`) take precedence over environment overrides: `WithSeed` always wins over `ASSAY_SEED`, `MustExhaust` ignores `ASSAY_CHECKS`, and lowering `ASSAY_CHECKS` below `WithMinChecks` fails the run rather than weakening verification (`ASSAY_REPLAY` executes a single recorded trial and skips multi-trial checks). Malformed values for any set `ASSAY_*` variable fail immediately.
+Code-level proof contracts (`MustExhaust`, `WithSeed`, `WithMinChecks`, `WithMaxChecks`, `RequireReached`, `RequireCoverage`, and `WithRequireOpsReached`) take precedence over environment overrides: `WithSeed` always wins over `ASSAY_SEED`, `MustExhaust` ignores `ASSAY_CHECKS` (and rejects `WithChecks`), `WithMaxChecks` caps `ASSAY_CHECKS` sweeps for expensive integration properties, and lowering `ASSAY_CHECKS` below `WithMinChecks` fails the run rather than weakening verification (`ASSAY_REPLAY` executes a single recorded trial and skips multi-trial checks). Malformed values for any set `ASSAY_*` variable fail immediately.
 
 ## Specifications
 

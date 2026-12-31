@@ -3,7 +3,13 @@ package law_test
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/greatliontech/assay"
@@ -114,11 +120,17 @@ func TestCodecLawsPositiveAndSingleAxiomNegativeDuality(t *testing.T) {
 		},
 	)
 
-	// 1b. BijectionRoundTrip: valid typed A <-> B bijection + 3 single-axiom negative controls.
+	// 1b. BijectionRoundTrip + Bijection.Inverse: valid typed A <-> B bijection + 3 single-axiom negative controls.
 	type splitU16 struct {
 		Hi byte
 		Lo byte
 	}
+	splitGen := assay.Custom(func(at *assay.T) splitU16 {
+		return splitU16{
+			Hi: assay.Int[byte]().Draw(at, "hi"),
+			Lo: assay.Int[byte]().Draw(at, "lo"),
+		}
+	})
 	goodBij := law.Bijection[uint16, splitU16]{
 		Forward: func(v uint16) (splitU16, error) {
 			return splitU16{Hi: byte(v >> 8), Lo: byte(v)}, nil
@@ -167,6 +179,212 @@ func TestCodecLawsPositiveAndSingleAxiomNegativeDuality(t *testing.T) {
 					},
 				}, u16Diff),
 				wantSubstring: "BijectionRoundTrip: reversed value mismatch",
+			},
+		},
+	)
+
+	// Bijection.Inverse swaps Forward and Reverse cleanly (and Inverse().Inverse() restores A <-> B).
+	verifyLawDuality(t, "BijectionInverseRoundTrip",
+		law.BijectionRoundTrip(splitGen, goodBij.Inverse(), law.Equal[splitU16]()),
+		[]lawAxiomFault{
+			{
+				axiom: "inverse-forward-was-reverse",
+				prop: law.BijectionRoundTrip(splitGen, (law.Bijection[uint16, splitU16]{
+					Forward: goodBij.Forward,
+					Reverse: func(splitU16) (uint16, error) { return 0, errTestDecode },
+				}).Inverse(), law.Equal[splitU16]()),
+				wantSubstring: "BijectionRoundTrip: Forward",
+			},
+			{
+				axiom: "double-inverse-restores",
+				prop: law.BijectionRoundTrip(u16Gen, (law.Bijection[uint16, splitU16]{
+					Forward: goodBij.Forward,
+					Reverse: func(s splitU16) (uint16, error) {
+						v, _ := goodBij.Reverse(s)
+						return v ^ 1, nil
+					},
+				}).Inverse().Inverse(), u16Diff),
+				wantSubstring: "BijectionRoundTrip: reversed value mismatch",
+			},
+		},
+	)
+
+	// 1c. BijectionCanonical: valid canonical int <-> decimal string bijection + 9 single-axiom negative controls.
+	decRangeGen := assay.Range(0, 999)
+	decProbeGen := assay.OneOf(
+		assay.String(0, 5, assay.Alphabet("0123456789+- ")),
+		assay.Just("007"),
+		assay.Just("+5"),
+	)
+	strictDecBij := law.Bijection[int, string]{
+		Forward: func(n int) (string, error) {
+			if n < 0 || n > 999 {
+				return "", errTestEncode
+			}
+			return strconv.Itoa(n), nil
+		},
+		Reverse: func(s string) (int, error) {
+			if s == "" || (len(s) > 1 && s[0] == '0') {
+				return 0, errTestDecode
+			}
+			for i := range len(s) {
+				if s[i] < '0' || s[i] > '9' {
+					return 0, errTestDecode
+				}
+			}
+			n, err := strconv.Atoi(s)
+			if err != nil || n < 0 || n > 999 {
+				return 0, errTestDecode
+			}
+			return n, nil
+		},
+	}
+	type altInt struct {
+		N   int
+		Alt bool
+	}
+	altIntGen := assay.Map(decRangeGen, func(n int) altInt { return altInt{N: n} })
+
+	verifyLawDuality(t, "BijectionCanonical",
+		law.BijectionCanonical(decRangeGen, decProbeGen, strictDecBij, law.Equal[int](), law.Equal[string]()),
+		[]lawAxiomFault{
+			{
+				axiom: "first-forward-succeeds",
+				prop: law.BijectionCanonical(decRangeGen, decProbeGen, law.Bijection[int, string]{
+					Forward: func(int) (string, error) { return "", errTestEncode },
+					Reverse: strictDecBij.Reverse,
+				}, law.Equal[int](), law.Equal[string]()),
+				wantSubstring: "BijectionCanonical: first Forward",
+			},
+			{
+				axiom: "second-forward-succeeds",
+				prop: func() func(*assay.T) {
+					var calls int
+					return law.BijectionCanonical(decRangeGen, decProbeGen, law.Bijection[int, string]{
+						Forward: func(n int) (string, error) {
+							calls++
+							if calls%2 == 0 {
+								return "", errTestEncode
+							}
+							return strictDecBij.Forward(n)
+						},
+						Reverse: strictDecBij.Reverse,
+					}, law.Equal[int](), law.Equal[string]())
+				}(),
+				wantSubstring: "BijectionCanonical: second Forward",
+			},
+			{
+				axiom: "forward-determinism",
+				prop: func() func(*assay.T) {
+					var toggle bool
+					return law.BijectionCanonical(decRangeGen, decProbeGen, law.Bijection[int, string]{
+						Forward: func(n int) (string, error) {
+							toggle = !toggle
+							if toggle {
+								return strconv.Itoa(n), nil
+							}
+							return "0" + strconv.Itoa(n), nil
+						},
+						Reverse: strconv.Atoi,
+					}, law.Equal[int](), law.Equal[string]())
+				}(),
+				wantSubstring: "BijectionCanonical: non-deterministic Forward",
+			},
+			{
+				axiom: "round-trip-reverse-succeeds",
+				prop: law.BijectionCanonical(decRangeGen, decProbeGen, law.Bijection[int, string]{
+					Forward: strictDecBij.Forward,
+					Reverse: func(string) (int, error) { return 0, errTestDecode },
+				}, law.Equal[int](), law.Equal[string]()),
+				wantSubstring: "BijectionCanonical: Reverse(",
+			},
+			{
+				axiom: "round-trip-value-preserved",
+				prop: law.BijectionCanonical(decRangeGen, decProbeGen, law.Bijection[int, string]{
+					Forward: strictDecBij.Forward,
+					Reverse: func(s string) (int, error) {
+						v, err := strictDecBij.Reverse(s)
+						if err != nil {
+							return 0, err
+						}
+						return (v + 1) % 1000, nil
+					},
+				}, law.Equal[int](), law.Equal[string]()),
+				wantSubstring: "BijectionCanonical: reversed value mismatch",
+			},
+			{
+				axiom: "round-trip-reforward-succeeds",
+				prop: law.BijectionCanonical(altIntGen, decProbeGen, law.Bijection[altInt, string]{
+					Forward: func(a altInt) (string, error) {
+						if a.Alt {
+							return "", errTestEncode
+						}
+						return strictDecBij.Forward(a.N)
+					},
+					Reverse: func(s string) (altInt, error) {
+						n, err := strictDecBij.Reverse(s)
+						if err != nil {
+							return altInt{}, err
+						}
+						return altInt{N: n, Alt: true}, nil
+					},
+				}, law.Diff[altInt](func(got, want altInt) string {
+					if got.N == want.N {
+						return ""
+					}
+					return "n mismatch"
+				}), law.Equal[string]()),
+				wantSubstring: "BijectionCanonical: re-forward Forward",
+			},
+			{
+				axiom: "round-trip-forward-stability",
+				prop: law.BijectionCanonical(altIntGen, decProbeGen, law.Bijection[altInt, string]{
+					Forward: func(a altInt) (string, error) {
+						if a.Alt {
+							return "alt:" + strconv.Itoa(a.N), nil
+						}
+						return strconv.Itoa(a.N), nil
+					},
+					Reverse: func(s string) (altInt, error) {
+						n, err := strictDecBij.Reverse(s)
+						if err != nil {
+							return altInt{}, err
+						}
+						return altInt{N: n, Alt: true}, nil
+					},
+				}, law.Diff[altInt](func(got, want altInt) string {
+					if got.N == want.N {
+						return ""
+					}
+					return "n mismatch"
+				}), law.Equal[string]()),
+				wantSubstring: "BijectionCanonical: round-trip Forward mismatch",
+			},
+			{
+				axiom: "non-canonical-reverse-strictness",
+				prop: law.BijectionCanonical(decRangeGen, decProbeGen, law.Bijection[int, string]{
+					Forward: strictDecBij.Forward,
+					// strconv.Atoi accepts leading zeros ("007") and leading "+" ("+5")!
+					Reverse: func(s string) (int, error) {
+						n, err := strconv.Atoi(s)
+						if err != nil || n < 0 || n > 999 {
+							return 0, errTestDecode
+						}
+						return n, nil
+					},
+				}, law.Equal[int](), law.Equal[string]()),
+				wantSubstring: "BijectionCanonical: Reverse accepted non-canonical",
+			},
+			{
+				axiom: "non-canonical-reversed-value-forwardable",
+				prop: law.BijectionCanonical(decRangeGen, assay.Sample("500", "2500"), law.Bijection[int, string]{
+					Forward: strictDecBij.Forward,
+					Reverse: func(s string) (int, error) {
+						// Accepts "2500" > 999 even though Forward rejects > 999!
+						return strconv.Atoi(s)
+					},
+				}, law.Equal[int](), law.Equal[string]()),
+				wantSubstring: "but Forward(",
 			},
 		},
 	)
@@ -295,8 +513,8 @@ func TestCodecLawsPositiveAndSingleAxiomNegativeDuality(t *testing.T) {
 						if len(b) == 12 && string(b[:6]) == "CANON[" && string(b[8:12]) == "]END" {
 							return binary.BigEndian.Uint16(b[6:8]), nil
 						}
-						// Accepts strictly a single non-zero byte prefix prepended at insPos == 0 (len == 13) before intact 12-byte frame!
-						if len(b) == 13 && b[0] != 0 && string(b[1:7]) == "CANON[" && string(b[9:13]) == "]END" {
+						// Accepts strictly a single byte prefix prepended at insPos == 0 (len == 13) before intact 12-byte frame!
+						if len(b) == 13 && string(b[1:7]) == "CANON[" && string(b[9:13]) == "]END" {
 							return binary.BigEndian.Uint16(b[7:9]), nil
 						}
 						return 0, errTestDecode
@@ -446,6 +664,48 @@ func TestCodecLawsPositiveAndSingleAxiomNegativeDuality(t *testing.T) {
 				wantSubstring: "but Encode(",
 			},
 		},
+		assay.WithChecks(200),
+		assay.WithSeed(19),
+	)
+
+	// 2b. Oversized len(refEnc)+16 > 64 raw-probe boundary in Canonical:
+	//     49-byte canonical frame: mutated arms 1..3 have len(b) <= 49+4 = 53, and
+	//     default 64-byte raw probes have len(b) <= 64, so len(b) == 65 is reachable
+	//     strictly via Arm 0 Bytes(0, max(64, 49+16)) = Bytes(0, 65)!
+	magic47 := []byte("ASSAY_CANONICAL_49B_FRAME_HEADER_0123456789ABCD")
+	frame49Codec := law.Codec[uint16]{
+		Encode: func(v uint16) ([]byte, error) {
+			out := make([]byte, 49)
+			copy(out, magic47)
+			binary.BigEndian.PutUint16(out[47:49], v)
+			return out, nil
+		},
+		Decode: func(b []byte) (uint16, error) {
+			if len(b) != 49 || string(b[:47]) != string(magic47) {
+				return 0, errTestDecode
+			}
+			return binary.BigEndian.Uint16(b[47:49]), nil
+		},
+	}
+	verifyLawDuality(t, "Canonical_LargeFrameRawOver64",
+		law.Canonical(u16Gen, frame49Codec),
+		[]lawAxiomFault{
+			{
+				axiom: "raw-probe-exceeding-64-bytes",
+				prop: law.Canonical(u16Gen, law.Codec[uint16]{
+					Encode: frame49Codec.Encode,
+					Decode: func(b []byte) (uint16, error) {
+						if len(b) == 65 {
+							return 0, nil
+						}
+						return frame49Codec.Decode(b)
+					},
+				}),
+				wantSubstring: "Canonical: Decode accepted non-canonical bytes",
+			},
+		},
+		assay.WithChecks(300),
+		assay.WithSeed(7),
 	)
 
 	// 3. OrderPreserving: valid (with non-unit comparator difference magnitudes) + 3 single-axiom negative controls.
@@ -663,7 +923,7 @@ func TestCodecLawsPositiveAndSingleAxiomNegativeDuality(t *testing.T) {
 		},
 	)
 
-	// 7. DecodeNoPanic: valid + 6 single-axiom negative controls.
+	// 7. DecodeNoPanic: valid + 7 single-axiom negative controls (including >64-byte raw probe).
 	type reencState struct {
 		Val            uint16
 		PoisonReencode bool
@@ -695,6 +955,19 @@ func TestCodecLawsPositiveAndSingleAxiomNegativeDuality(t *testing.T) {
 					},
 				}),
 				wantSubstring: "oversized-raw-frame-boom",
+			},
+			{
+				axiom: "decode-raw-over-64-bytes-no-panic",
+				prop: law.DecodeNoPanic(u16Gen, law.Codec[uint16]{
+					Encode: frame49Codec.Encode,
+					Decode: func(b []byte) (uint16, error) {
+						if len(b) == 65 {
+							panic("raw-over-64-boom")
+						}
+						return frame49Codec.Decode(b)
+					},
+				}),
+				wantSubstring: "raw-over-64-boom",
 			},
 			{
 				axiom: "decode-mutated-inserted-no-panic",
@@ -771,88 +1044,107 @@ func TestCodecLawsPositiveAndSingleAxiomNegativeDuality(t *testing.T) {
 				wantSubstring: "reencode-poisoned-value-boom",
 			},
 		},
+		assay.WithChecks(300),
+		assay.WithSeed(19),
 	)
 }
 
 func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *testing.T) {
 	// 1a. Differential (single-return pure value and error-only functions via ErrDiff = Diff[error]).
 	inGen := assay.Range(-20, 20)
-	refFloorHalf := func(x int) int {
+	refFloorHalf := law.Pure(func(x int) int {
 		if x >= 0 {
 			return x / 2
 		}
 		return (x - 1) / 2
-	}
+	})
 	verifyLawDuality(t, "Differential_Value",
-		law.Differential(inGen, func(x int) int {
+		law.Differential(inGen, law.Pure(func(x int) int {
 			return x >> 1
-		}, refFloorHalf, law.Equal[int]()),
+		}), refFloorHalf, law.Equal[int]()),
 		[]lawAxiomFault{
 			{
 				axiom: "output-agreement",
-				prop: law.Differential(inGen, func(x int) int {
+				prop: law.Differential(inGen, law.Pure(func(x int) int {
 					return x / 2
-				}, refFloorHalf, law.Equal[int]()),
+				}), refFloorHalf, law.Equal[int]()),
 				wantSubstring: "Differential: output mismatch",
 			},
 		},
 	)
 
-	refCheckNonNeg := func(x int) error {
+	refCheckNonNeg := law.Pure(func(x int) error {
 		if x < 0 {
 			return errTestDomain
 		}
 		return nil
-	}
+	})
 	verifyLawDuality(t, "Differential_ErrorOnly",
-		law.Differential(inGen, func(x int) error {
+		law.Differential(inGen, law.Pure(func(x int) error {
 			if x < 0 {
 				return errTestDomain
 			}
 			return nil
-		}, refCheckNonNeg, law.ErrIs(errTestDomain, errTestDomainB)),
+		}), refCheckNonNeg, law.ErrIs(errTestDomain, errTestDomainB)),
 		[]lawAxiomFault{
 			{
 				axiom: "error-output-agreement",
-				prop: law.Differential(inGen, func(x int) error {
+				prop: law.Differential(inGen, law.Pure(func(x int) error {
 					if x < 0 {
 						return errTestDomainB
 					}
 					return nil
-				}, refCheckNonNeg, law.ErrIs(errTestDomain, errTestDomainB)),
+				}), refCheckNonNeg, law.ErrIs(errTestDomain, errTestDomainB)),
 				wantSubstring: "Differential: output mismatch",
 			},
 		},
 	)
 
-	// 1b. DifferentialErr: valid + 2 single-axiom negative controls (error-agreement vs value-agreement).
-	refDiv2 := func(x int) (int, error) {
+	// 1b. DifferentialErr: valid + 3 single-axiom negative controls (error-agreement, unclassified-error under ErrIs, value-agreement).
+	refDiv2 := law.PureErr(func(x int) (int, error) {
 		if x < 0 {
 			return 0, errTestDomain
 		}
 		return x / 2, nil
-	}
+	})
+	errUnclassifiedSUT := errors.New("unclassified sut error")
+	errUnclassifiedRef := errors.New("unclassified ref error")
 	verifyLawDuality(t, "DifferentialErr",
-		law.DifferentialErr(inGen, func(x int) (int, error) {
+		law.DifferentialErr(inGen, law.PureErr(func(x int) (int, error) {
 			if x < 0 {
 				return -999, errTestDomain
 			}
 			return x >> 1, nil
-		}, refDiv2, law.Equal[int](), law.ErrIs(errTestDomain, errTestDomainB)),
+		}), refDiv2, law.Equal[int](), law.ErrIs(errTestDomain, errTestDomainB)),
 		[]lawAxiomFault{
 			{
 				axiom: "error-agreement",
-				prop: law.DifferentialErr(inGen, func(x int) (int, error) {
+				prop: law.DifferentialErr(inGen, law.PureErr(func(x int) (int, error) {
 					if x < 0 {
 						return 0, errTestDomainB
 					}
 					return x / 2, nil
-				}, refDiv2, law.Equal[int](), law.ErrIs(errTestDomain, errTestDomainB)),
+				}), refDiv2, law.Equal[int](), law.ErrIs(errTestDomain, errTestDomainB)),
 				wantSubstring: "DifferentialErr: error mismatch",
 			},
 			{
+				axiom: "unclassified-error-rejected",
+				prop: law.DifferentialErr(inGen, law.PureErr(func(x int) (int, error) {
+					if x < 0 {
+						return 0, errUnclassifiedSUT
+					}
+					return x / 2, nil
+				}), law.PureErr(func(x int) (int, error) {
+					if x < 0 {
+						return 0, errUnclassifiedRef
+					}
+					return x / 2, nil
+				}), law.Equal[int](), law.ErrIs(errTestDomain, errTestDomainB)),
+				wantSubstring: "unclassified error:",
+			},
+			{
 				axiom: "value-agreement",
-				prop: law.DifferentialErr(inGen, func(x int) (int, error) {
+				prop: law.DifferentialErr(inGen, law.PureErr(func(x int) (int, error) {
 					if x < 0 {
 						return 0, errTestDomain
 					}
@@ -860,15 +1152,13 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 						return 99, nil
 					}
 					return x / 2, nil
-				}, refDiv2, law.Equal[int](), law.ErrIs(errTestDomain, errTestDomainB)),
+				}), refDiv2, law.Equal[int](), law.ErrIs(errTestDomain, errTestDomainB)),
 				wantSubstring: "DifferentialErr: value mismatch",
 			},
 		},
 	)
 
 	// 2. TotalOrder (with diff != nil) and TotalOrder preorder (with diff == nil):
-	//    Verify every single-axiom fault violates strictly its target axiom while satisfying
-	//    all non-entailed sibling axioms.
 	smallDom := assay.Sample(0, 1, 2)
 	stdIntCmp := func(a, b int) int {
 		if a < b {
@@ -879,8 +1169,6 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 		}
 		return 0
 	}
-
-	// Semiorder / broken incomparability equivalence: 0 < 1, 1 ~ 2, 0 ~ 2.
 	mixedIncompCmp := func(a, b int) int {
 		if a == 0 && b == 1 {
 			return -1
@@ -890,8 +1178,6 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 		}
 		return 0
 	}
-
-	// Rock-Paper-Scissors cycle: 0 < 1 < 2 < 0 (reflexive, skew-symmetric, antisymmetric!).
 	rpsOrderCmp := func(a, b int) int {
 		if a == b {
 			return 0
@@ -916,7 +1202,6 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 		return stdIntCmp(a.Key, b.Key)
 	}
 
-	// Key-only preorder is a VALID strict weak order when diff == nil!
 	verifyLawDuality(t, "TotalOrder_PreorderDiffNil",
 		law.TotalOrder(kpGen, kpKeyOnlyCmp, nil),
 		[]lawAxiomFault{
@@ -929,9 +1214,6 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 		assay.MustExhaust(64),
 	)
 
-	// Full TotalOrder (diff != nil): valid + 4 single-axiom negative controls
-	// covering reflexivity, skew-symmetry, transitivity, and antisymmetry
-	// (kpKeyOnlyCmp already proved above that it satisfies the first three).
 	twoElemDom := assay.Sample(0, 1)
 	verifyLawDuality(t, "TotalOrder",
 		law.TotalOrder(smallDom, stdIntCmp, law.Equal[int]()),
@@ -952,7 +1234,6 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 					if a == b {
 						return 0
 					}
-					// Reflexive and antisymmetric on {0, 1}, violating skew-symmetry!
 					return -1
 				}, law.Equal[int]()),
 				wantSubstring: "TotalOrder: skew-symmetry violated",
@@ -973,7 +1254,7 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 
 	// 3. Idempotent: valid + negative control.
 	intDom := assay.Range(-20, 20)
-	clamp0To5 := func(x int) int {
+	clamp0To5 := law.Pure(func(x int) int {
 		if x < 0 {
 			return 0
 		}
@@ -981,13 +1262,13 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 			return 5
 		}
 		return x
-	}
+	})
 	verifyLawDuality(t, "Idempotent",
 		law.Idempotent(intDom, clamp0To5, law.Equal[int]()),
 		[]lawAxiomFault{
 			{
 				axiom:         "idempotence",
-				prop:          law.Idempotent(intDom, func(x int) int { return x + 1 }, law.Equal[int]()),
+				prop:          law.Idempotent(intDom, law.Pure(func(x int) int { return x + 1 }), law.Equal[int]()),
 				wantSubstring: "Idempotent:",
 			},
 		},
@@ -995,16 +1276,16 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 
 	// 4. Commutative (including distinct input V and result R types): valid + negative control.
 	verifyLawDuality(t, "Commutative",
-		law.Commutative(intDom, func(a, b int) [2]int {
+		law.Commutative(intDom, law.Pure2(func(a, b int) [2]int {
 			if a <= b {
 				return [2]int{a, b}
 			}
 			return [2]int{b, a}
-		}, law.Equal[[2]int]()),
+		}), law.Equal[[2]int]()),
 		[]lawAxiomFault{
 			{
 				axiom:         "commutativity",
-				prop:          law.Commutative(intDom, func(a, b int) int { return a - b }, law.Equal[int]()),
+				prop:          law.Commutative(intDom, law.Pure2(func(a, b int) int { return a - b }), law.Equal[int]()),
 				wantSubstring: "Commutative:",
 			},
 		},
@@ -1013,11 +1294,11 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 	// 5. Associative (using non-commutative, non-idempotent string concatenation as valid control!):
 	strDom := assay.String(0, 5, assay.ASCII())
 	verifyLawDuality(t, "Associative",
-		law.Associative(strDom, func(a, b string) string { return a + b }, law.Equal[string]()),
+		law.Associative(strDom, law.Pure2(func(a, b string) string { return a + b }), law.Equal[string]()),
 		[]lawAxiomFault{
 			{
 				axiom:         "associativity",
-				prop:          law.Associative(intDom, func(a, b int) int { return a - b }, law.Equal[int]()),
+				prop:          law.Associative(intDom, law.Pure2(func(a, b int) int { return a - b }), law.Equal[int]()),
 				wantSubstring: "Associative:",
 			},
 		},
@@ -1028,11 +1309,8 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 	u8Dom := assay.Map(assay.Range(0, 3), func(v int) uint8 { return uint8(v) })
 	u8Diff := law.Equal[uint8]()
 
-	// (a) Modular addition a+b is Commutative AND Associative, violating ONLY Idempotence:
 	addU8 := func(a, b uint8) uint8 { return a + b }
-	// (b) Left-zero band join(a, b)=a is Idempotent AND Associative, violating ONLY Commutativity:
 	leftBandU8 := func(a, _ uint8) uint8 { return a }
-	// (c) Symmetric RPS tournament winner on {0, 1, 2} is Idempotent AND Commutative, violating ONLY Associativity:
 	rpsDom := assay.Sample[uint8](0, 1, 2)
 	rpsJoin := func(a, b uint8) uint8 {
 		if a == b {
@@ -1047,18 +1325,17 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 		return 0
 	}
 
-	// Prove sibling-axiom satisfaction directly before running JoinSemilattice duality:
 	baseTemp := t.TempDir()
 	for _, sibCheck := range []struct {
 		name string
 		prop func(*assay.T)
 	}{
-		{"addU8_is_Commutative", law.Commutative(u8Dom, addU8, u8Diff)},
-		{"addU8_is_Associative", law.Associative(u8Dom, addU8, u8Diff)},
-		{"leftBandU8_is_Idempotent", law.Idempotent(u8Dom, func(x uint8) uint8 { return leftBandU8(x, x) }, u8Diff)},
-		{"leftBandU8_is_Associative", law.Associative(u8Dom, leftBandU8, u8Diff)},
-		{"rpsJoin_is_Idempotent", law.Idempotent(rpsDom, func(x uint8) uint8 { return rpsJoin(x, x) }, u8Diff)},
-		{"rpsJoin_is_Commutative", law.Commutative(rpsDom, rpsJoin, u8Diff)},
+		{"addU8_is_Commutative", law.Commutative(u8Dom, law.Pure2(addU8), u8Diff)},
+		{"addU8_is_Associative", law.Associative(u8Dom, law.Pure2(addU8), u8Diff)},
+		{"leftBandU8_is_Idempotent", law.Idempotent(u8Dom, law.Pure(func(x uint8) uint8 { return leftBandU8(x, x) }), u8Diff)},
+		{"leftBandU8_is_Associative", law.Associative(u8Dom, law.Pure2(leftBandU8), u8Diff)},
+		{"rpsJoin_is_Idempotent", law.Idempotent(rpsDom, law.Pure(func(x uint8) uint8 { return rpsJoin(x, x) }), u8Diff)},
+		{"rpsJoin_is_Commutative", law.Commutative(rpsDom, law.Pure2(rpsJoin), u8Diff)},
 	} {
 		failed, panicked, diag := runIsolatedCheck(baseTemp, sibCheck.name, sibCheck.prop, []assay.Option{assay.MustExhaust(128)})
 		if failed || panicked {
@@ -1067,35 +1344,36 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 		}
 	}
 
-	maxU8 := func(a, b uint8) uint8 {
+	maxU8 := law.Pure2(func(a, b uint8) uint8 {
 		if a >= b {
 			return a
 		}
 		return b
-	}
+	})
 	verifyLawDuality(t, "JoinSemilattice",
 		law.JoinSemilattice(rpsDom, maxU8, u8Diff),
 		[]lawAxiomFault{
 			{
 				axiom:         "idempotence",
-				prop:          law.JoinSemilattice(u8Dom, addU8, u8Diff),
+				prop:          law.JoinSemilattice(u8Dom, law.Pure2(addU8), u8Diff),
 				wantSubstring: "JoinSemilattice: idempotence violated",
 			},
 			{
 				axiom:         "commutativity",
-				prop:          law.JoinSemilattice(u8Dom, leftBandU8, u8Diff),
+				prop:          law.JoinSemilattice(u8Dom, law.Pure2(leftBandU8), u8Diff),
 				wantSubstring: "JoinSemilattice: commutativity violated",
 			},
 			{
 				axiom:         "associativity",
-				prop:          law.JoinSemilattice(rpsDom, rpsJoin, u8Diff),
+				prop:          law.JoinSemilattice(rpsDom, law.Pure2(rpsJoin), u8Diff),
 				wantSubstring: "JoinSemilattice: associativity violated",
 			},
 		},
 		assay.MustExhaust(128),
 	)
 
-	// 7a. SingleFault over R = error: valid multi-fault validator + 4 single-axiom negative controls.
+	// 7a. SingleFault over R = error: valid multi-fault validator + 5 single-axiom negative controls
+	//     (including forgotten-sentinel unclassified error rejection under fail-closed ErrIs).
 	type boundedWindow struct {
 		Lo    int
 		Hi    int
@@ -1105,6 +1383,7 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 	errWinInverted := errors.New("window lo > hi")
 	errWinZeroLim := errors.New("window limit <= 0")
 	errWinWrong := errors.New("unrelated window error")
+	errWinForgotten := errors.New("forgotten sentinel")
 
 	winGen := assay.Custom(func(at *assay.T) boundedWindow {
 		lo := assay.Range(0, 10).Draw(at, "lo")
@@ -1112,7 +1391,7 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 		lim := assay.Range(1, 5).Draw(at, "limit")
 		return boundedWindow{Lo: lo, Hi: lo + span, Limit: lim}
 	})
-	validWindow := func(w boundedWindow) error {
+	validWindowFn := func(w boundedWindow) error {
 		if w.Lo < 0 {
 			return errWinNegative
 		}
@@ -1124,6 +1403,7 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 		}
 		return nil
 	}
+	validWindow := law.Pure(validWindowFn)
 	winFaults := []law.Fault[boundedWindow, error]{
 		{
 			Name: "negative-lo",
@@ -1158,20 +1438,20 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 		[]lawAxiomFault{
 			{
 				axiom: "baseline-valid",
-				prop: law.SingleFault(winGen, func(w boundedWindow) error {
-					if err := validWindow(w); err != nil {
+				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) error {
+					if err := validWindowFn(w); err != nil {
 						return err
 					}
 					if w.Hi >= 2 {
 						return errWinWrong
 					}
 					return nil
-				}, nil, winErrDiff, winFaults),
+				}), nil, winErrDiff, winFaults),
 				wantSubstring: "SingleFault: baseline eval",
 			},
 			{
 				axiom: "fault-refused",
-				prop: law.SingleFault(winGen, func(w boundedWindow) error {
+				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) error {
 					if w.Lo < 0 {
 						return errWinNegative
 					}
@@ -1179,12 +1459,12 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 						return errWinInverted
 					}
 					return nil
-				}, nil, winErrDiff, winFaults),
+				}), nil, winErrDiff, winFaults),
 				wantSubstring: "matched clean baseline",
 			},
 			{
 				axiom: "fault-outcome-matches",
-				prop: law.SingleFault(winGen, func(w boundedWindow) error {
+				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) error {
 					if w.Lo < 0 {
 						return errWinNegative
 					}
@@ -1195,8 +1475,31 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 						return errWinZeroLim
 					}
 					return nil
-				}, nil, winErrDiff, winFaults),
+				}), nil, winErrDiff, winFaults),
 				wantSubstring: "outcome mismatch",
+			},
+			{
+				axiom: "forgotten-sentinel-fails-closed-under-erris",
+				prop: law.SingleFault(
+					winGen,
+					law.Pure(func(w boundedWindow) error {
+						if w.Limit <= 0 {
+							return errors.New("completely wrong unlisted error")
+						}
+						return validWindowFn(w)
+					}),
+					nil,
+					// Omits errWinForgotten!
+					law.ErrIs(errWinNegative, errWinInverted),
+					[]law.Fault[boundedWindow, error]{
+						winFaults[0],
+						law.PureFault("forgotten-limit-arm", errWinForgotten, func(w boundedWindow) boundedWindow {
+							w.Limit = 0
+							return w
+						}),
+					},
+				),
+				wantSubstring: "unclassified error:",
 			},
 			{
 				axiom: "every-declared-fault-arm-reached",
@@ -1216,8 +1519,70 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 		assay.WithSeed(19),
 	)
 
-	// 7b. SingleFault over R = []string diagnostic codes (with nil clean baseline matching both nil and []string{}).
-	lintWindowCodes := func(w boundedWindow) []string {
+	// 7a2. SingleFault with ErrTarget, errors.Join multi-sentinel conjunctions, PureFault, When, and Check (Fault.Post).
+	errCategory := errors.New("window validation error")
+	evalStructured := func(badField string) func(*assay.T, boundedWindow) error {
+		return law.Pure(func(w boundedWindow) error {
+			if w.Lo < 0 {
+				f := "lo"
+				if badField != "" {
+					f = badField
+				}
+				return &lawDomainErr{field: f, lo: w.Lo, hi: w.Hi, category: errCategory, cause: errWinNegative}
+			}
+			if w.Lo > w.Hi {
+				return &lawDomainErr{field: "bounds", lo: w.Lo, hi: w.Hi, category: errCategory, cause: errWinInverted}
+			}
+			return nil
+		})
+	}
+	structuredFaults := []law.Fault[boundedWindow, error]{
+		law.PureFault("neg-lo", errors.Join(errCategory, errWinNegative), func(w boundedWindow) boundedWindow {
+			w.Lo = -1 - w.Limit
+			return w
+		}).Check(func(base, faulted boundedWindow, got error) string {
+			var de *lawDomainErr
+			if !errors.As(got, &de) || de.field != "lo" || de.lo != faulted.Lo || de.hi != base.Hi {
+				return fmt.Sprintf("got domain coords %+v, want field=lo lo=%d hi=%d", de, faulted.Lo, base.Hi)
+			}
+			return ""
+		}),
+		law.PureFault("inverted", errors.Join(errCategory, errWinInverted), func(w boundedWindow) boundedWindow {
+			w.Lo = w.Hi + 1
+			return w
+		}).When(func(w boundedWindow) bool {
+			return w.Hi >= 0
+		}),
+	}
+	verifyLawDuality(t, "SingleFault_ErrTargetAndPost",
+		law.SingleFault(winGen, evalStructured(""), nil, law.ErrTarget(), structuredFaults),
+		[]lawAxiomFault{
+			{
+				axiom: "missing-joined-cause-target",
+				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) error {
+					if w.Lo < 0 {
+						// Matches errCategory, missing errWinNegative!
+						return &lawDomainErr{field: "lo", lo: w.Lo, hi: w.Hi, category: errCategory, cause: errWinWrong}
+					}
+					if w.Lo > w.Hi {
+						return &lawDomainErr{field: "bounds", lo: w.Lo, hi: w.Hi, category: errCategory, cause: errWinInverted}
+					}
+					return nil
+				}), nil, law.ErrTarget(), structuredFaults),
+				wantSubstring: "error target mismatch:",
+			},
+			{
+				axiom:         "dynamic-post-coordinate-check",
+				prop:          law.SingleFault(winGen, evalStructured("wrong_field"), nil, law.ErrTarget(), structuredFaults),
+				wantSubstring: "Post(",
+			},
+		},
+		assay.WithChecks(50),
+		assay.WithSeed(19),
+	)
+
+	// 7b. SingleFault over R = []string diagnostic codes.
+	lintWindowCodesFn := func(w boundedWindow) []string {
 		var codes []string
 		if w.Lo < 0 {
 			codes = append(codes, "E_NEG_LO")
@@ -1262,39 +1627,39 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 		},
 	}
 	verifyLawDuality(t, "SingleFault_DiagnosticCodes",
-		law.SingleFault(winGen, lintWindowCodes, nil, law.SlicesEqual[string](), codeFaults),
+		law.SingleFault(winGen, law.Pure(lintWindowCodesFn), nil, law.SlicesEqual[string](), codeFaults),
 		[]lawAxiomFault{
 			{
 				axiom: "baseline-clean",
-				prop: law.SingleFault(winGen, func(w boundedWindow) []string {
-					if out := lintWindowCodes(w); len(out) > 0 {
+				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) []string {
+					if out := lintWindowCodesFn(w); len(out) > 0 {
 						return out
 					}
 					if w.Limit >= 2 {
 						return []string{"E_SPURIOUS"}
 					}
 					return nil
-				}, nil, law.SlicesEqual[string](), codeFaults),
+				}), nil, law.SlicesEqual[string](), codeFaults),
 				wantSubstring: "SingleFault: baseline eval",
 			},
 			{
 				axiom: "fault-not-clean",
-				prop: law.SingleFault(winGen, func(w boundedWindow) []string {
+				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) []string {
 					if w.Limit <= 0 {
 						return []string{}
 					}
-					return lintWindowCodes(w)
-				}, nil, law.SlicesEqual[string](), codeFaults),
+					return lintWindowCodesFn(w)
+				}), nil, law.SlicesEqual[string](), codeFaults),
 				wantSubstring: "matched clean baseline",
 			},
 			{
 				axiom: "fault-codes-match",
-				prop: law.SingleFault(winGen, func(w boundedWindow) []string {
+				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) []string {
 					if w.Limit <= 0 {
 						return []string{"E_WRONG_CODE"}
 					}
-					return lintWindowCodes(w)
-				}, nil, law.SlicesEqual[string](), codeFaults),
+					return lintWindowCodesFn(w)
+				}), nil, law.SlicesEqual[string](), codeFaults),
 				wantSubstring: "outcome mismatch",
 			},
 		},
@@ -1303,7 +1668,7 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 	)
 
 	// 7c. SingleFault over non-comparable struct slices R = []lawDiagFinding using SliceDiff(Equaler[lawDiagFinding]()).
-	lintFindings := func(w boundedWindow) []lawDiagFinding {
+	lintFindingsFn := func(w boundedWindow) []lawDiagFinding {
 		var out []lawDiagFinding
 		if w.Lo < 0 {
 			out = append(out, lawDiagFinding{code: "E_NEG_LO", fields: []string{"lo"}})
@@ -1334,36 +1699,36 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 		},
 	}
 	verifyLawDuality(t, "SingleFault_NonComparableStructSlice",
-		law.SingleFault(winGen, lintFindings, nil, findingDiff, findingFaults),
+		law.SingleFault(winGen, law.Pure(lintFindingsFn), nil, findingDiff, findingFaults),
 		[]lawAxiomFault{
 			{
 				axiom: "baseline-clean",
-				prop: law.SingleFault(winGen, func(w boundedWindow) []lawDiagFinding {
+				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) []lawDiagFinding {
 					if w.Hi >= 2 {
 						return []lawDiagFinding{{code: "E_BASE", fields: []string{"hi"}}}
 					}
-					return lintFindings(w)
-				}, nil, findingDiff, findingFaults),
+					return lintFindingsFn(w)
+				}), nil, findingDiff, findingFaults),
 				wantSubstring: "SingleFault: baseline eval",
 			},
 			{
 				axiom: "fault-not-clean",
-				prop: law.SingleFault(winGen, func(w boundedWindow) []lawDiagFinding {
+				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) []lawDiagFinding {
 					if w.Limit <= 0 {
 						return nil
 					}
-					return lintFindings(w)
-				}, nil, findingDiff, findingFaults),
+					return lintFindingsFn(w)
+				}), nil, findingDiff, findingFaults),
 				wantSubstring: "matched clean baseline",
 			},
 			{
 				axiom: "fault-element-matches",
-				prop: law.SingleFault(winGen, func(w boundedWindow) []lawDiagFinding {
+				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) []lawDiagFinding {
 					if w.Limit <= 0 {
 						return []lawDiagFinding{{code: "E_BAD_LIMIT", fields: []string{"wrong_field"}}}
 					}
-					return lintFindings(w)
-				}, nil, findingDiff, findingFaults),
+					return lintFindingsFn(w)
+				}), nil, findingDiff, findingFaults),
 				wantSubstring: "index 0 mismatch",
 			},
 		},
@@ -1372,9 +1737,9 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 	)
 
 	// 7d. SingleFault over boolean predicate R = bool (clean = true, Want = false).
-	isValidWindow := func(w boundedWindow) bool {
-		return validWindow(w) == nil
-	}
+	isValidWindow := law.Pure(func(w boundedWindow) bool {
+		return validWindowFn(w) == nil
+	})
 	boolFaults := []law.Fault[boundedWindow, bool]{
 		{
 			Name:  "negative-lo",
@@ -1392,22 +1757,227 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 		[]lawAxiomFault{
 			{
 				axiom: "baseline-true",
-				prop: law.SingleFault(winGen, func(w boundedWindow) bool {
-					return w.Hi < 2 && isValidWindow(w)
-				}, true, law.Equal[bool](), boolFaults),
+				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) bool {
+					return w.Hi < 2 && validWindowFn(w) == nil
+				}), true, law.Equal[bool](), boolFaults),
 				wantSubstring: "SingleFault: baseline eval",
 			},
 			{
 				axiom: "fault-false",
-				prop: law.SingleFault(winGen, func(w boundedWindow) bool {
+				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) bool {
 					return w.Lo >= 0
-				}, true, law.Equal[bool](), boolFaults),
+				}), true, law.Equal[bool](), boolFaults),
 				wantSubstring: "matched clean baseline true, want false",
 			},
 		},
 		assay.WithChecks(50),
 		assay.WithSeed(19),
 	)
+}
+
+func TestTrialScopedLifecycleIsolationAcrossEvaluatorLaws(t *testing.T) {
+	baseTemp := t.TempDir()
+	intGen := assay.Range(1, 20)
+	intDiff := law.Equal[int]()
+	wantErr := errors.New("negative input")
+	errDiff := law.ErrIs(wantErr)
+
+	var mu sync.Mutex
+	seenDirs := make(map[string]struct{})
+	cleanedDirs := 0
+	cancelledInCleanup := 0
+
+	touchEffect := func(at *assay.T, payload string) {
+		ctx := at.Context()
+		if ctx.Err() != nil {
+			at.Fatalf("trial context already cancelled during evaluation: %v", ctx.Err())
+		}
+		dir := at.TempDir()
+		mu.Lock()
+		if _, dup := seenDirs[dir]; dup {
+			mu.Unlock()
+			at.Fatalf("duplicate TempDir across callback invocations: %s", dir)
+		}
+		seenDirs[dir] = struct{}{}
+		mu.Unlock()
+
+		fp := filepath.Join(dir, "fixture.txt")
+		if err := os.WriteFile(fp, []byte(payload), 0o600); err != nil {
+			at.Fatalf("WriteFile failed: %v", err)
+		}
+		raw, err := os.ReadFile(fp)
+		if err != nil || string(raw) != payload {
+			at.Fatalf("ReadFile = (%q, %v), want %q", string(raw), err, payload)
+		}
+		at.Cleanup(func() {
+			mu.Lock()
+			cleanedDirs++
+			if ctx.Err() != nil {
+				cancelledInCleanup++
+			}
+			mu.Unlock()
+		})
+	}
+
+	laws := []struct {
+		name string
+		prop func(*assay.T)
+	}{
+		{
+			name: "Differential",
+			prop: law.Differential(intGen,
+				func(at *assay.T, x int) int {
+					touchEffect(at, strconv.Itoa(x))
+					return x * 2
+				},
+				func(at *assay.T, x int) int {
+					touchEffect(at, strconv.Itoa(x))
+					return x + x
+				},
+				intDiff,
+			),
+		},
+		{
+			name: "DifferentialErr",
+			prop: law.DifferentialErr(assay.Range(-5, 10),
+				func(at *assay.T, x int) (int, error) {
+					touchEffect(at, strconv.Itoa(x))
+					if x < 0 {
+						return 0, wantErr
+					}
+					return x, nil
+				},
+				func(at *assay.T, x int) (int, error) {
+					touchEffect(at, strconv.Itoa(x))
+					if x < 0 {
+						return 0, wantErr
+					}
+					return x, nil
+				},
+				intDiff,
+				errDiff,
+			),
+		},
+		{
+			name: "Idempotent",
+			prop: law.Idempotent(intGen,
+				func(at *assay.T, x int) int {
+					touchEffect(at, strconv.Itoa(x))
+					return min(x, 5)
+				},
+				intDiff,
+			),
+		},
+		{
+			name: "Commutative",
+			prop: law.Commutative(intGen,
+				func(at *assay.T, a, b int) int {
+					touchEffect(at, fmt.Sprintf("%d+%d", a, b))
+					return a + b
+				},
+				intDiff,
+			),
+		},
+		{
+			name: "Associative",
+			prop: law.Associative(intGen,
+				func(at *assay.T, a, b int) int {
+					touchEffect(at, fmt.Sprintf("%d*%d", a, b))
+					return a + b
+				},
+				intDiff,
+			),
+		},
+		{
+			name: "JoinSemilattice",
+			prop: law.JoinSemilattice(intGen,
+				func(at *assay.T, a, b int) int {
+					touchEffect(at, fmt.Sprintf("max(%d,%d)", a, b))
+					return max(a, b)
+				},
+				intDiff,
+			),
+		},
+		{
+			name: "SingleFault",
+			prop: law.SingleFault(intGen,
+				func(at *assay.T, v int) error {
+					touchEffect(at, strconv.Itoa(v))
+					if v < 0 {
+						return wantErr
+					}
+					return nil
+				},
+				nil,
+				errDiff,
+				[]law.Fault[int, error]{
+					law.PureFault("negate", wantErr, func(v int) int { return -v }),
+				},
+			),
+		},
+	}
+
+	for _, lc := range laws {
+		f, p, d := runIsolatedCheck(baseTemp, "Effectful_"+lc.name, lc.prop, []assay.Option{
+			assay.WithChecks(8),
+			assay.WithSeed(11),
+		})
+		if f || p {
+			t.Fatalf("%s effectful trial failed=%v panicked=%v diag=%s", lc.name, f, p, d)
+		}
+	}
+
+	mu.Lock()
+	totalDirs := len(seenDirs)
+	gotCleaned := cleanedDirs
+	gotCancelled := cancelledInCleanup
+	var lingering []string
+	for dir := range seenDirs {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			lingering = append(lingering, dir)
+		}
+	}
+	mu.Unlock()
+
+	if totalDirs == 0 || gotCleaned != totalDirs || gotCancelled != totalDirs || len(lingering) > 0 {
+		t.Fatalf("trial lifecycle cleanup mismatch: totalDirs=%d cleaned=%d cancelled=%d lingering=%v",
+			totalDirs, gotCleaned, gotCancelled, lingering)
+	}
+
+	// Verify trial-scoped at.Fatalf inside an evaluator reports a shrinkable assay trial failure cleanly.
+	fFatal, pFatal, dFatal := runIsolatedCheck(baseTemp, "Effectful_TrialFatalfShrinking",
+		law.Idempotent(assay.Range(0, 50), func(at *assay.T, x int) int {
+			if x >= 17 {
+				at.Fatalf("fixture setup failed at x=%d", x)
+			}
+			return x
+		}, intDiff),
+		[]assay.Option{assay.WithChecks(50), assay.WithSeed(77)},
+	)
+	if !fFatal || pFatal || !strings.Contains(dFatal, "fixture setup failed at x=17") || !strings.Contains(dFatal, "draw x = 17") {
+		t.Fatalf("trial-scoped at.Fatalf inside evaluator did not shrink cleanly: failed=%v panicked=%v diag=%s",
+			fFatal, pFatal, dFatal)
+	}
+}
+
+type lawDomainErr struct {
+	field    string
+	lo       int
+	hi       int
+	category error
+	cause    error
+}
+
+func (e *lawDomainErr) Error() string {
+	return fmt.Sprintf("%s [%d..%d]: %v: %v", e.field, e.lo, e.hi, e.category, e.cause)
+}
+
+func (e *lawDomainErr) Is(target error) bool {
+	return target == e.category
+}
+
+func (e *lawDomainErr) Unwrap() error {
+	return e.cause
 }
 
 type lawDiagFinding struct {

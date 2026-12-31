@@ -1864,10 +1864,11 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 	slices.Sort(wantAssayExports)
 
 	wantLawExports := []string{
-		"Associative", "Bijection", "BijectionRoundTrip", "BytesEqual", "Canonical", "Codec", "Commutative",
+		"Associative", "Bijection", "BijectionCanonical", "BijectionRoundTrip", "BytesEqual", "Canonical", "Codec", "Commutative",
 		"DecodeNoPanic", "Diff", "Differential", "DifferentialErr", "Equal", "Equaler",
-		"ErrClass", "ErrDiff", "ErrIs", "ErrPresence", "Fault",
-		"Idempotent", "JoinSemilattice", "OrderPreserving", "PrefixCodec", "PrefixFree",
+		"ErrClass", "ErrDiff", "ErrIs", "ErrPresence", "ErrTarget", "Fault",
+		"Idempotent", "JoinSemilattice", "MapDiff", "MapsEqual", "OrderPreserving", "PrefixCodec", "PrefixFree",
+		"Pure", "Pure2", "PureErr", "PureFault",
 		"RoundTrip", "SingleFault", "SliceDiff", "SlicesEqual", "TotalOrder", "TrailingGarbageRefused",
 		"TruncatedRefused",
 	}
@@ -2038,6 +2039,7 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		{"Pre", types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", faultV)), types.NewTuple(types.NewVar(0, nil, "", types.Typ[types.Bool])), false)},
 		{"Apply", types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", assayTPtr), types.NewVar(0, nil, "", faultV)), types.NewTuple(types.NewVar(0, nil, "", faultV)), false)},
 		{"Want", faultR},
+		{"Post", types.NewSignatureType(nil, nil, nil, types.NewTuple(types.NewVar(0, nil, "", faultV), types.NewVar(0, nil, "", faultV), types.NewVar(0, nil, "", faultR)), types.NewTuple(types.NewVar(0, nil, "", types.Typ[types.String])), false)},
 	}); err != nil {
 		return err
 	}
@@ -2086,34 +2088,39 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		"Step":             {valMethods: []string{"Exec", "GoString", "Name", "String"}, ptrMethods: []string{"Exec", "GoString", "Name", "String"}},
 		"Plan":             {valMethods: []string{"CheckInit", "GoString", "Run", "Steps", "String"}, ptrMethods: []string{"CheckInit", "GoString", "Run", "Steps", "String"}},
 	}
-	for _, name := range assayScope.Names() {
-		tn, ok := assayScope.Lookup(name).(*types.TypeName)
-		if !ok || !tn.Exported() {
-			continue
-		}
-		wm, ok := wantAssayTypeMethods[name]
-		if !ok {
-			return fmt.Errorf("REQ-arch-scope: unaccounted exported type assay.%s", name)
-		}
-		if gotVal := exportedMethodSetNames(tn.Type()); !slices.Equal(gotVal, wm.valMethods) {
-			return fmt.Errorf("REQ-arch-scope: assay.%s exported methods = %v, want %v", name, gotVal, wm.valMethods)
-		}
-		if _, isIface := tn.Type().Underlying().(*types.Interface); !isIface {
-			if gotPtr := exportedMethodSetNames(types.NewPointer(tn.Type())); !slices.Equal(gotPtr, wm.ptrMethods) {
-				return fmt.Errorf("REQ-arch-scope: *assay.%s exported methods = %v, want %v", name, gotPtr, wm.ptrMethods)
-			}
-		}
+	wantLawTypeMethods := map[string]methodClosureWant{
+		"Bijection":   {valMethods: []string{"Inverse"}, ptrMethods: []string{"Inverse"}},
+		"Codec":       {},
+		"Diff":        {},
+		"ErrDiff":     {},
+		"Fault":       {valMethods: []string{"Check", "When"}, ptrMethods: []string{"Check", "When"}},
+		"PrefixCodec": {},
 	}
-	for _, name := range lawScope.Names() {
-		tn, ok := lawScope.Lookup(name).(*types.TypeName)
-		if !ok || !tn.Exported() {
-			continue
-		}
-		if gotVal := exportedMethodSetNames(tn.Type()); len(gotVal) != 0 {
-			return fmt.Errorf("REQ-arch-scope: law.%s exported methods = %v, want []", name, gotVal)
-		}
-		if gotPtr := exportedMethodSetNames(types.NewPointer(tn.Type())); len(gotPtr) != 0 {
-			return fmt.Errorf("REQ-arch-scope: *law.%s exported methods = %v, want []", name, gotPtr)
+	for _, mSpec := range []struct {
+		pkgName string
+		scope   *types.Scope
+		want    map[string]methodClosureWant
+	}{
+		{"assay", assayScope, wantAssayTypeMethods},
+		{"law", lawScope, wantLawTypeMethods},
+	} {
+		for _, name := range mSpec.scope.Names() {
+			tn, ok := mSpec.scope.Lookup(name).(*types.TypeName)
+			if !ok || !tn.Exported() {
+				continue
+			}
+			wm, ok := mSpec.want[name]
+			if !ok {
+				return fmt.Errorf("REQ-arch-scope: unaccounted exported type %s.%s", mSpec.pkgName, name)
+			}
+			if gotVal := exportedMethodSetNames(tn.Type()); !slices.Equal(gotVal, wm.valMethods) {
+				return fmt.Errorf("REQ-arch-scope: %s.%s exported methods = %v, want %v", mSpec.pkgName, name, gotVal, wm.valMethods)
+			}
+			if _, isIface := tn.Type().Underlying().(*types.Interface); !isIface {
+				if gotPtr := exportedMethodSetNames(types.NewPointer(tn.Type())); !slices.Equal(gotPtr, wm.ptrMethods) {
+					return fmt.Errorf("REQ-arch-scope: *%s.%s exported methods = %v, want %v", mSpec.pkgName, name, gotPtr, wm.ptrMethods)
+				}
+			}
 		}
 	}
 
@@ -7370,6 +7377,12 @@ func TestModuleArchitecturePurityScopeAndStratificationAnalyzers(t *testing.T) {
 	})
 	mustReject("call_exposes_forbidden_exec_method", "assay.Call exported methods =", func(c *moduleCorpusSnapshot) {
 		c.pkgs[assayModulePath].prodFiles["inj_call_exec.go"] = parseSynthetic("assay", "func (c Call[M, S]) Exec(tb TB, s S) {}")
+	})
+	mustReject("law_codec_exposes_forbidden_method", "law.Codec exported methods =", func(c *moduleCorpusSnapshot) {
+		c.pkgs[lawPkgPath].prodFiles["inj_codec_method.go"] = parseSynthetic("law", "// Extra is forbidden.\nfunc (c Codec[V]) Extra() {}")
+	})
+	mustReject("law_fault_exposes_forbidden_method", "*law.Fault exported methods =", func(c *moduleCorpusSnapshot) {
+		c.pkgs[lawPkgPath].prodFiles["inj_fault_method.go"] = parseSynthetic("law", "// Extra is forbidden.\nfunc (f *Fault[V, R]) Extra() {}")
 	})
 	mustReject("unexported_return_type_on_export", "returns unexported type", func(c *moduleCorpusSnapshot) {
 		replaceProdFile(c, lawPkgPath, "law.go", "law/law.go",

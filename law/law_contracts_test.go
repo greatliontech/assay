@@ -1,6 +1,8 @@
 package law_test
 
 import (
+	"bytes"
+	"encoding/binary"
 	"errors"
 	"strings"
 	"sync"
@@ -18,26 +20,37 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 	eqDiff := law.Equal[uint16]()
 	eqrDiff := law.Equaler[caseInsensitiveText]()
 	sliceObjDiff := law.SliceDiff(eqrDiff)
+	mapsEqDiff := law.MapsEqual[string, int]()
+	mapObjDiff := law.MapDiff[string](eqrDiff)
 	bytesDiff := law.BytesEqual()
 	slicesDiff := law.SlicesEqual[int]()
 	presDiff := law.ErrPresence()
 	sentErr := errors.New("shared-sentinel")
-	isDiff := law.ErrIs(sentErr)
+	sentCause := errors.New("shared-cause")
+	isDiff := law.ErrIs(sentErr, sentCause)
+	targetDiff := law.ErrTarget()
 	classDiff := law.ErrClass(func(err error) string { return err.Error() })
+
+	u16Bij := law.Bijection[uint16, [2]byte]{
+		Forward: func(v uint16) ([2]byte, error) {
+			return [2]byte{byte(v >> 8), byte(v)}, nil
+		},
+		Reverse: func(p [2]byte) (uint16, error) {
+			return (uint16(p[0]) << 8) | uint16(p[1]), nil
+		},
+	}
+	pairGen := assay.Custom(func(at *assay.T) [2]byte {
+		return [2]byte{assay.Int[byte]().Draw(at, "hi"), assay.Int[byte]().Draw(at, "lo")}
+	})
 
 	sharedProps := []struct {
 		name string
 		prop func(*assay.T)
 	}{
 		{"RoundTrip", law.RoundTrip(u16Gen, goodCodec, eqDiff)},
-		{"BijectionRoundTrip", law.BijectionRoundTrip(u16Gen, law.Bijection[uint16, [2]byte]{
-			Forward: func(v uint16) ([2]byte, error) {
-				return [2]byte{byte(v >> 8), byte(v)}, nil
-			},
-			Reverse: func(p [2]byte) (uint16, error) {
-				return (uint16(p[0]) << 8) | uint16(p[1]), nil
-			},
-		}, eqDiff)},
+		{"BijectionRoundTrip", law.BijectionRoundTrip(u16Gen, u16Bij, eqDiff)},
+		{"BijectionInverseRoundTrip", law.BijectionRoundTrip(pairGen, u16Bij.Inverse(), law.Equal[[2]byte]())},
+		{"BijectionCanonical", law.BijectionCanonical(u16Gen, pairGen, u16Bij, eqDiff, law.Equal[[2]byte]())},
 		{"Canonical", law.Canonical(u16Gen, goodCodec)},
 		{"OrderPreserving", law.OrderPreserving(u16Gen, goodCodec, cmpU16)},
 		{"TrailingGarbageRefused", law.TrailingGarbageRefused(u16Gen, goodCodec)},
@@ -45,51 +58,57 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 		{"PrefixFree", law.PrefixFree(u16Gen, goodPrefix, eqDiff)},
 		{"DecodeNoPanic", law.DecodeNoPanic(u16Gen, goodCodec)},
 		{"Differential", law.Differential(u16Gen,
-			func(v uint16) uint16 { return v >> 1 },
-			func(v uint16) uint16 { return v / 2 },
+			law.Pure(func(v uint16) uint16 { return v >> 1 }),
+			law.Pure(func(v uint16) uint16 { return v / 2 }),
 			eqDiff,
 		)},
 		{"DifferentialErr", law.DifferentialErr(u16Gen,
-			func(v uint16) (uint16, error) {
+			law.PureErr(func(v uint16) (uint16, error) {
 				if v == 0 {
 					return 0, sentErr
 				}
 				return v, nil
-			},
-			func(v uint16) (uint16, error) {
+			}),
+			law.PureErr(func(v uint16) (uint16, error) {
 				if v == 0 {
 					return 0, sentErr
 				}
 				return v, nil
-			},
+			}),
 			eqDiff, isDiff,
 		)},
 		{"TotalOrder", law.TotalOrder(u16Gen, cmpU16, eqDiff)},
-		{"Idempotent", law.Idempotent(u16Gen, func(v uint16) uint16 { return v & 0x00FF }, eqDiff)},
-		{"Commutative", law.Commutative(u16Gen, func(a, b uint16) uint16 { return a ^ b }, eqDiff)},
-		{"Associative", law.Associative(u16Gen, func(a, b uint16) uint16 { return a + b }, eqDiff)},
-		{"JoinSemilattice", law.JoinSemilattice(u16Gen, func(a, b uint16) uint16 {
+		{"Idempotent", law.Idempotent(u16Gen, law.Pure(func(v uint16) uint16 { return v & 0x00FF }), eqDiff)},
+		{"Commutative", law.Commutative(u16Gen, law.Pure2(func(a, b uint16) uint16 { return a ^ b }), eqDiff)},
+		{"Associative", law.Associative(u16Gen, law.Pure2(func(a, b uint16) uint16 { return a + b }), eqDiff)},
+		{"JoinSemilattice", law.JoinSemilattice(u16Gen, law.Pure2(func(a, b uint16) uint16 {
 			if a >= b {
 				return a
 			}
 			return b
-		}, eqDiff)},
+		}), eqDiff)},
 		{"SingleFault", law.SingleFault(
 			assay.Range(0, 100),
-			func(v int) error {
-				if v < 0 || v > 100 {
+			law.Pure(func(v int) error {
+				if v < 0 {
+					return errors.Join(sentErr, sentCause)
+				}
+				if v > 100 {
 					return sentErr
 				}
 				return nil
-			},
+			}),
 			nil,
-			isDiff,
+			targetDiff,
 			[]law.Fault[int, error]{
-				{
-					Name:  "underflow",
-					Apply: func(at *assay.T, _ int) int { return -assay.Range(1, 10).Draw(at, "under") },
-					Want:  sentErr,
-				},
+				law.PureFault("underflow", errors.Join(sentErr, sentCause), func(v int) int {
+					return -1 - v
+				}).Check(func(base, faulted int, _ error) string {
+					if faulted != -1-base {
+						return "faulted mismatch"
+					}
+					return ""
+				}),
 				{
 					Name:  "overflow",
 					Pre:   func(v int) bool { return v >= 10 },
@@ -100,12 +119,12 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 		)},
 		{"SingleFaultSlice", law.SingleFault(
 			assay.Range(0, 100),
-			func(v int) []caseInsensitiveText {
+			law.Pure(func(v int) []caseInsensitiveText {
 				if v < 0 {
 					return []caseInsensitiveText{"UnderFlow"}
 				}
 				return nil
-			},
+			}),
 			nil,
 			sliceObjDiff,
 			[]law.Fault[int, []caseInsensitiveText]{
@@ -139,6 +158,16 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 				errCh <- "SliceDiff race mismatch"
 				return
 			}
+			if mapsEqDiff(map[string]int{"k": 1}, map[string]int{"k": 1}) != "" ||
+				mapsEqDiff(map[string]int{"k": 1}, map[string]int{"k": 2}) == "" {
+				errCh <- "MapsEqual race mismatch"
+				return
+			}
+			if mapObjDiff(map[string]caseInsensitiveText{"k": "Ab"}, map[string]caseInsensitiveText{"k": "aB"}) != "" ||
+				mapObjDiff(map[string]caseInsensitiveText{"k": "a"}, map[string]caseInsensitiveText{"k": "b"}) == "" {
+				errCh <- "MapDiff race mismatch"
+				return
+			}
 			if bytesDiff([]byte{1}, []byte{1}) != "" || bytesDiff([]byte{1}, []byte{2}) == "" {
 				errCh <- "BytesEqual race mismatch"
 				return
@@ -153,6 +182,11 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 			}
 			if isDiff(sentErr, sentErr) != "" || isDiff(sentErr, errors.New("other")) == "" {
 				errCh <- "ErrIs race mismatch"
+				return
+			}
+			if targetDiff(errors.Join(sentErr, sentCause), sentErr) != "" ||
+				targetDiff(sentErr, errors.Join(sentErr, sentCause)) == "" {
+				errCh <- "ErrTarget race mismatch"
 				return
 			}
 			if classDiff(sentErr, sentErr) != "" || classDiff(sentErr, errors.New("other")) == "" {
@@ -178,7 +212,6 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 	}
 
 	// 2. Counterexample shrinking through assay.Check on failing law properties:
-	//    Verify drawn counterexamples shrink deterministically to exact minimal thresholds.
 	fRT, pRT, dRT := runIsolatedCheck(baseTemp, "ShrinkRoundTripThreshold",
 		law.RoundTrip(assay.Range(0, 1000), law.Codec[int]{
 			Encode: func(v int) ([]byte, error) {
@@ -220,13 +253,13 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 	fDiff, pDiff, dDiff := runIsolatedCheck(baseTemp, "ShrinkDifferentialThreshold",
 		law.Differential(
 			assay.Range(0, 1000),
-			func(x int) int {
+			law.Pure(func(x int) int {
 				if x >= 42 {
 					return x - 1
 				}
 				return x
-			},
-			func(x int) int { return x },
+			}),
+			law.Pure(func(x int) int { return x }),
 			law.Equal[int](),
 		),
 		[]assay.Option{assay.WithChecks(50), assay.WithSeed(77)},
@@ -238,13 +271,13 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 	fDiffErr, pDiffErr, dDiffErr := runIsolatedCheck(baseTemp, "ShrinkDifferentialErrValueThreshold",
 		law.DifferentialErr(
 			assay.Range(0, 1000),
-			func(x int) (int, error) {
+			law.PureErr(func(x int) (int, error) {
 				if x >= 42 {
 					return x - 1, nil
 				}
 				return x, nil
-			},
-			func(x int) (int, error) { return x, nil },
+			}),
+			law.PureErr(func(x int) (int, error) { return x, nil }),
 			law.Equal[int](),
 			law.ErrPresence(),
 		),
@@ -257,13 +290,13 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 	fDiffErrOnly, pDiffErrOnly, dDiffErrOnly := runIsolatedCheck(baseTemp, "ShrinkDifferentialErrErrorThreshold",
 		law.DifferentialErr(
 			assay.Range(0, 1000),
-			func(x int) (int, error) {
+			law.PureErr(func(x int) (int, error) {
 				if x >= 42 {
 					return 0, sentErr
 				}
 				return x, nil
-			},
-			func(x int) (int, error) { return x, nil },
+			}),
+			law.PureErr(func(x int) (int, error) { return x, nil }),
 			law.Equal[int](),
 			law.ErrPresence(),
 		),
@@ -273,12 +306,13 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 		t.Fatalf("DifferentialErr error threshold failed=%v panicked=%v, want minimal 'draw in = 42':\n%s", fDiffErrOnly, pDiffErrOnly, dDiffErrOnly)
 	}
 
-	// 3. Top-level draw label rendering and empty-encoding discard attribution across remaining law constructors:
+	// 3. Top-level draw label rendering, post-Encode suffix draw ordering, and empty-encoding discard attribution:
 	int1 := assay.Just(1)
 	drawLabelCases := []struct {
-		name       string
-		prop       func(*assay.T)
-		wantLabels []string
+		name         string
+		prop         func(*assay.T)
+		wantLabels   []string
+		forbidLabels []string
 	}{
 		{
 			name: "BijectionRoundTrip_Labels",
@@ -289,12 +323,42 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 			wantLabels: []string{"draw x ="},
 		},
 		{
-			name: "Canonical_Labels",
+			name: "BijectionCanonical_ProbeLabels",
+			prop: law.BijectionCanonical(
+				assay.Range(0, 1),
+				assay.Range(10, 11),
+				law.Bijection[int, int]{
+					Forward: func(v int) (int, error) { return v, nil },
+					Reverse: func(v int) (int, error) { return v % 2, nil },
+				},
+				law.Equal[int](),
+				law.Equal[int](),
+			),
+			wantLabels: []string{"draw a =", "draw probe ="},
+		},
+		{
+			name: "BijectionCanonical_ForwardFailureOmitsProbeDraw",
+			prop: law.BijectionCanonical(
+				assay.Range(0, 1),
+				assay.Range(10, 11),
+				law.Bijection[int, int]{
+					Forward: func(int) (int, error) { return 0, errTestEncode },
+					Reverse: func(v int) (int, error) { return v, nil },
+				},
+				law.Equal[int](),
+				law.Equal[int](),
+			),
+			wantLabels:   []string{"draw a ="},
+			forbidLabels: []string{"draw probe ="},
+		},
+		{
+			name: "Canonical_SingleProbeLabel",
 			prop: law.Canonical(assay.Range(1, 2), law.Codec[int]{
 				Encode: func(v int) ([]byte, error) { return []byte{byte(v)}, nil },
 				Decode: func([]byte) (int, error) { return 1, nil },
 			}),
-			wantLabels: []string{"draw x =", "draw raw =", "draw ins_pos =", "draw ins_bytes =", "draw flip_idx =", "draw flip_delta =", "draw del_pos =", "draw del_len ="},
+			wantLabels:   []string{"draw x =", "draw probe = []byte{"},
+			forbidLabels: []string{"draw raw =", "draw ins_pos =", "draw ins_bytes =", "draw flip_idx =", "draw flip_delta =", "draw del_pos =", "draw del_len ="},
 		},
 		{
 			name: "OrderPreserving_Labels",
@@ -311,6 +375,15 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 				Decode: func(b []byte) (int, error) { return int(b[0]), nil },
 			}),
 			wantLabels: []string{"draw x =", "draw trailing ="},
+		},
+		{
+			name: "TrailingGarbageRefused_EncodeFailureOmitsTrailingDraw",
+			prop: law.TrailingGarbageRefused(assay.Range(0, 1), law.Codec[int]{
+				Encode: func(int) ([]byte, error) { return nil, errTestEncode },
+				Decode: func(b []byte) (int, error) { return int(b[0]), nil },
+			}),
+			wantLabels:   []string{"draw x ="},
+			forbidLabels: []string{"draw trailing ="},
 		},
 		{
 			name: "TruncatedRefused_Labels",
@@ -337,17 +410,45 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 			wantLabels: []string{"draw x =", "draw suffix ="},
 		},
 		{
-			name: "DecodeNoPanic_Labels",
+			name: "PrefixFree_EncodeFailureOmitsSuffixDraw",
+			prop: law.PrefixFree(assay.Range(0, 1), law.PrefixCodec[int]{
+				Encode:       func(int) ([]byte, error) { return nil, errTestEncode },
+				DecodePrefix: func(b []byte) (int, int, error) { return int(b[0]), 1, nil },
+			}, law.Equal[int]()),
+			wantLabels:   []string{"draw x ="},
+			forbidLabels: []string{"draw suffix ="},
+		},
+		{
+			name: "DecodeNoPanic_SingleProbeLabelAndDecodeAttribution",
 			prop: law.DecodeNoPanic(assay.Range(1, 2), law.Codec[int]{
 				Encode: func(v int) ([]byte, error) { return []byte{byte(v)}, nil },
 				Decode: func(b []byte) (int, error) {
-					if len(b) > 1 {
-						panic("boom")
+					if len(b) != 1 {
+						panic("decode-crash")
 					}
 					return int(b[0]), nil
 				},
 			}),
-			wantLabels: []string{"draw x ="},
+			wantLabels:   []string{"draw x =", "draw probe = []byte{", "DecodeNoPanic: panic in Decode on probe []byte{"},
+			forbidLabels: []string{"draw raw =", "draw ins_pos =", "draw flip_idx =", "draw del_pos ="},
+		},
+		{
+			name: "DecodeNoPanic_ReEncodeCrashAttribution",
+			prop: law.DecodeNoPanic(assay.Range(1, 2), law.Codec[int]{
+				Encode: func(v int) ([]byte, error) {
+					if v < 0 {
+						panic("reencode-crash")
+					}
+					return []byte{byte(v)}, nil
+				},
+				Decode: func(b []byte) (int, error) {
+					if len(b) == 1 {
+						return int(b[0]), nil
+					}
+					return -1, nil
+				},
+			}),
+			wantLabels: []string{"draw x =", "draw probe = []byte{", "DecodeNoPanic: panic in re-Encode on probe []byte{"},
 		},
 		{
 			name:       "TotalOrder_Labels",
@@ -356,30 +457,30 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 		},
 		{
 			name:       "Idempotent_Labels",
-			prop:       law.Idempotent(assay.Range(0, 1), func(x int) int { return x + 1 }, law.Equal[int]()),
+			prop:       law.Idempotent(assay.Range(0, 1), law.Pure(func(x int) int { return x + 1 }), law.Equal[int]()),
 			wantLabels: []string{"draw x ="},
 		},
 		{
 			name:       "Commutative_Labels",
-			prop:       law.Commutative(assay.Range(0, 1), func(a, b int) int { return a - b }, law.Equal[int]()),
+			prop:       law.Commutative(assay.Range(0, 1), law.Pure2(func(a, b int) int { return a - b }), law.Equal[int]()),
 			wantLabels: []string{"draw a =", "draw b ="},
 		},
 		{
 			name:       "Associative_Labels",
-			prop:       law.Associative(assay.Range(1, 2), func(a, b int) int { return a - b }, law.Equal[int]()),
+			prop:       law.Associative(assay.Range(1, 2), law.Pure2(func(a, b int) int { return a - b }), law.Equal[int]()),
 			wantLabels: []string{"draw a =", "draw b =", "draw c ="},
 		},
 		{
 			name:       "JoinSemilattice_Labels",
-			prop:       law.JoinSemilattice(assay.Range(1, 2), func(a, b int) int { return a + b }, law.Equal[int]()),
+			prop:       law.JoinSemilattice(assay.Range(1, 2), law.Pure2(func(a, b int) int { return a + b }), law.Equal[int]()),
 			wantLabels: []string{"draw a =", "draw b =", "draw c ="},
 		},
 		{
 			name: "Differential_Labels",
 			prop: law.Differential(
 				assay.Range(0, 1),
-				func(x int) int { return x + 1 },
-				func(x int) int { return x },
+				law.Pure(func(x int) int { return x + 1 }),
+				law.Pure(func(x int) int { return x }),
 				law.Equal[int](),
 			),
 			wantLabels: []string{"draw in ="},
@@ -388,8 +489,8 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 			name: "DifferentialErr_Labels",
 			prop: law.DifferentialErr(
 				assay.Range(0, 1),
-				func(x int) (int, error) { return x + 1, nil },
-				func(x int) (int, error) { return x, nil },
+				law.PureErr(func(x int) (int, error) { return x + 1, nil }),
+				law.PureErr(func(x int) (int, error) { return x, nil }),
 				law.Equal[int](),
 				law.ErrPresence(),
 			),
@@ -399,15 +500,11 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 			name: "SingleFault_Labels",
 			prop: law.SingleFault(
 				assay.Range(1, 2),
-				func(int) error { return nil },
+				law.Pure(func(int) error { return nil }),
 				nil,
 				law.ErrPresence(),
 				[]law.Fault[int, error]{
-					{
-						Name:  "unrejected-fault",
-						Apply: func(_ *assay.T, v int) int { return -v },
-						Want:  sentErr,
-					},
+					law.PureFault("unrejected-fault", sentErr, func(v int) int { return -v }),
 				},
 			),
 			wantLabels: []string{"draw baseline =", "draw fault ="},
@@ -416,23 +513,19 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 			name: "SingleFault_NoEligibleDiscardReason",
 			prop: law.SingleFault(
 				int1,
-				func(int) error { return nil },
+				law.Pure(func(int) error { return nil }),
 				nil,
 				law.ErrPresence(),
 				[]law.Fault[int, error]{
-					{
-						Name:  "never-eligible",
-						Pre:   func(int) bool { return false },
-						Apply: func(_ *assay.T, v int) int { return -v },
-						Want:  sentErr,
-					},
+					law.PureFault("never-eligible", sentErr, func(v int) int { return -v }).
+						When(func(int) bool { return false }),
 				},
 			),
 			wantLabels: []string{"SingleFault: no eligible fault for baseline"},
 		},
 	}
 	for _, lc := range drawLabelCases {
-		f, p, d := runIsolatedCheck(baseTemp, lc.name, lc.prop, []assay.Option{assay.WithChecks(10), assay.WithShrinkTrials(0)})
+		f, p, d := runIsolatedCheck(baseTemp, lc.name, lc.prop, []assay.Option{assay.WithChecks(20), assay.WithShrinkTrials(0)})
 		if !f || p {
 			t.Fatalf("%s: expected failure without outer panic, got failed=%v panicked=%v diag=%s", lc.name, f, p, d)
 		}
@@ -441,5 +534,170 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 				t.Fatalf("%s diagnostic missing %q:\n%s", lc.name, want, d)
 			}
 		}
+		for _, forbid := range lc.forbidLabels {
+			if strings.Contains(d, forbid) {
+				t.Fatalf("%s diagnostic leaked forbidden %q:\n%s", lc.name, forbid, d)
+			}
+		}
+	}
+}
+
+func TestFourArmCodecProbeShrinkingAndEmptyTransitionContracts(t *testing.T) {
+	baseTemp := t.TempDir()
+
+	// 1. Baseline x shrinks from len(refEnc) > 0 down to len(refEnc) == 0 (empty encoding)
+	//    while preserving a non-empty raw probe failure in Arm 0!
+	//    Here []byte{} encodes to []byte{} (0 bytes), non-empty slices encode to [0xF0 || payload],
+	//    and Decode accepts any non-empty byte slice starting with 0x00..0xEF as non-canonical []byte{}!
+	optBytesCodec := law.Codec[[]byte]{
+		Encode: func(b []byte) ([]byte, error) {
+			if len(b) == 0 {
+				return []byte{}, nil
+			}
+			return append([]byte{0xF0}, b...), nil
+		},
+		Decode: func(b []byte) ([]byte, error) {
+			if len(b) == 0 {
+				return []byte{}, nil
+			}
+			if b[0] == 0xF0 {
+				if len(b) == 1 {
+					return nil, errTestDecode
+				}
+				return bytes.Clone(b[1:]), nil
+			}
+			// Bug: accepts non-empty unframed bytes (b[0] != 0xF0) as empty slice!
+			return []byte{}, nil
+		},
+	}
+	var muRaw sync.Mutex
+	sawNonEmptyRefEnc := false
+	rawShrinkProp := law.Canonical(
+		assay.Custom(func(at *assay.T) []byte {
+			x := assay.Bytes(0, 12).Draw(at, "payload")
+			if len(x) > 0 {
+				muRaw.Lock()
+				sawNonEmptyRefEnc = true
+				muRaw.Unlock()
+			}
+			return x
+		}),
+		optBytesCodec,
+	)
+	var chosenRawSeed uint64
+	var rawDiag string
+	for seed := uint64(1); seed <= 64; seed++ {
+		muRaw.Lock()
+		sawNonEmptyRefEnc = false
+		muRaw.Unlock()
+		f, p, d := runIsolatedCheck(baseTemp, "Canonical_ShrinkXToEmptyOnNonEmptyRawProbe", rawShrinkProp, []assay.Option{
+			assay.WithChecks(50),
+			assay.WithSeed(seed),
+		})
+		if !f || p {
+			t.Fatalf("seed=%d expected failure, got failed=%v panicked=%v", seed, f, p)
+		}
+		muRaw.Lock()
+		nonEmpty := sawNonEmptyRefEnc
+		muRaw.Unlock()
+		if nonEmpty {
+			chosenRawSeed = seed
+			rawDiag = d
+			break
+		}
+	}
+	if chosenRawSeed == 0 ||
+		!strings.Contains(rawDiag, "draw x = []byte{}") ||
+		!strings.Contains(rawDiag, "draw probe = []byte{0x0}") {
+		t.Fatalf("seed=%d Arm 0 raw probe did not shrink baseline x to []byte{} and probe to []byte{0x0}:\n%s",
+			chosenRawSeed, rawDiag)
+	}
+
+	// 2. Mutated-arm failure (Arm 1 deletion / truncation with 1 <= len(b) <= 2) switches
+	//    across to Arm 0 []byte{} whenever empty input []byte{} also triggers the failure!
+	var muCross sync.Mutex
+	firstCrashLen := -1
+	emptyCrashCodec := law.Codec[int]{
+		Encode: func(v int) ([]byte, error) {
+			return []byte{0xA5, byte(v >> 8), byte(v)}, nil
+		},
+		Decode: func(b []byte) (int, error) {
+			// Panics on any truncated frame len < 3 (including len == 0 []byte{}!).
+			if len(b) < 3 {
+				muCross.Lock()
+				if firstCrashLen < 0 {
+					firstCrashLen = len(b)
+				}
+				muCross.Unlock()
+				panic("short-frame-panic")
+			}
+			if len(b) != 3 || b[0] != 0xA5 {
+				return 0, errTestDecode
+			}
+			return int(binary.BigEndian.Uint16(b[1:3])), nil
+		},
+	}
+	crossProp := law.DecodeNoPanic(assay.Range(10, 5000), emptyCrashCodec)
+	var chosenCrossSeed uint64
+	var dCross string
+	for seed := uint64(1); seed <= 64; seed++ {
+		muCross.Lock()
+		firstCrashLen = -1
+		muCross.Unlock()
+		f, p, d := runIsolatedCheck(
+			baseTemp,
+			"DecodeNoPanic_CrossArmShrinkToEmptySlice",
+			crossProp,
+			[]assay.Option{assay.WithSwarm(), assay.WithChecks(60), assay.WithSeed(seed)},
+		)
+		if !f || p {
+			t.Fatalf("seed=%d expected failure, got failed=%v panicked=%v", seed, f, p)
+		}
+		muCross.Lock()
+		initLen := firstCrashLen
+		muCross.Unlock()
+		if initLen > 0 {
+			chosenCrossSeed = seed
+			dCross = d
+			break
+		}
+	}
+	if chosenCrossSeed == 0 ||
+		!strings.Contains(dCross, "draw x = 10") ||
+		!strings.Contains(dCross, "draw probe = []byte{}") ||
+		!strings.Contains(dCross, "DecodeNoPanic: panic in Decode on probe []byte{}") {
+		t.Fatalf("seed=%d DecodeNoPanic mutated-to-Arm0 empty shrink mismatch:\n%s",
+			chosenCrossSeed, dCross)
+	}
+
+	// 3. Mutated-arm failure that reproduces strictly on mutated frames (not raw empty bytes)
+	//    shrinks both baseline x and mutation offset cleanly:
+	mutOnlyCodec := law.Codec[int]{
+		Encode: func(v int) ([]byte, error) {
+			return []byte{'H', 'D', 'R', '!', byte(v >> 8), byte(v), 'E', 'N', 'D'}, nil
+		},
+		Decode: func(b []byte) (int, error) {
+			if len(b) == 9 && string(b[:4]) == "HDR!" && string(b[6:9]) == "END" {
+				return int(binary.BigEndian.Uint16(b[4:6])), nil
+			}
+			// Bug: accepts deleted trailing bytes when v >= 25 and prefix "HDR!" + payload remain intact (7 <= len <= 8)!
+			if (len(b) == 7 || len(b) == 8) && string(b[:4]) == "HDR!" {
+				v := int(binary.BigEndian.Uint16(b[4:6]))
+				if v >= 25 {
+					return v, nil
+				}
+			}
+			return 0, errTestDecode
+		},
+	}
+	fMut, pMut, dMut := runIsolatedCheck(
+		baseTemp,
+		"Canonical_MutatedArmShrinkBaselineAndProbe",
+		law.Canonical(assay.Range(0, 1000), mutOnlyCodec),
+		[]assay.Option{assay.WithChecks(200), assay.WithSeed(19)},
+	)
+	if !fMut || pMut || !strings.Contains(dMut, "draw x = 25") {
+		t.Fatalf("Canonical mutated-arm shrink did not minimize baseline x to 25: failed=%v panicked=%v diag=%s",
+			fMut, pMut, dMut)
 	}
 }
