@@ -10,8 +10,8 @@ import (
 // --- Tier 2 (Fine): Coupled Equal Scalars and Alphabet-Intersection Sequences ---
 
 func (s *shrinkState) shrinkCoupledEqual() {
-	s.shrinkCoupledInts()
-	s.shrinkCoupledUints()
+	s.shrinkCoupledOrderedScalars(ir.EvInt)
+	s.shrinkCoupledOrderedScalars(ir.EvUint)
 	s.shrinkCoupledFloats(32)
 	s.shrinkCoupledFloats(64)
 	s.shrinkCoupledBytes()
@@ -47,115 +47,28 @@ func (s *shrinkState) scanNonSelectionEvents(visit func(idx int, ev ir.Event)) {
 	}
 }
 
-func (s *shrinkState) shrinkCoupledInts() {
-	byVal := make(map[int64][]int)
-	var keys []int64
-	s.scanNonSelectionEvents(func(i int, ev ir.Event) {
-		if !isCoupledScalarInt(s.best, i) {
-			return
-		}
-		if _, ok := byVal[ev.IntVal]; !ok {
-			keys = append(keys, ev.IntVal)
-		}
-		byVal[ev.IntVal] = append(byVal[ev.IntVal], i)
-	})
-	for _, val := range keys {
-		group := byVal[val]
-		if len(group) < 2 || s.used >= s.budget {
-			continue
-		}
-		before := s.bestDigest
-		s.shrinkIntGroup(group)
-		if s.bestDigest == before && len(group) > 2 && len(group) <= 8 {
-			for i := 0; i < len(group) && s.used < s.budget; i++ {
-				for j := i + 1; j < len(group) && s.used < s.budget; j++ {
-					s.shrinkIntGroup([]int{group[i], group[j]})
-				}
-			}
-		}
+func orderedScalarEvent(kind ir.EventKind, ordVal uint64) ir.Event {
+	if kind == ir.EvInt {
+		return ir.IntEvent(ir.OrderU64ToInt64(ordVal))
 	}
+	return ir.UintEvent(ordVal)
 }
 
-func (s *shrinkState) shrinkIntGroup(group []int) {
-	if !s.allKind(group, ir.EvInt) {
-		return
-	}
-	cur := s.best.Events[group[0]].IntVal
-	lo := int64(math.MinInt64)
-	hi := int64(math.MaxInt64)
-	minTgt := int64(math.MaxInt64)
-	maxTgt := int64(math.MinInt64)
-	for _, idx := range group {
-		if s.best.Events[idx].IntVal != cur {
-			return
-		}
-		mn, mx, tg := intDomain(s.best, idx)
-		lo = max(lo, mn)
-		hi = min(hi, mx)
-		minTgt = min(minTgt, tg)
-		maxTgt = max(maxTgt, tg)
-	}
-	if lo > hi {
-		return
-	}
-	minTgt = clampInt64(minTgt, lo, hi)
-	maxTgt = clampInt64(maxTgt, lo, hi)
-	// Move jointly only when every member moves strictly closer to its own target.
-	var tgt int64
-	switch {
-	case cur > maxTgt:
-		tgt = maxTgt
-	case cur < minTgt:
-		tgt = minTgt
-	default:
-		return
-	}
-	tryAll := func(v int64) bool {
-		evV := ir.IntEvent(v)
-		return s.proposeScalarGroup(group, ir.EvInt, func(idx int) (ir.Event, bool) {
-			if !s.isCoupledEligibleInt(idx) {
-				return ir.Event{}, false
-			}
-			mn, mx, _ := intDomain(s.best, idx)
-			if v < mn || v > mx {
-				return ir.Event{}, false
-			}
-			return evV, true
-		})
-	}
-	if tryAll(tgt) {
-		return
-	}
-	if cur < 0 && cur > math.MinInt64 && minTgt == 0 && maxTgt == 0 && -cur >= lo && -cur <= hi {
-		if tryAll(-cur) {
-			cur = -cur
-		}
-	}
-	loB, hiB := tgt, cur
-	for s.used < s.budget {
-		mid := midpointInt64(loB, hiB)
-		if mid == loB || mid == hiB {
-			break
-		}
-		if tryAll(mid) {
-			hiB = mid
-		} else {
-			loB = mid
-		}
-	}
-}
-
-func (s *shrinkState) shrinkCoupledUints() {
+func (s *shrinkState) shrinkCoupledOrderedScalars(kind ir.EventKind) {
 	byVal := make(map[uint64][]int)
 	var keys []uint64
 	s.scanNonSelectionEvents(func(i int, ev ir.Event) {
-		if ev.Kind != ir.EvUint {
+		if ev.Kind != kind || (kind == ir.EvInt && !isCoupledScalarInt(s.best, i)) {
 			return
 		}
-		if _, ok := byVal[ev.UintVal]; !ok {
-			keys = append(keys, ev.UintVal)
+		ordVal := ev.UintVal
+		if kind == ir.EvInt {
+			ordVal = ir.Int64ToOrderU64(ev.IntVal)
 		}
-		byVal[ev.UintVal] = append(byVal[ev.UintVal], i)
+		if _, ok := byVal[ordVal]; !ok {
+			keys = append(keys, ordVal)
+		}
+		byVal[ordVal] = append(byVal[ordVal], i)
 	})
 	for _, val := range keys {
 		group := byVal[val]
@@ -163,31 +76,28 @@ func (s *shrinkState) shrinkCoupledUints() {
 			continue
 		}
 		before := s.bestDigest
-		s.shrinkUintGroup(group)
+		s.shrinkOrderedScalarGroup(group, kind)
 		if s.bestDigest == before && len(group) > 2 && len(group) <= 8 {
 			for i := 0; i < len(group) && s.used < s.budget; i++ {
 				for j := i + 1; j < len(group) && s.used < s.budget; j++ {
-					s.shrinkUintGroup([]int{group[i], group[j]})
+					s.shrinkOrderedScalarGroup([]int{group[i], group[j]}, kind)
 				}
 			}
 		}
 	}
 }
 
-func (s *shrinkState) shrinkUintGroup(group []int) {
-	if !s.allKind(group, ir.EvUint) {
+func (s *shrinkState) shrinkOrderedScalarGroup(group []int, kind ir.EventKind) {
+	cur, lo, hi, minTgt, ok0 := s.readOrderedU64(group[0], kind)
+	if !ok0 {
 		return
 	}
-	cur := s.best.Events[group[0]].UintVal
-	lo := uint64(0)
-	hi := uint64(math.MaxUint64)
-	minTgt := uint64(math.MaxUint64)
-	maxTgt := uint64(0)
-	for _, idx := range group {
-		if s.best.Events[idx].UintVal != cur {
+	maxTgt := minTgt
+	for _, idx := range group[1:] {
+		v, mn, mx, tg, ok := s.readOrderedU64(idx, kind)
+		if !ok || v != cur {
 			return
 		}
-		mn, mx, tg := uintDomain(s.best, idx)
 		lo = max(lo, mn)
 		hi = min(hi, mx)
 		minTgt = min(minTgt, tg)
@@ -198,6 +108,7 @@ func (s *shrinkState) shrinkUintGroup(group []int) {
 	}
 	minTgt = clampUint64(minTgt, lo, hi)
 	maxTgt = clampUint64(maxTgt, lo, hi)
+	// Move jointly only when every member moves strictly closer to its own target.
 	var tgt uint64
 	switch {
 	case cur > maxTgt:
@@ -208,10 +119,10 @@ func (s *shrinkState) shrinkUintGroup(group []int) {
 		return
 	}
 	tryAll := func(v uint64) bool {
-		evV := ir.UintEvent(v)
-		return s.proposeScalarGroup(group, ir.EvUint, func(idx int) (ir.Event, bool) {
-			mn, mx, _ := uintDomain(s.best, idx)
-			if v < mn || v > mx {
+		evV := orderedScalarEvent(kind, v)
+		return s.proposeScalarGroup(group, kind, func(idx int) (ir.Event, bool) {
+			_, mn, mx, _, ok := s.readOrderedU64(idx, kind)
+			if !ok || v < mn || v > mx {
 				return ir.Event{}, false
 			}
 			return evV, true
@@ -220,18 +131,16 @@ func (s *shrinkState) shrinkUintGroup(group []int) {
 	if tryAll(tgt) {
 		return
 	}
-	loB, hiB := tgt, cur
-	for s.used < s.budget {
-		mid := midpointUint64(loB, hiB)
-		if mid == loB || mid == hiB {
-			break
-		}
-		if tryAll(mid) {
-			hiB = mid
-		} else {
-			loB = mid
+	if kind == ir.EvInt {
+		zeroOrd := ir.Int64ToOrderU64(0)
+		if cur < zeroOrd && cur > 0 && minTgt == zeroOrd && maxTgt == zeroOrd {
+			posOrd := ir.Int64ToOrderU64(-ir.OrderU64ToInt64(cur))
+			if posOrd >= lo && posOrd <= hi && tryAll(posOrd) {
+				cur = posOrd
+			}
 		}
 	}
+	s.bisectUint64(tgt, cur, tryAll)
 }
 
 func (s *shrinkState) shrinkCoupledFloats(bits uint8) {
@@ -263,7 +172,7 @@ func (s *shrinkState) shrinkCoupledFloats(bits uint8) {
 // inward into commonFlags so coupled-float intersections never widen outside
 // any member's legal interval (matching internal/ir inward subnormal clamping).
 func clampFloatBoundInward(bits uint8, commonFlags ir.FloatFlags, rawBits uint64, isMin bool) (uint64, bool) {
-	if r, ok := rawBitsToRank(bits, commonFlags, rawBits); ok {
+	if r, ok := ir.FloatBitsToRank(bits, rawBits, commonFlags); ok {
 		return r, true
 	}
 	var f float64
@@ -272,11 +181,12 @@ func clampFloatBoundInward(bits uint8, commonFlags ir.FloatFlags, rawBits uint64
 	} else {
 		f = math.Float64frombits(rawBits)
 	}
+	maxFiniteOrInf, _ := ir.FloatMaxRank(bits, commonFlags&^ir.FloatNaN)
 	if math.IsNaN(f) {
 		if isMin {
 			return 0, false
 		}
-		return maxNonNaNRank(bits, commonFlags), true
+		return maxFiniteOrInf, true
 	}
 	if math.IsInf(f, -1) {
 		if isMin {
@@ -288,7 +198,7 @@ func clampFloatBoundInward(bits uint8, commonFlags ir.FloatFlags, rawBits uint64
 		if isMin {
 			return 0, false
 		}
-		return maxNonNaNRank(bits, commonFlags), true
+		return maxFiniteOrInf, true
 	}
 	// Subnormal excluded from commonFlags: clamp inward around subnormal hole.
 	negZero, _ := ir.FloatNegZeroRank(bits, commonFlags)
@@ -318,7 +228,7 @@ func (s *shrinkState) shrinkFloatGroup(group []int, bits uint8, kind ir.EventKin
 		fl, _, _ := floatDomain(s.best, idx, bits)
 		commonFlags &= fl
 	}
-	curR, ok := rawBitsToRank(bits, commonFlags, rawBits)
+	curR, ok := ir.FloatBitsToRank(bits, rawBits, commonFlags)
 	if !ok {
 		return
 	}
@@ -326,8 +236,8 @@ func (s *shrinkState) shrinkFloatGroup(group []int, bits uint8, kind ir.EventKin
 	loR, hiR := uint64(0), spaceMax
 	for _, idx := range group {
 		fl, mnR, mxR := floatDomain(s.best, idx, bits)
-		mnBits, _ := rankToRawBits(bits, fl, mnR)
-		mxBits, _ := rankToRawBits(bits, fl, mxR)
+		mnBits, _ := ir.RankToFloatBits(bits, mnR, fl)
+		mxBits, _ := ir.RankToFloatBits(bits, mxR, fl)
 		cMin, okMin := clampFloatBoundInward(bits, commonFlags, mnBits, true)
 		cMax, okMax := clampFloatBoundInward(bits, commonFlags, mxBits, false)
 		if !okMin || !okMax {
@@ -344,11 +254,11 @@ func (s *shrinkState) shrinkFloatGroup(group []int, bits uint8, kind ir.EventKin
 		return
 	}
 	tryRankAll := func(r uint64) bool {
-		u, _ := rankToRawBits(bits, commonFlags, r)
+		u, _ := ir.RankToFloatBits(bits, r, commonFlags)
 		evU := ir.Event{Kind: kind, UintVal: u}
 		return s.proposeScalarGroup(group, kind, func(idx int) (ir.Event, bool) {
 			fl, mnR, mxR := floatDomain(s.best, idx, bits)
-			mr, ok := rawBitsToRank(bits, fl, u)
+			mr, ok := ir.FloatBitsToRank(bits, u, fl)
 			if !ok || mr < mnR || mr > mxR {
 				return ir.Event{}, false
 			}
@@ -358,71 +268,57 @@ func (s *shrinkState) shrinkFloatGroup(group []int, bits uint8, kind ir.EventKin
 	if tryRankAll(tgtR) {
 		return
 	}
-	loB, hiB := tgtR, curR
-	for s.used < s.budget {
-		mid := midpointUint64(loB, hiB)
-		if mid == loB || mid == hiB {
-			break
-		}
-		if tryRankAll(mid) {
-			hiB = mid
-		} else {
-			loB = mid
-		}
-	}
+	s.bisectUint64(tgtR, curR, tryRankAll)
 }
 
-func (s *shrinkState) coupledBytesDomain(group []int) (minL int, shared ir.ByteAlphabet, ok bool) {
-	if !s.allKind(group, ir.EvBytes) {
-		return 0, ir.ByteAlphabet{}, false
+func coupledSeqDomain[A any](
+	s *shrinkState,
+	group []int,
+	kind ir.EventKind,
+	eventKey func(ir.Event) string,
+	domainAt func(Tape, int) (int, A),
+	intersect func(A, A) (A, bool),
+) (minL int, alpha0, shared A, ok bool) {
+	var zero A
+	if !s.allKind(group, kind) {
+		return 0, zero, zero, false
 	}
-	first := s.best.Events[group[0]].BytesVal
-	minL, _, shared = bytesDomain(s.best, group[0])
-	for _, idx := range group[1:] {
-		if !slices.Equal(s.best.Events[idx].BytesVal, first) {
-			return 0, ir.ByteAlphabet{}, false
-		}
-		mn, _, alpha := bytesDomain(s.best, idx)
-		minL = max(minL, mn)
-		var okInter bool
-		shared, okInter = shared.Intersect(alpha)
-		if !okInter {
-			return 0, ir.ByteAlphabet{}, false
-		}
-	}
-	return minL, shared, true
-}
-
-func (s *shrinkState) coupledRunesDomain(group []int) (minL int, alpha0, shared ir.RuneAlphabet, ok bool) {
-	if !s.allKind(group, ir.EvRunes) {
-		return 0, ir.RuneAlphabet{}, ir.RuneAlphabet{}, false
-	}
-	first := s.best.Events[group[0]].StrVal
-	minL, _, alpha0 = runesDomain(s.best, group[0])
+	first := eventKey(s.best.Events[group[0]])
+	minL, alpha0 = domainAt(s.best, group[0])
 	shared = alpha0
 	for _, idx := range group[1:] {
-		if s.best.Events[idx].StrVal != first {
-			return 0, ir.RuneAlphabet{}, ir.RuneAlphabet{}, false
+		if eventKey(s.best.Events[idx]) != first {
+			return 0, zero, zero, false
 		}
-		mn, _, alpha := runesDomain(s.best, idx)
+		mn, alpha := domainAt(s.best, idx)
 		minL = max(minL, mn)
-		var okInter bool
-		shared, okInter = shared.Intersect(alpha)
-		if !okInter {
-			return 0, ir.RuneAlphabet{}, ir.RuneAlphabet{}, false
+		if shared, ok = intersect(shared, alpha); !ok {
+			return 0, zero, zero, false
 		}
 	}
 	return minL, alpha0, shared, true
 }
 
-func (s *shrinkState) shrinkCoupledBytes() {
+func shrinkCoupledSeqs[E comparable, A any](
+	s *shrinkState,
+	kind ir.EventKind,
+	eventKey func(ir.Event) string,
+	decodeKey func(string) []E,
+	encodeEv func([]E) ir.Event,
+	domainAt func(Tape, int) (int, A),
+	intersect func(A, A) (A, bool),
+	searchElem func(alpha0, shared *A, getCur func() (E, bool), tryCh func(E) bool),
+) {
 	byVal := make(map[string][]int)
 	var keys []string
 	s.scanNonSelectionEvents(func(i int, ev ir.Event) {
-		if ev.Kind != ir.EvBytes || len(ev.BytesVal) == 0 {
+		if ev.Kind != kind {
 			return
 		}
-		k := string(ev.BytesVal)
+		k := eventKey(ev)
+		if k == "" {
+			return
+		}
 		if _, ok := byVal[k]; !ok {
 			keys = append(keys, k)
 		}
@@ -433,42 +329,43 @@ func (s *shrinkState) shrinkCoupledBytes() {
 		if len(group) < 2 || s.used >= s.budget {
 			continue
 		}
-		minL, shared, ok := s.coupledBytesDomain(group)
-		if !ok || !slices.Equal(s.best.Events[group[0]].BytesVal, []byte(key)) {
+		minL, alpha0, shared, ok := coupledSeqDomain(s, group, kind, eventKey, domainAt, intersect)
+		if !ok || eventKey(s.best.Events[group[0]]) != key {
 			continue
 		}
-		b := []byte(key)
-		tryAll := func(next []byte) bool {
-			if !s.allKind(group, ir.EvBytes) || len(next) < minL {
+		seq := decodeKey(key)
+		tryAll := func(next []E) bool {
+			if !s.allKind(group, kind) || len(next) < minL {
 				return false
 			}
 			cand := s.best.Clone()
 			for _, idx := range group {
-				cand.Events[idx] = ir.BytesEvent(next)
+				cand.Events[idx] = encodeEv(next)
 			}
 			if s.tryCand(cand) {
-				minL, shared, ok = s.coupledBytesDomain(group)
+				minL, alpha0, shared, ok = coupledSeqDomain(s, group, kind, eventKey, domainAt, intersect)
 				if ok {
-					b = slices.Clone(s.best.Events[group[0]].BytesVal)
+					seq = decodeKey(eventKey(s.best.Events[group[0]]))
 				} else {
-					b = nil
+					seq = nil
 				}
 				return true
 			}
 			return false
 		}
-		shrinkSliceLen(s, &b, minL, tryAll)
-		for i := 0; i < len(b) && s.used < s.budget; i++ {
+		shrinkSliceLen(s, &seq, minL, tryAll)
+		for i := 0; i < len(seq) && s.used < s.budget; i++ {
 			pos := i
-			s.binarySearchByteInAlpha(&shared,
-				func() (byte, bool) {
-					if pos >= len(b) {
-						return 0, false
+			searchElem(&alpha0, &shared,
+				func() (E, bool) {
+					var zero E
+					if pos >= len(seq) {
+						return zero, false
 					}
-					return b[pos], true
+					return seq[pos], true
 				},
-				func(next byte) bool {
-					sub := slices.Clone(b)
+				func(next E) bool {
+					sub := slices.Clone(seq)
 					sub[pos] = next
 					return tryAll(sub)
 				},
@@ -477,94 +374,59 @@ func (s *shrinkState) shrinkCoupledBytes() {
 	}
 }
 
+func (s *shrinkState) shrinkCoupledBytes() {
+	shrinkCoupledSeqs(s, ir.EvBytes,
+		func(ev ir.Event) string { return string(ev.BytesVal) },
+		func(k string) []byte { return []byte(k) },
+		ir.BytesEvent,
+		func(t Tape, idx int) (int, ir.ByteAlphabet) {
+			minL, _, alpha := bytesDomain(t, idx)
+			return minL, alpha
+		},
+		(ir.ByteAlphabet).Intersect,
+		func(_, shared *ir.ByteAlphabet, getCur func() (byte, bool), tryCh func(byte) bool) {
+			s.binarySearchByteInAlpha(shared, getCur, tryCh)
+		},
+	)
+}
+
 func (s *shrinkState) shrinkCoupledRunes() {
-	byVal := make(map[string][]int)
-	var keys []string
-	s.scanNonSelectionEvents(func(i int, ev ir.Event) {
-		if ev.Kind != ir.EvRunes || len(ev.StrVal) == 0 {
-			return
-		}
-		k := ev.StrVal
-		if _, ok := byVal[k]; !ok {
-			keys = append(keys, k)
-		}
-		byVal[k] = append(byVal[k], i)
-	})
-	for _, key := range keys {
-		group := byVal[key]
-		if len(group) < 2 || s.used >= s.budget {
-			continue
-		}
-		minL, alpha0, shared, ok := s.coupledRunesDomain(group)
-		if !ok || s.best.Events[group[0]].StrVal != key {
-			continue
-		}
-		rs := []rune(key)
-		tryAll := func(next []rune) bool {
-			if !s.allKind(group, ir.EvRunes) || len(next) < minL {
-				return false
-			}
-			str := string(next)
-			cand := s.best.Clone()
-			for _, idx := range group {
-				cand.Events[idx] = ir.RunesEvent(str)
-			}
-			if s.tryCand(cand) {
-				minL, alpha0, shared, ok = s.coupledRunesDomain(group)
-				if ok {
-					rs = []rune(s.best.Events[group[0]].StrVal)
-				} else {
-					rs = nil
-				}
-				return true
-			}
-			return false
-		}
-		shrinkSliceLen(s, &rs, minL, tryAll)
-		for i := 0; i < len(rs) && s.used < s.budget; i++ {
-			pos := i
-			s.binarySearchRuneInSharedAlpha(&alpha0, &shared,
-				func() (rune, bool) {
-					if pos >= len(rs) {
-						return 0, false
-					}
-					return rs[pos], true
-				},
-				func(next rune) bool {
-					sub := slices.Clone(rs)
-					sub[pos] = next
-					return tryAll(sub)
-				},
-			)
-		}
-	}
+	shrinkCoupledSeqs(s, ir.EvRunes,
+		func(ev ir.Event) string { return ev.StrVal },
+		func(k string) []rune { return []rune(k) },
+		runesSliceEvent,
+		func(t Tape, idx int) (int, ir.RuneAlphabet) {
+			minL, _, alpha := runesDomain(t, idx)
+			return minL, alpha
+		},
+		(ir.RuneAlphabet).Intersect,
+		func(alpha0, shared *ir.RuneAlphabet, getCur func() (rune, bool), tryCh func(rune) bool) {
+			s.binarySearchRuneInSharedAlpha(alpha0, shared, getCur, tryCh)
+		},
+	)
 }
 
 // --- Tier 3 (Normalization & Paired-Delta): Window-Capped Acyclic i < j Paired-Delta Transfers ---
 
 func (s *shrinkState) shrinkPairedDelta() {
-	var intIdxs []int
-	var uintIdxs []int
+	var idxs [2][]int
 	s.scanNonSelectionEvents(func(i int, ev ir.Event) {
 		switch ev.Kind {
 		case ir.EvInt:
 			if isCoupledScalarInt(s.best, i) {
-				intIdxs = append(intIdxs, i)
+				idxs[0] = append(idxs[0], i)
 			}
 		case ir.EvUint:
-			uintIdxs = append(uintIdxs, i)
+			idxs[1] = append(idxs[1], i)
 		}
 	})
-	for i := 0; i < len(intIdxs) && s.used < s.budget; i++ {
-		for j := i + 1; j < len(intIdxs) && j <= i+pairedDeltaWindow && s.used < s.budget; j++ {
-			s.shrinkPairDelta(intIdxs[i], intIdxs[j], ir.EvInt, -1)
-			s.shrinkPairDelta(intIdxs[i], intIdxs[j], ir.EvInt, +1)
-		}
-	}
-	for i := 0; i < len(uintIdxs) && s.used < s.budget; i++ {
-		for j := i + 1; j < len(uintIdxs) && j <= i+pairedDeltaWindow && s.used < s.budget; j++ {
-			s.shrinkPairDelta(uintIdxs[i], uintIdxs[j], ir.EvUint, -1)
-			s.shrinkPairDelta(uintIdxs[i], uintIdxs[j], ir.EvUint, +1)
+	for k, kind := range [2]ir.EventKind{ir.EvInt, ir.EvUint} {
+		slots := idxs[k]
+		for i := 0; i < len(slots) && s.used < s.budget; i++ {
+			for j := i + 1; j < len(slots) && j <= i+pairedDeltaWindow && s.used < s.budget; j++ {
+				s.shrinkPairDelta(slots[i], slots[j], kind, -1)
+				s.shrinkPairDelta(slots[i], slots[j], kind, +1)
+			}
 		}
 	}
 }

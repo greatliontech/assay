@@ -525,10 +525,7 @@ func isBranchChoice(t Tape, i int) bool {
 }
 
 func isOwnedSubsliceSpan(t Tape, i, bodyEnd int) bool {
-	if t.Events[i].Kind != ir.EvPushSpan || t.Events[i].SpanKind != ir.SpanSubslice {
-		return false
-	}
-	_, _, subN, ok := t.MetaAt(i).SubsliceBounds()
+	subN, ok := subslicePushPoolLen(t, i)
 	if !ok {
 		return false
 	}
@@ -858,7 +855,7 @@ func floatOrderKey(bits uint8, raw uint64, m EventMeta) (class uint8, dist uint6
 		isNaN = mag > 0x7ff0000000000000
 	}
 	if fl, mnR, mxR, ok := floatMetaBounds(m, bits); ok {
-		if r, okR := rawBitsToRank(bits, fl, raw); okR {
+		if r, okR := ir.FloatBitsToRank(bits, raw, fl); okR {
 			if isNaN {
 				return 1, mag, sign
 			}

@@ -102,85 +102,14 @@ func BenchmarkTargetMutateAndPropose(b *testing.B) {
 }
 
 func BenchmarkShrinkHeavyMultiDrawWitness(b *testing.B) {
-	loF, hiF, _ := ir.Float64RangeBounds(-1000, 1000, 0)
-	azAlpha := ir.CustomRuneAlphabet("abcdefghijklmnopqrstuvwxyz")
-	byAlpha := ir.ByteRangeAlphabet('a', 'z')
-	sample500 := make([]uint32, 500)
-	for i := range sample500 {
-		sample500[i] = 1
-	}
-
-	draw := func(r *recReplay) ([][3]int64, bool) {
-		r.push(ir.SpanDraw, "hdr", EventMeta{})
-		_ = r.Int(0, 10000, 0)
-		_ = r.Uint(0, 10000, 0)
-		_ = r.Float64(0, loF, hiF)
-		_ = r.Bytes(0, 20, &byAlpha)
-		_ = r.Runes(0, 20, &azAlpha)
-		r.pop()
-
-		r.push(ir.SpanDraw, "items", EventMeta{})
-		r.push(ir.SpanCollection, "", EventMeta{})
-		n := int(r.Int(1, 16, 1))
-		items := make([][3]int64, n)
-		for idx := range n {
-			r.push(ir.SpanElement, "", EventMeta{})
-			items[idx] = [3]int64{r.Int(0, 500, 0), r.Int(0, 500, 0), r.Int(0, 500, 0)}
-			r.pop()
-		}
-		r.pop()
-		r.pop()
-
-		r.push(ir.SpanDraw, "pick", EventMeta{})
-		_ = r.LeafChoice(sample500)
-		r.pop()
-
-		r.push(ir.SpanDraw, "gate", EventMeta{})
-		gate := r.Bool()
-		r.pop()
-		return items, gate
-	}
-
-	var seed []ir.Event
-	seed = append(seed,
-		ir.PushSpanEvent(ir.SpanDraw, "hdr"),
-		ir.IntEvent(8421),
-		ir.UintEvent(9137),
-		ir.Float64Event(731.875),
-		ir.BytesEvent([]byte("zyxwvutsrqponmlk")),
-		ir.RunesEvent("wvutsrqponmlkjih"),
-		ir.PopSpanEvent(),
-		ir.PushSpanEvent(ir.SpanDraw, "items"),
-		ir.PushSpanEvent(ir.SpanCollection, ""),
-		ir.IntEvent(10),
-	)
-	for idx := range 10 {
-		v := int64(40 + idx*10)
-		seed = append(seed,
-			ir.PushSpanEvent(ir.SpanElement, ""),
-			ir.IntEvent(v), ir.IntEvent(v+3), ir.IntEvent(v+7),
-			ir.PopSpanEvent(),
-		)
-	}
-	seed = append(seed,
-		ir.PopSpanEvent(),
-		ir.PopSpanEvent(),
-		ir.PushSpanEvent(ir.SpanDraw, "pick"),
-		ir.ChoiceEvent(473),
-		ir.PopSpanEvent(),
-		ir.PushSpanEvent(ir.SpanDraw, "gate"),
-		ir.BoolEvent(true),
-		ir.PopSpanEvent(),
-	)
-	tape := recordTape(func(r *recReplay) { _, _ = draw(r) }, seed...)
-
+	tape, draw := buildHeavyMultiDrawFixture()
 	b.ReportAllocs()
 	var sink int
 	for b.Loop() {
 		res := Shrink(tape, Config{Budget: 200}, func(cand Tape) EvalResult {
 			r := newRecReplay(cand)
-			items, gate := draw(r)
-			if gate && len(items) > 0 && items[0][0] >= 10 {
+			w := draw(r)
+			if w.flag && len(w.items) > 0 && w.items[0][0] >= 10 {
 				return EvalResult{Accepted: true, Recorded: r.out}
 			}
 			return EvalResult{}

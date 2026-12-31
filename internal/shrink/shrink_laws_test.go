@@ -641,6 +641,59 @@ func TestTapeSpliceCloneAndOrderingLaws(t *testing.T) {
 	) >= 0 {
 		t.Fatalf("expected legal Float64 +Inf < -MaxFloat64 under full-domain FloatMeta")
 	}
+	// EvFloat32 and EvFloat64 target-rank width sensitivity across subnormal and bounded non-zero target intervals.
+	max32Sub, _ := ir.FloatMaxRank(32, ir.FloatSubnormal)
+	f32SubMeta := FloatMeta(ir.FloatSubnormal, 0, max32Sub)
+	f32SubChain := []ir.Event{
+		ir.Float32Event(float32(math.Copysign(0, -1))),
+		ir.Float32Event(-1.0),
+		ir.Float32Event(2.0),
+		ir.Float32Event(1000.0),
+	}
+	for k := 0; k+1 < len(f32SubChain); k++ {
+		if compareEvents(f32SubChain[k], f32SubChain[k+1], f32SubMeta) >= 0 {
+			t.Fatalf("EvFloat32 FloatSubnormal order violated at %d vs %d", k, k+1)
+		}
+	}
+	posLo32, posHi32, _ := ir.Float32RangeBounds(10.0, 20.0, 0)
+	f32PosMeta := FloatMeta(0, posLo32, posHi32)
+	f32PosChain := []ir.Event{
+		ir.Float32Event(10.0),
+		ir.Float32Event(15.0),
+		ir.Float32Event(20.0),
+		ir.Float32Event(1.0),
+	}
+	for k := 0; k+1 < len(f32PosChain); k++ {
+		if compareEvents(f32PosChain[k], f32PosChain[k+1], f32PosMeta) >= 0 {
+			t.Fatalf("EvFloat32 [10,20] target order violated at %d vs %d", k, k+1)
+		}
+	}
+	negLo32, negHi32, _ := ir.Float32RangeBounds(-20.0, -10.0, 0)
+	f32NegMeta := FloatMeta(0, negLo32, negHi32)
+	f32NegChain := []ir.Event{
+		ir.Float32Event(-10.0),
+		ir.Float32Event(-15.0),
+		ir.Float32Event(-20.0),
+		ir.Float32Event(-100.0),
+	}
+	for k := 0; k+1 < len(f32NegChain); k++ {
+		if compareEvents(f32NegChain[k], f32NegChain[k+1], f32NegMeta) >= 0 {
+			t.Fatalf("EvFloat32 [-20,-10] target order violated at %d vs %d", k, k+1)
+		}
+	}
+	posLo64, posHi64, _ := ir.Float64RangeBounds(10.0, 20.0, 0)
+	f64PosMeta := FloatMeta(0, posLo64, posHi64)
+	f64PosChain := []ir.Event{
+		ir.Float64Event(10.0),
+		ir.Float64Event(15.0),
+		ir.Float64Event(20.0),
+		ir.Float64Event(1.0),
+	}
+	for k := 0; k+1 < len(f64PosChain); k++ {
+		if compareEvents(f64PosChain[k], f64PosChain[k+1], f64PosMeta) >= 0 {
+			t.Fatalf("EvFloat64 [10,20] target order violated at %d vs %d", k, k+1)
+		}
+	}
 	// EvBytes & EvRunes short-below-minLen penalty ("aaa" < "a" under minLen=3) and
 	// out-of-alphabet penalty (in-alphabet target "z" [idx 0] < out-of-alphabet "\x00" under custom "zyx").
 	if compareShrinkTapes(
@@ -1276,54 +1329,31 @@ func TestShrinkVisitedCacheDeterminismAndIdempotencyLaw(t *testing.T) {
 		t.Fatalf("Recorded-digest visited cache regressed best from 4 to %d", recCycRes.Best.Events[0].IntVal)
 	}
 
-	// Memoized visited-cache later-incumbent promotion law:
+	// Memoized visited-cache later-incumbent promotion & defensive-clone ownership law:
 	// Against B0=[6, 7] (targets [4, 5]), cand C=[5, 7] is evaluated once, returning Recorded R=[1, 7]
 	// (dist(1, 4)=3 > dist(6, 4)=2 -> rejected against B0, memoized in s.visited). Later B1=[6, 6]
-	// commits with targets [0, 7], and paired-delta re-proposes C=[5, 7] (< B1 under target 0), promoting
-	// R=[1, 7] directly from the memoized cache with ZERO duplicate eval invocations!
-	eval57Calls := 0
+	// mutates the caller's scratch Recorded slice in place and commits with targets [0, 7], and
+	// paired-delta re-proposes C=[5, 7] (< B1 under target 0), promoting an uncorrupted R=[1, 7]
+	// directly from the memoized cache with ZERO duplicate eval invocations!
+	memoSeed, eval57Calls, memoEval := buildMemoPromotionFixture(4, true, nil)
 	memoRes := checkedShrinkOpts(t,
-		Tape{
-			Events: []ir.Event{ir.IntEvent(6), ir.IntEvent(7)},
-			Meta:   []EventMeta{IntMeta(0, 20, 4), IntMeta(0, 20, 5)},
-		},
+		memoSeed,
 		Config{Budget: 40},
 		shrinkAuditOpts{nonCausalOrStateful: true},
-		func(cand Tape) EvalResult {
-			a, b := cand.Events[0].IntVal, cand.Events[1].IntVal
-			if a == 5 && b == 7 {
-				eval57Calls++
-				return EvalResult{
-					Accepted: true,
-					Recorded: Tape{
-						Events: []ir.Event{ir.IntEvent(1), ir.IntEvent(7)},
-						Meta:   []EventMeta{IntMeta(0, 20, 0), IntMeta(0, 20, 7)},
-					},
-				}
-			}
-			if a == 6 && b == 6 {
-				return EvalResult{
-					Accepted: true,
-					Recorded: Tape{
-						Events: []ir.Event{ir.IntEvent(6), ir.IntEvent(6)},
-						Meta:   []EventMeta{IntMeta(0, 20, 0), IntMeta(0, 20, 7)},
-					},
-				}
-			}
-			return EvalResult{}
-		},
+		memoEval,
 	)
-	if eval57Calls != 1 || memoRes.Best.Events[0].IntVal != 1 || memoRes.Best.Events[1].IntVal != 7 {
+	if *eval57Calls != 1 || memoRes.Best.Events[0].IntVal != 1 || memoRes.Best.Events[1].IntVal != 7 {
 		t.Fatalf("memoized visited-cache promotion: calls(5,7)=%d best=(%d,%d), want calls=1 best=(1,7)",
-			eval57Calls, memoRes.Best.Events[0].IntVal, memoRes.Best.Events[1].IntVal)
+			*eval57Calls, memoRes.Best.Events[0].IntVal, memoRes.Best.Events[1].IntVal)
 	}
 
-	// Discard-taint non-regression & permanent tightening law:
+	// Discard-taint non-regression, permanent tightening, and OnAccept committed-only callback law:
 	// 1) Mismatched taint ("filter@b") is rejected while discard-tainted ("filter@a").
 	// 2) A non-discarded evaluation whose diverged Recorded fails compareShrinkTapes MUST NOT
 	//    prematurely tighten s.discarded (so subsequent matching-taint shrinks still commit!).
 	// 3) Once a valid non-discarded candidate commits, s.discarded tightens permanently to false
-	//    and all subsequent discard-tainted candidates are rejected.
+	//    and all subsequent discard-tainted candidates are rejected without firing OnAccept.
+	var onAcceptVals []int64
 	discRes := checkedShrink(t,
 		Tape{
 			Events: []ir.Event{ir.IntEvent(20)},
@@ -1333,6 +1363,10 @@ func TestShrinkVisitedCacheDeterminismAndIdempotencyLaw(t *testing.T) {
 			Budget:              40,
 			InitialDiscarded:    true,
 			InitialDiscardTaint: "filter@a:10",
+			OnAccept: func(best Tape) {
+				onAcceptVals = append(onAcceptVals, best.Events[0].IntVal)
+				best.Events[0].IntVal = 999
+			},
 		},
 		func(cand Tape) EvalResult {
 			v := cand.Events[0].IntVal
@@ -1361,6 +1395,14 @@ func TestShrinkVisitedCacheDeterminismAndIdempotencyLaw(t *testing.T) {
 	if discRes.Discarded || discRes.DiscardTaint != "" || discRes.Best.Events[0].IntVal != 16 {
 		t.Fatalf("discard-taint tightening law got (disc=%v, taint=%q, val=%d), want (false, \"\", 16)",
 			discRes.Discarded, discRes.DiscardTaint, discRes.Best.Events[0].IntVal)
+	}
+	if len(onAcceptVals) == 0 || onAcceptVals[len(onAcceptVals)-1] != 16 {
+		t.Fatalf("OnAccept committed sequence = %v, want non-empty ending in 16", onAcceptVals)
+	}
+	for _, v := range onAcceptVals {
+		if v < 16 || v >= 20 {
+			t.Fatalf("OnAccept fired on rejected or unshrunk candidate %d (seq=%v)", v, onAcceptVals)
+		}
 	}
 
 	// bestDigest update skips redundant pairwise fallback after a 3-element equal group already shrunk
@@ -1486,44 +1528,6 @@ func TestShrinkVisitedCacheDeterminismAndIdempotencyLaw(t *testing.T) {
 	}
 	if string(ownRes.Best.Events[2].BytesVal) != "aa" {
 		t.Fatalf("ownership isolation corrupted Best[2]=%q, want \"aa\"", ownRes.Best.Events[2].BytesVal)
-	}
-	// Direct cache-hit check without extra byte draw so (5,7) is both evaluated once and promoted from cache:
-	scratchRec2 := Tape{
-		Events: []ir.Event{ir.IntEvent(1), ir.IntEvent(7)},
-		Meta:   []EventMeta{IntMeta(0, 20, 0), IntMeta(0, 20, 7)},
-	}
-	ownCacheRes := Shrink(
-		Tape{
-			Events: []ir.Event{ir.IntEvent(6), ir.IntEvent(7)},
-			Meta:   []EventMeta{IntMeta(0, 20, 4), IntMeta(0, 20, 5)},
-		},
-		Config{Budget: 40},
-		func(cand Tape) EvalResult {
-			a, b := cand.Events[0].IntVal, cand.Events[1].IntVal
-			cand.Events[0].IntVal = 19
-			if a == 5 && b == 7 {
-				scratchRec2.Events[0].IntVal = 1
-				scratchRec2.Events[1].IntVal = 7
-				return EvalResult{Accepted: true, Recorded: scratchRec2}
-			}
-			if a == 6 && b == 6 {
-				// Mutate scratchRec2 backing slices AFTER (5,7) was memoized and BEFORE (5,7) is promoted!
-				scratchRec2.Events[0].IntVal = 18
-				scratchRec2.Events[1].IntVal = 19
-				return EvalResult{
-					Accepted: true,
-					Recorded: Tape{
-						Events: []ir.Event{ir.IntEvent(6), ir.IntEvent(6)},
-						Meta:   []EventMeta{IntMeta(0, 20, 0), IntMeta(0, 20, 7)},
-					},
-				}
-			}
-			return EvalResult{}
-		},
-	)
-	if ownCacheRes.Best.Events[0].IntVal != 1 || ownCacheRes.Best.Events[1].IntVal != 7 {
-		t.Fatalf("visited-cache ownership leak corrupted promoted Best=(%d,%d), want (1,7)",
-			ownCacheRes.Best.Events[0].IntVal, ownCacheRes.Best.Events[1].IntVal)
 	}
 }
 

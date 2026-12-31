@@ -551,29 +551,17 @@ func mutatePrimitiveEvent(rng *rand.Rand, t Tape) Tape {
 	for i := 0; i < len(t.Events); i++ {
 		ev := t.Events[i]
 		if ev.Kind == ir.EvPushSpan {
-			if ev.SpanKind == ir.SpanSubslice {
-				if _, _, _, ok := t.MetaAt(i).SubsliceBounds(); ok {
-					if closeAt[i] > 0 {
-						i = closeAt[i]
-						continue
-					}
-					break
-				}
-			}
-			continue
-		}
-		if ev.Kind == ir.EvPopSpan {
-			continue
-		}
-		if ev.Kind == ir.EvInt && i > 0 && t.Events[i-1].Kind == ir.EvPushSpan {
-			switch t.Events[i-1].SpanKind {
-			case ir.SpanCollection, ir.SpanSubslice:
-				continue
-			case ir.SpanPermSlice:
-				if minL, maxL, _, ok := t.MetaAt(i - 1).PermSliceBounds(); !ok || minL < maxL {
+			if _, ok := subslicePushPoolLen(t, i); ok {
+				if closeAt[i] > 0 {
+					i = closeAt[i]
 					continue
 				}
+				break
 			}
+			continue
+		}
+		if ev.Kind == ir.EvPopSpan || isStructuralLenEvent(t, i) || isBareSelectionHeaderInt(t, i) {
+			continue
 		}
 		prims = append(prims, i)
 	}
@@ -608,17 +596,15 @@ func mutatePrimitiveEvent(rng *rand.Rand, t Tape) Tape {
 	case ir.EvUint:
 		mn, mx, _ := uintDomain(t, idx)
 		ev.UintVal = perturbUint64(rng, ev.UintVal, mn, mx)
-	case ir.EvFloat32:
-		fl, mnR, mxR := floatDomain(t, idx, 32)
-		curR := eventBitsToClampedRank(32, fl, ev.UintVal, mnR, mxR, mnR)
+	case ir.EvFloat32, ir.EvFloat64:
+		bits := uint8(64)
+		if ev.Kind == ir.EvFloat32 {
+			bits = 32
+		}
+		fl, mnR, mxR := floatDomain(t, idx, bits)
+		curR, _ := ir.ClampFloatBitsToRank(bits, ev.UintVal, mnR, mxR, fl)
 		nextR := perturbUint64(rng, curR, mnR, mxR)
-		u, _ := rankToRawBits(32, fl, nextR)
-		ev.UintVal = u
-	case ir.EvFloat64:
-		fl, mnR, mxR := floatDomain(t, idx, 64)
-		curR := eventBitsToClampedRank(64, fl, ev.UintVal, mnR, mxR, mnR)
-		nextR := perturbUint64(rng, curR, mnR, mxR)
-		u, _ := rankToRawBits(64, fl, nextR)
+		u, _ := ir.RankToFloatBits(bits, nextR, fl)
 		ev.UintVal = u
 	case ir.EvBytes:
 		minL, maxL, alpha := bytesDomain(t, idx)
@@ -668,16 +654,13 @@ func perturbUint64(rng *rand.Rand, val, minV, maxV uint64) uint64 {
 	return val - min(mag, downHead)
 }
 
-func mutateByteSlice(rng *rand.Rand, b []byte, minL, maxL int, alpha ir.ByteAlphabet) []byte {
-	out := slices.Clone(b)
-	if alpha.Len() == 0 {
-		alpha = ir.FullByteAlphabet()
-	}
+func mutateElemSlice[E any](rng *rand.Rand, elems []E, minL, maxL int, drawElem func() E) []E {
+	out := slices.Clone(elems)
 	switch rng.IntN(3) {
 	case 0:
 		if len(out) < maxL {
 			pos := rng.IntN(len(out) + 1)
-			return slices.Insert(out, pos, alpha.At(rng.Uint64N(alpha.Len())))
+			return slices.Insert(out, pos, drawElem())
 		}
 	case 1:
 		if len(out) > minL {
@@ -687,35 +670,27 @@ func mutateByteSlice(rng *rand.Rand, b []byte, minL, maxL int, alpha ir.ByteAlph
 	}
 	if len(out) > 0 {
 		pos := rng.IntN(len(out))
-		out[pos] = alpha.At(rng.Uint64N(alpha.Len()))
+		out[pos] = drawElem()
 	} else if maxL > 0 {
-		out = append(out, alpha.At(rng.Uint64N(alpha.Len())))
+		out = append(out, drawElem())
 	}
 	return out
 }
 
+func mutateByteSlice(rng *rand.Rand, b []byte, minL, maxL int, alpha ir.ByteAlphabet) []byte {
+	if alpha.Len() == 0 {
+		alpha = ir.FullByteAlphabet()
+	}
+	return mutateElemSlice(rng, b, minL, maxL, func() byte {
+		return alpha.At(rng.Uint64N(alpha.Len()))
+	})
+}
+
 func mutateRuneString(rng *rand.Rand, s string, minL, maxL int, alpha ir.RuneAlphabet) string {
-	rs := []rune(s)
 	if alpha.Len() == 0 {
 		alpha = ir.UTF8Alphabet()
 	}
-	switch rng.IntN(3) {
-	case 0:
-		if len(rs) < maxL {
-			pos := rng.IntN(len(rs) + 1)
-			return string(slices.Insert(rs, pos, alpha.At(rng.Uint64N(alpha.Len()))))
-		}
-	case 1:
-		if len(rs) > minL {
-			pos := rng.IntN(len(rs))
-			return string(slices.Delete(rs, pos, pos+1))
-		}
-	}
-	if len(rs) > 0 {
-		pos := rng.IntN(len(rs))
-		rs[pos] = alpha.At(rng.Uint64N(alpha.Len()))
-	} else if maxL > 0 {
-		rs = append(rs, alpha.At(rng.Uint64N(alpha.Len())))
-	}
-	return string(rs)
+	return string(mutateElemSlice(rng, []rune(s), minL, maxL, func() rune {
+		return alpha.At(rng.Uint64N(alpha.Len()))
+	}))
 }

@@ -193,7 +193,7 @@ func (s *shrinkState) buildWholeSpanResetCand(nd ir.SpanNode) (Tape, bool) {
 			}
 			flags, _, _, curR, tgtR := floatCurAndTargetRank(s.best, i, bits)
 			if curR != tgtR {
-				tgtBits, _ := rankToRawBits(bits, flags, tgtR)
+				tgtBits, _ := ir.RankToFloatBits(bits, tgtR, flags)
 				resetEv := ir.Event{Kind: ev.Kind, UintVal: tgtBits}
 				if compareEvents(resetEv, ev, meta) < 0 {
 					ev = resetEv
@@ -346,7 +346,7 @@ func (s *shrinkState) probeFloatTargetAt(idx int, bits uint8) {
 	if curR == tgtR {
 		return
 	}
-	u, _ := rankToRawBits(bits, flags, tgtR)
+	u, _ := ir.RankToFloatBits(bits, tgtR, flags)
 	group := [1]int{idx}
 	if !s.proposeScalarGroup(group[:], kind, func(int) (ir.Event, bool) {
 		return ir.Event{Kind: kind, UintVal: u}, true
@@ -440,8 +440,12 @@ func (s *shrinkState) shrinkIntAt(idx int) {
 		return
 	}
 	group := [1]int{idx}
-	tryV := func(v int64) bool {
-		_, openColLen := s.classifyPrimitiveIntAt(idx)
+	tryOrd := func(ordV uint64) bool {
+		canShrink, openColLen := s.classifyPrimitiveIntAt(idx)
+		if !canShrink {
+			return false
+		}
+		v := ir.OrderU64ToInt64(ordV)
 		propKind := propDefault
 		if openColLen {
 			propKind = propOpenColLen
@@ -454,29 +458,18 @@ func (s *shrinkState) shrinkIntAt(idx int) {
 			return ir.IntEvent(v), true
 		})
 	}
-	if tryV(tgt) {
+	tgtOrd := ir.Int64ToOrderU64(tgt)
+	if tryOrd(tgtOrd) {
 		return
 	}
+	curOrd := ir.Int64ToOrderU64(cur)
 	if cur < 0 && cur > math.MinInt64 && tgt == 0 && -cur >= minV && -cur <= maxV {
-		if tryV(-cur) {
-			cur = -cur
+		posOrd := ir.Int64ToOrderU64(-cur)
+		if tryOrd(posOrd) {
+			curOrd = posOrd
 		}
 	}
-	lo, hi := tgt, cur
-	for s.used < s.budget {
-		if canShrink, _ := s.classifyPrimitiveIntAt(idx); !canShrink {
-			return
-		}
-		mid := midpointInt64(lo, hi)
-		if mid == lo || mid == hi {
-			break
-		}
-		if tryV(mid) {
-			hi = mid
-		} else {
-			lo = mid
-		}
-	}
+	s.bisectUint64(tgtOrd, curOrd, tryOrd)
 }
 
 func (s *shrinkState) shrinkUintAt(idx int) {
@@ -498,34 +491,7 @@ func (s *shrinkState) shrinkUintAt(idx int) {
 	if tryV(tgt) {
 		return
 	}
-	lo, hi := tgt, cur
-	for s.used < s.budget {
-		mid := midpointUint64(lo, hi)
-		if mid == lo || mid == hi {
-			break
-		}
-		if tryV(mid) {
-			hi = mid
-		} else {
-			lo = mid
-		}
-	}
-}
-
-func rawBitsToRank(bits uint8, flags ir.FloatFlags, rawBits uint64) (uint64, bool) {
-	if bits == 32 {
-		return ir.Float32ToRank(math.Float32frombits(uint32(rawBits)), flags)
-	}
-	return ir.Float64ToRank(math.Float64frombits(rawBits), flags)
-}
-
-func rankToRawBits(bits uint8, flags ir.FloatFlags, rank uint64) (uint64, bool) {
-	if bits == 32 {
-		f, ok := ir.RankToFloat32(rank, flags)
-		return uint64(ir.CanonicalFloat32Bits(f)), ok
-	}
-	f, ok := ir.RankToFloat64(rank, flags)
-	return ir.CanonicalFloat64Bits(f), ok
+	s.bisectUint64(tgt, cur, tryV)
 }
 
 func rankToFloat64Value(bits uint8, flags ir.FloatFlags, rank uint64) (float64, bool) {
@@ -547,9 +513,9 @@ func floatCurAndTargetRank(t Tape, idx int, bits uint8) (flags ir.FloatFlags, mi
 	flags, minR, maxR = floatDomain(t, idx, bits)
 	tgtR, _ = ir.FloatShrinkTargetRank(bits, flags, minR, maxR)
 	var ok bool
-	curR, ok = rawBitsToRank(bits, flags, t.Events[idx].UintVal)
+	curR, ok = ir.FloatBitsToRank(bits, t.Events[idx].UintVal, flags)
 	if !ok {
-		curR = eventBitsToClampedRank(bits, flags, t.Events[idx].UintVal, minR, maxR, tgtR)
+		curR, _ = ir.ClampFloatBitsToRank(bits, t.Events[idx].UintVal, minR, maxR, flags)
 	}
 	return flags, minR, maxR, curR, tgtR
 }
@@ -566,7 +532,7 @@ func (s *shrinkState) shrinkFloatAt(idx int, bits uint8) {
 
 	group := [1]int{idx}
 	tryRank := func(r uint64) bool {
-		u, _ := rankToRawBits(bits, flags, r)
+		u, _ := ir.RankToFloatBits(bits, r, flags)
 		return s.proposeScalarGroup(group[:], kind, func(i int) (ir.Event, bool) {
 			fl, mnR, mxR := floatDomain(s.best, i, bits)
 			if fl != flags || r < mnR || r > mxR {
@@ -631,18 +597,7 @@ func (s *shrinkState) shrinkFloatAt(idx int, bits uint8) {
 	}
 
 	// 3. Dense legal-rank binary search over full [tgtR, curR] (handles NaN, +/-Inf, subnormals, exact ULPs, and point-hole non-integer predicates).
-	lo, hi := tgtR, curR
-	for s.used < s.budget {
-		mid := midpointUint64(lo, hi)
-		if mid == lo || mid == hi {
-			break
-		}
-		if tryRank(mid) {
-			hi = mid
-		} else {
-			lo = mid
-		}
-	}
+	s.bisectUint64(tgtR, curR, tryRank)
 }
 
 func (s *shrinkState) shrinkFloatExponent(bits uint8, flags ir.FloatFlags, minR, maxR, tgtR, curR uint64, tryRank func(uint64) bool) uint64 {
@@ -655,12 +610,12 @@ func (s *shrinkState) shrinkFloatExponent(bits uint8, flags ir.FloatFlags, minR,
 		expShift, expBias = 52, 1023
 		expMask, mantMask = 0x7ff0000000000000, 0x000fffffffffffff
 	}
-	u, _ := rankToRawBits(bits, flags, curR)
+	u, _ := ir.RankToFloatBits(bits, curR, flags)
 	curExp := int((u & expMask) >> uint(expShift))
 	if curExp == 0 {
 		return curR
 	}
-	tgtBits, _ := rankToRawBits(bits, flags, tgtR)
+	tgtBits, _ := ir.RankToFloatBits(bits, tgtR, flags)
 	tgtExp := int((tgtBits & expMask) >> uint(expShift))
 	if tgtExp == 0 {
 		if curExp >= expBias {
@@ -676,7 +631,7 @@ func (s *shrinkState) shrinkFloatExponent(bits uint8, flags ir.FloatFlags, minR,
 	mant := u & mantMask
 	tryExp := func(e int) (uint64, bool) {
 		candBits := sign | (uint64(e) << uint(expShift)) | mant
-		r, valid := rawBitsToRank(bits, flags, candBits)
+		r, valid := ir.FloatBitsToRank(bits, candBits, flags)
 		if !valid || r < minR || r > maxR || absDiffU64(r, tgtR) >= absDiffU64(curR, tgtR) {
 			return curR, false
 		}
@@ -711,7 +666,7 @@ func (s *shrinkState) shrinkFloatMantissa(bits uint8, flags ir.FloatFlags, minR,
 		mantBits = 23
 		mantMask = 0x007fffff
 	}
-	u, _ := rankToRawBits(bits, flags, curR)
+	u, _ := ir.RankToFloatBits(bits, curR, flags)
 	mant := u & mantMask
 	if mant == 0 {
 		return curR
@@ -720,7 +675,7 @@ func (s *shrinkState) shrinkFloatMantissa(bits uint8, flags ir.FloatFlags, minR,
 		drop := mantBits - keep
 		clearMask := (uint64(1) << uint(drop)) - 1
 		candBits := u &^ clearMask
-		r, valid := rawBitsToRank(bits, flags, candBits)
+		r, valid := ir.FloatBitsToRank(bits, candBits, flags)
 		if !valid || r < minR || r > maxR || absDiffU64(r, tgtR) >= absDiffU64(curR, tgtR) {
 			return curR, false
 		}
@@ -737,7 +692,7 @@ func (s *shrinkState) shrinkFloatMantissa(bits uint8, flags ir.FloatFlags, minR,
 		mid := lo + (hi-lo)/2
 		if r, ok := tryKeep(mid); ok {
 			curR = r
-			u, _ = rankToRawBits(bits, flags, curR)
+			u, _ = ir.RankToFloatBits(bits, curR, flags)
 			hi = min(mid, mantBits-mathbits.TrailingZeros64(u&mantMask))
 		} else {
 			lo = mid
@@ -746,19 +701,41 @@ func (s *shrinkState) shrinkFloatMantissa(bits uint8, flags ir.FloatFlags, minR,
 	return curR
 }
 
-func (s *shrinkState) makeTryBytesAt(idx int, minL *int, alpha *ir.ByteAlphabet, b *[]byte) func([]byte) bool {
-	return func(next []byte) bool {
+func readBytesAt(t Tape, idx int) (int, ir.ByteAlphabet, []byte) {
+	minL, _, alpha := bytesDomain(t, idx)
+	return minL, alpha, slices.Clone(t.Events[idx].BytesVal)
+}
+
+func readRunesAt(t Tape, idx int) (int, ir.RuneAlphabet, []rune) {
+	minL, _, alpha := runesDomain(t, idx)
+	return minL, alpha, []rune(t.Events[idx].StrVal)
+}
+
+func runesSliceEvent(rs []rune) ir.Event {
+	return ir.RunesEvent(string(rs))
+}
+
+func makeTrySeqAt[E comparable, A any](
+	s *shrinkState,
+	idx int,
+	kind ir.EventKind,
+	minL *int,
+	alpha *A,
+	seq *[]E,
+	buildEv func([]E) ir.Event,
+	readCur func(Tape, int) (int, A, []E),
+) func([]E) bool {
+	return func(next []E) bool {
 		if len(next) < *minL {
 			return false
 		}
 		cand := s.best.Clone()
-		cand.Events[idx] = ir.BytesEvent(next)
+		cand.Events[idx] = buildEv(next)
 		if s.tryCand(cand) {
-			if s.isKind(idx, ir.EvBytes) {
-				*minL, _, *alpha = bytesDomain(s.best, idx)
-				*b = slices.Clone(s.best.Events[idx].BytesVal)
+			if s.isKind(idx, kind) {
+				*minL, *alpha, *seq = readCur(s.best, idx)
 			} else {
-				*b = nil
+				*seq = nil
 			}
 			return true
 		}
@@ -766,46 +743,35 @@ func (s *shrinkState) makeTryBytesAt(idx int, minL *int, alpha *ir.ByteAlphabet,
 	}
 }
 
-func (s *shrinkState) shrinkBytesCoarseAt(idx int) {
-	minL, _, alpha := bytesDomain(s.best, idx)
-	if len(s.best.Events[idx].BytesVal) <= minL {
-		return
-	}
-	b := slices.Clone(s.best.Events[idx].BytesVal)
-	tryBytes := s.makeTryBytesAt(idx, &minL, &alpha, &b)
-	shrinkSliceLen(s, &b, minL, tryBytes)
-}
-
-func (s *shrinkState) shrinkBytesFineAt(idx int) {
-	minL, _, alpha := bytesDomain(s.best, idx)
-	if len(s.best.Events[idx].BytesVal) == 0 {
-		return
-	}
-	b := slices.Clone(s.best.Events[idx].BytesVal)
-	tryBytes := s.makeTryBytesAt(idx, &minL, &alpha, &b)
-
-	// 1. Per-element monotonic shrink toward live alpha.Target() (index 0).
-	for i := 0; i < len(b) && s.used < s.budget; i++ {
+func shrinkSeqFine[E comparable](
+	s *shrinkState,
+	seq *[]E,
+	trySeq func([]E) bool,
+	searchElem func(getCur func() (E, bool), tryCh func(E) bool),
+) {
+	// 1. Per-element monotonic shrink toward live alphabet target.
+	for i := 0; i < len(*seq) && s.used < s.budget; i++ {
 		pos := i
-		s.binarySearchByteInAlpha(&alpha,
-			func() (byte, bool) {
-				if pos >= len(b) {
-					return 0, false
+		searchElem(
+			func() (E, bool) {
+				var zero E
+				if pos >= len(*seq) {
+					return zero, false
 				}
-				return b[pos], true
+				return (*seq)[pos], true
 			},
-			func(next byte) bool {
-				sub := slices.Clone(b)
+			func(next E) bool {
+				sub := slices.Clone(*seq)
 				sub[pos] = next
-				return tryBytes(sub)
+				return trySeq(sub)
 			},
 		)
 	}
 
-	// 2. Simultaneous equal-element shrink for repeated byte values.
-	seenVal := make(map[byte]int, len(b))
-	var repVals []byte
-	for _, ch := range b {
+	// 2. Simultaneous equal-element shrink for repeated values.
+	seenVal := make(map[E]int, len(*seq))
+	var repVals []E
+	for _, ch := range *seq {
 		seenVal[ch]++
 		if seenVal[ch] == 2 {
 			repVals = append(repVals, ch)
@@ -814,15 +780,16 @@ func (s *shrinkState) shrinkBytesFineAt(idx int) {
 	for rIdx := 0; rIdx < len(repVals) && s.used < s.budget; rIdx++ {
 		curVal := repVals[rIdx]
 		alive := true
-		s.binarySearchByteInAlpha(&alpha,
-			func() (byte, bool) {
-				if !alive || len(b) == 0 {
-					return 0, false
+		searchElem(
+			func() (E, bool) {
+				var zero E
+				if !alive || len(*seq) == 0 {
+					return zero, false
 				}
 				return curVal, true
 			},
-			func(next byte) bool {
-				sub := slices.Clone(b)
+			func(next E) bool {
+				sub := slices.Clone(*seq)
 				firstPos := -1
 				for i := range sub {
 					if sub[i] == curVal {
@@ -836,9 +803,9 @@ func (s *shrinkState) shrinkBytesFineAt(idx int) {
 					alive = false
 					return false
 				}
-				if tryBytes(sub) {
-					if firstPos < len(b) {
-						curVal = b[firstPos]
+				if trySeq(sub) {
+					if firstPos < len(*seq) {
+						curVal = (*seq)[firstPos]
 					} else {
 						alive = false
 					}
@@ -850,59 +817,58 @@ func (s *shrinkState) shrinkBytesFineAt(idx int) {
 	}
 }
 
-func (s *shrinkState) shrinkBytesOrderAt(idx int) {
-	minL, _, alpha := bytesDomain(s.best, idx)
-	if len(s.best.Events[idx].BytesVal) < 2 {
-		return
+func shrinkSeqOrder[E comparable](
+	s *shrinkState,
+	seq *[]E,
+	trySeq func([]E) bool,
+	orderKey func(E) uint64,
+	elemRank func(E) (uint64, bool),
+) {
+	// 1. 1-trial full-sort probe by orderKey.
+	cmpElem := func(x, y E) int {
+		return cmp.Compare(orderKey(x), orderKey(y))
 	}
-	b := slices.Clone(s.best.Events[idx].BytesVal)
-	tryBytes := s.makeTryBytesAt(idx, &minL, &alpha, &b)
+	if !slices.IsSortedFunc(*seq, cmpElem) {
+		sorted := slices.Clone(*seq)
+		slices.SortFunc(sorted, cmpElem)
+		_ = trySeq(sorted)
+	}
 
-	// 1. 1-trial full-sort probe by byteOrderKey.
-	cmpByte := func(x, y byte) int {
-		return cmp.Compare(byteOrderKey(&alpha, x), byteOrderKey(&alpha, y))
-	}
-	if !slices.IsSortedFunc(b, cmpByte) {
-		sorted := slices.Clone(b)
-		slices.SortFunc(sorted, cmpByte)
-		_ = tryBytes(sorted)
-	}
-
-	// 2. Element deduplication (replace higher-rank byte with lower-rank within window).
-	for i := 0; i < len(b) && s.used < s.budget; i++ {
-		idxI, okI := alpha.IndexOf(b[i])
+	// 2. Element deduplication replacing higher-rank element with lower-rank within window.
+	for i := 0; i < len(*seq) && s.used < s.budget; i++ {
+		rI, okI := elemRank((*seq)[i])
 		if !okI {
 			continue
 		}
-		for j := i + 1; i < len(b) && j < min(len(b), i+1+dedupElemWindow) && s.used < s.budget; j++ {
-			idxJ, okJ := alpha.IndexOf(b[j])
-			if b[i] == b[j] || !okJ {
+		for j := i + 1; i < len(*seq) && j < min(len(*seq), i+1+dedupElemWindow) && s.used < s.budget; j++ {
+			rJ, okJ := elemRank((*seq)[j])
+			if (*seq)[i] == (*seq)[j] || !okJ {
 				continue
 			}
-			sub := slices.Clone(b)
-			if idxI < idxJ {
-				sub[j] = b[i]
+			sub := slices.Clone(*seq)
+			if rI < rJ {
+				sub[j] = (*seq)[i]
 			} else {
-				sub[i] = b[j]
+				sub[i] = (*seq)[j]
 			}
-			if tryBytes(sub) && i < len(b) {
-				if idxI, okI = alpha.IndexOf(b[i]); !okI {
+			if trySeq(sub) && i < len(*seq) {
+				if rI, okI = elemRank((*seq)[i]); !okI {
 					break
 				}
 			}
 		}
 	}
 
-	// 3. Monotonic adjacent swaps moving smaller alphabet-index byte leftward.
+	// 3. Monotonic adjacent swaps moving smaller shrink-rank element leftward.
 	for s.used < s.budget {
 		swapped := false
-		for i := 0; i+1 < len(b) && s.used < s.budget; i++ {
-			idxA, okA := alpha.IndexOf(b[i])
-			idxB, okB := alpha.IndexOf(b[i+1])
-			if okA && okB && idxB < idxA {
-				sub := slices.Clone(b)
+		for i := 0; i+1 < len(*seq) && s.used < s.budget; i++ {
+			rA, okA := elemRank((*seq)[i])
+			rB, okB := elemRank((*seq)[i+1])
+			if okA && okB && rB < rA {
+				sub := slices.Clone(*seq)
 				sub[i], sub[i+1] = sub[i+1], sub[i]
-				if tryBytes(sub) {
+				if trySeq(sub) {
 					swapped = true
 				}
 			}
@@ -913,24 +879,36 @@ func (s *shrinkState) shrinkBytesOrderAt(idx int) {
 	}
 }
 
-func (s *shrinkState) makeTryRunesAt(idx int, minL *int, alpha *ir.RuneAlphabet, rs *[]rune) func([]rune) bool {
-	return func(next []rune) bool {
-		if len(next) < *minL {
-			return false
-		}
-		cand := s.best.Clone()
-		cand.Events[idx] = ir.RunesEvent(string(next))
-		if s.tryCand(cand) {
-			if s.isKind(idx, ir.EvRunes) {
-				*minL, _, *alpha = runesDomain(s.best, idx)
-				*rs = []rune(s.best.Events[idx].StrVal)
-			} else {
-				*rs = nil
-			}
-			return true
-		}
-		return false
+func (s *shrinkState) shrinkBytesCoarseAt(idx int) {
+	minL, _, alpha := bytesDomain(s.best, idx)
+	if len(s.best.Events[idx].BytesVal) <= minL {
+		return
 	}
+	b := slices.Clone(s.best.Events[idx].BytesVal)
+	shrinkSliceLen(s, &b, minL, makeTrySeqAt(s, idx, ir.EvBytes, &minL, &alpha, &b, ir.BytesEvent, readBytesAt))
+}
+
+func (s *shrinkState) shrinkBytesFineAt(idx int) {
+	if len(s.best.Events[idx].BytesVal) == 0 {
+		return
+	}
+	minL, alpha, b := readBytesAt(s.best, idx)
+	tryBytes := makeTrySeqAt(s, idx, ir.EvBytes, &minL, &alpha, &b, ir.BytesEvent, readBytesAt)
+	shrinkSeqFine(s, &b, tryBytes, func(getCur func() (byte, bool), tryCh func(byte) bool) {
+		s.binarySearchByteInAlpha(&alpha, getCur, tryCh)
+	})
+}
+
+func (s *shrinkState) shrinkBytesOrderAt(idx int) {
+	if len(s.best.Events[idx].BytesVal) < 2 {
+		return
+	}
+	minL, alpha, b := readBytesAt(s.best, idx)
+	tryBytes := makeTrySeqAt(s, idx, ir.EvBytes, &minL, &alpha, &b, ir.BytesEvent, readBytesAt)
+	shrinkSeqOrder(s, &b, tryBytes,
+		func(x byte) uint64 { return byteOrderKey(&alpha, x) },
+		func(x byte) (uint64, bool) { return alpha.IndexOf(x) },
+	)
 }
 
 func (s *shrinkState) shrinkRunesCoarseAt(idx int) {
@@ -939,143 +917,28 @@ func (s *shrinkState) shrinkRunesCoarseAt(idx int) {
 		return
 	}
 	rs := []rune(s.best.Events[idx].StrVal)
-	tryRunes := s.makeTryRunesAt(idx, &minL, &alpha, &rs)
-	shrinkSliceLen(s, &rs, minL, tryRunes)
+	shrinkSliceLen(s, &rs, minL, makeTrySeqAt(s, idx, ir.EvRunes, &minL, &alpha, &rs, runesSliceEvent, readRunesAt))
 }
 
 func (s *shrinkState) shrinkRunesFineAt(idx int) {
-	minL, _, alpha := runesDomain(s.best, idx)
 	if len(s.best.Events[idx].StrVal) == 0 {
 		return
 	}
-	rs := []rune(s.best.Events[idx].StrVal)
-	tryRunes := s.makeTryRunesAt(idx, &minL, &alpha, &rs)
-
-	// 1. Per-rune monotonic shrink toward live alpha.Target().
-	for i := 0; i < len(rs) && s.used < s.budget; i++ {
-		pos := i
-		s.binarySearchRuneInAlpha(&alpha,
-			func() (rune, bool) {
-				if pos >= len(rs) {
-					return 0, false
-				}
-				return rs[pos], true
-			},
-			func(next rune) bool {
-				sub := slices.Clone(rs)
-				sub[pos] = next
-				return tryRunes(sub)
-			},
-		)
-	}
-
-	// 2. Simultaneous equal-rune shrink for repeated rune values.
-	seenRune := make(map[rune]int, len(rs))
-	var repRunes []rune
-	for _, ch := range rs {
-		seenRune[ch]++
-		if seenRune[ch] == 2 {
-			repRunes = append(repRunes, ch)
-		}
-	}
-	for rIdx := 0; rIdx < len(repRunes) && s.used < s.budget; rIdx++ {
-		curR := repRunes[rIdx]
-		alive := true
-		s.binarySearchRuneInAlpha(&alpha,
-			func() (rune, bool) {
-				if !alive || len(rs) == 0 {
-					return 0, false
-				}
-				return curR, true
-			},
-			func(next rune) bool {
-				sub := slices.Clone(rs)
-				firstPos := -1
-				for i := range sub {
-					if sub[i] == curR {
-						sub[i] = next
-						if firstPos < 0 {
-							firstPos = i
-						}
-					}
-				}
-				if firstPos < 0 {
-					alive = false
-					return false
-				}
-				if tryRunes(sub) {
-					if firstPos < len(rs) {
-						curR = rs[firstPos]
-					} else {
-						alive = false
-					}
-					return true
-				}
-				return false
-			},
-		)
-	}
+	minL, alpha, rs := readRunesAt(s.best, idx)
+	tryRunes := makeTrySeqAt(s, idx, ir.EvRunes, &minL, &alpha, &rs, runesSliceEvent, readRunesAt)
+	shrinkSeqFine(s, &rs, tryRunes, func(getCur func() (rune, bool), tryCh func(rune) bool) {
+		s.binarySearchRuneInAlpha(&alpha, getCur, tryCh)
+	})
 }
 
 func (s *shrinkState) shrinkRunesOrderAt(idx int) {
-	minL, _, alpha := runesDomain(s.best, idx)
 	if utf8.RuneCountInString(s.best.Events[idx].StrVal) < 2 {
 		return
 	}
-	rs := []rune(s.best.Events[idx].StrVal)
-	tryRunes := s.makeTryRunesAt(idx, &minL, &alpha, &rs)
-
-	// 1. 1-trial full-sort probe by runeOrderKey.
-	cmpRune := func(x, y rune) int {
-		return cmp.Compare(runeOrderKey(alpha, x), runeOrderKey(alpha, y))
-	}
-	if !slices.IsSortedFunc(rs, cmpRune) {
-		sorted := slices.Clone(rs)
-		slices.SortFunc(sorted, cmpRune)
-		_ = tryRunes(sorted)
-	}
-
-	// 2. Element deduplication (replace higher-rank rune with lower-rank within window).
-	for i := 0; i < len(rs) && s.used < s.budget; i++ {
-		rI, okI := runeShrinkOrder(alpha, rs[i])
-		if !okI {
-			continue
-		}
-		for j := i + 1; i < len(rs) && j < min(len(rs), i+1+dedupElemWindow) && s.used < s.budget; j++ {
-			rJ, okJ := runeShrinkOrder(alpha, rs[j])
-			if rs[i] == rs[j] || !okJ {
-				continue
-			}
-			sub := slices.Clone(rs)
-			if rI < rJ {
-				sub[j] = rs[i]
-			} else {
-				sub[i] = rs[j]
-			}
-			if tryRunes(sub) && i < len(rs) {
-				if rI, okI = runeShrinkOrder(alpha, rs[i]); !okI {
-					break
-				}
-			}
-		}
-	}
-
-	// 3. Monotonic adjacent swaps moving smaller shrink-order rune leftward.
-	for s.used < s.budget {
-		swapped := false
-		for i := 0; i+1 < len(rs) && s.used < s.budget; i++ {
-			rA, okA := runeShrinkOrder(alpha, rs[i])
-			rB, okB := runeShrinkOrder(alpha, rs[i+1])
-			if okA && okB && rB < rA {
-				sub := slices.Clone(rs)
-				sub[i], sub[i+1] = sub[i+1], sub[i]
-				if tryRunes(sub) {
-					swapped = true
-				}
-			}
-		}
-		if !swapped {
-			break
-		}
-	}
+	minL, alpha, rs := readRunesAt(s.best, idx)
+	tryRunes := makeTrySeqAt(s, idx, ir.EvRunes, &minL, &alpha, &rs, runesSliceEvent, readRunesAt)
+	shrinkSeqOrder(s, &rs, tryRunes,
+		func(x rune) uint64 { return runeOrderKey(alpha, x) },
+		func(x rune) (uint64, bool) { return runeShrinkOrder(alpha, x) },
+	)
 }

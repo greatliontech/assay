@@ -455,18 +455,25 @@ func defaultIntTarget(minV, maxV int64) int64 {
 	return clampInt64(0, minV, maxV)
 }
 
-func midpointInt64(lo, hi int64) int64 {
-	if hi >= lo {
-		return lo + int64((uint64(hi)-uint64(lo))/2)
-	}
-	return lo - int64((uint64(lo)-uint64(hi))/2)
-}
-
 func midpointUint64(lo, hi uint64) uint64 {
 	if hi >= lo {
 		return lo + (hi-lo)/2
 	}
-	return hi + (lo-hi)/2
+	return lo - (lo-hi)/2
+}
+
+func (s *shrinkState) bisectUint64(lo, hi uint64, tryMid func(uint64) bool) {
+	for s.used < s.budget {
+		mid := midpointUint64(lo, hi)
+		if mid == lo || mid == hi {
+			return
+		}
+		if tryMid(mid) {
+			hi = mid
+		} else {
+			lo = mid
+		}
+	}
 }
 
 func absDiffU64(a, b uint64) uint64 {
@@ -714,20 +721,44 @@ func (s *shrinkState) classifyPrimitiveIntAt(idx int) (canShrink, openColLen boo
 	return false, false
 }
 
-func isOwnedSelectionPush(t Tape, p int) bool {
-	if t.Events[p].Kind != ir.EvPushSpan {
+func subslicePushPoolLen(t Tape, p int) (int, bool) {
+	if t.Events[p].Kind != ir.EvPushSpan || t.Events[p].SpanKind != ir.SpanSubslice {
+		return 0, false
+	}
+	_, _, subN, ok := t.MetaAt(p).SubsliceBounds()
+	return subN, ok
+}
+
+// isBareSelectionHeaderInt reports whether slot i is the leading EvInt inside a
+// wire-decoded SpanSubslice or SpanPermSlice that lacks selection EventMeta.
+// Target mutations skip random perturbation on bare selection headers because
+// the distinction between a length header and a fixed-length Lehmer digit (plus
+// its pool bound) is unknown without SubsliceMeta or PermSliceMeta.
+func isBareSelectionHeaderInt(t Tape, i int) bool {
+	if i <= 0 || t.Events[i].Kind != ir.EvInt || t.Events[i-1].Kind != ir.EvPushSpan {
 		return false
 	}
-	switch t.Events[p].SpanKind {
+	switch t.Events[i-1].SpanKind {
 	case ir.SpanSubslice:
-		_, _, _, ok := t.MetaAt(p).SubsliceBounds()
-		return ok
+		_, _, _, ok := t.MetaAt(i - 1).SubsliceBounds()
+		return !ok
 	case ir.SpanPermSlice:
-		_, _, _, ok := t.MetaAt(p).PermSliceBounds()
-		return ok
+		_, _, _, ok := t.MetaAt(i - 1).PermSliceBounds()
+		return !ok
 	default:
 		return false
 	}
+}
+
+func isOwnedSelectionPush(t Tape, p int) bool {
+	if _, ok := subslicePushPoolLen(t, p); ok {
+		return true
+	}
+	if t.Events[p].Kind == ir.EvPushSpan && t.Events[p].SpanKind == ir.SpanPermSlice {
+		_, _, _, ok := t.MetaAt(p).PermSliceBounds()
+		return ok
+	}
+	return false
 }
 
 func (s *shrinkState) ownedSelectionEndAt(p int) (int, bool) {

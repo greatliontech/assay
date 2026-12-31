@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode"
@@ -282,6 +283,25 @@ func buildSliceTape(minL, maxL int, vals []int64, elemMin, elemMax int64) Tape {
 	}, seed...)
 }
 
+func buildOpenSliceTape(elemKind ir.SpanKind, minL, maxL int, plannedLen int64, vals []int64, elemMin, elemMax int64, openLastElem bool) Tape {
+	evs := []ir.Event{ir.PushSpanEvent(ir.SpanCollection, "")}
+	meta := []EventMeta{{}}
+	if minL < maxL {
+		evs = append(evs, ir.IntEvent(plannedLen))
+		meta = append(meta, IntMeta(int64(minL), int64(maxL), defaultIntTarget(int64(minL), int64(maxL))))
+	}
+	elemMeta := IntMeta(elemMin, elemMax, defaultIntTarget(elemMin, elemMax))
+	for i, v := range vals {
+		evs = append(evs, ir.PushSpanEvent(elemKind, ""), ir.IntEvent(v))
+		meta = append(meta, EventMeta{}, elemMeta)
+		if !openLastElem || i+1 < len(vals) {
+			evs = append(evs, ir.PopSpanEvent())
+			meta = append(meta, EventMeta{})
+		}
+	}
+	return Tape{Events: evs, Meta: meta}
+}
+
 func buildTwoElemColTape(drawElem func(*recReplay), ev0, ev1 ir.Event) Tape {
 	return recordTape(func(r *recReplay) {
 		r.push(ir.SpanCollection, "", EventMeta{})
@@ -300,15 +320,238 @@ func buildTwoElemColTape(drawElem func(*recReplay), ev0, ev1 ir.Event) Tape {
 	)
 }
 
-func buildPermTape(perm []int) Tape {
-	digits := EncodeLehmer(perm)
-	seed := make([]ir.Event, len(digits))
-	for i, d := range digits {
-		seed[i] = ir.IntEvent(int64(d))
+func reversedPerm(n int) []int {
+	p := make([]int, n)
+	for i := range n {
+		p[i] = n - 1 - i
 	}
-	return recordTape(func(r *recReplay) {
-		_ = r.Perm(len(perm))
-	}, seed...)
+	return p
+}
+
+func buildPermGroupTape(perm []int, gid uint32) Tape {
+	digits := EncodeLehmer(perm)
+	evs := make([]ir.Event, len(digits))
+	meta := make([]EventMeta, len(digits))
+	n := len(perm)
+	for i, d := range digits {
+		evs[i] = ir.IntEvent(int64(d))
+		meta[i] = PermMeta(int64(n-1-i), gid)
+	}
+	return Tape{Events: evs, Meta: meta}
+}
+
+func buildPermTape(perm []int) Tape {
+	return buildPermGroupTape(perm, 1)
+}
+
+type seqTestAdapter struct {
+	name      string
+	kind      ir.EventKind
+	mkEv      func(string) ir.Event
+	readStr   func(ir.Event) string
+	rangeMeta func(minL, maxL int, lo, hi byte) EventMeta
+}
+
+func seqTestAdapters() [2]seqTestAdapter {
+	return [2]seqTestAdapter{
+		{
+			name:    "Bytes",
+			kind:    ir.EvBytes,
+			mkEv:    func(s string) ir.Event { return ir.BytesEvent([]byte(s)) },
+			readStr: func(ev ir.Event) string { return string(ev.BytesVal) },
+			rangeMeta: func(minL, maxL int, lo, hi byte) EventMeta {
+				a := ir.ByteRangeAlphabet(lo, hi)
+				return BytesMeta(minL, maxL, &a)
+			},
+		},
+		{
+			name:    "Runes",
+			kind:    ir.EvRunes,
+			mkEv:    ir.RunesEvent,
+			readStr: func(ev ir.Event) string { return ev.StrVal },
+			rangeMeta: func(minL, maxL int, lo, hi byte) EventMeta {
+				buf := make([]byte, int(hi-lo)+1)
+				for i := range buf {
+					buf[i] = lo + byte(i)
+				}
+				a := ir.CustomRuneAlphabet(string(buf))
+				return RunesMeta(minL, maxL, &a)
+			},
+		},
+	}
+}
+
+type ordScalarTestAdapter struct {
+	name   string
+	kind   ir.EventKind
+	mkEv   func(int64) ir.Event
+	readV  func(ir.Event) int64
+	mkMeta func(mn, mx, tgt int64) EventMeta
+}
+
+func ordScalarTestAdapters() [2]ordScalarTestAdapter {
+	return [2]ordScalarTestAdapter{
+		{
+			name:   "Int",
+			kind:   ir.EvInt,
+			mkEv:   ir.IntEvent,
+			readV:  func(ev ir.Event) int64 { return ev.IntVal },
+			mkMeta: IntMeta,
+		},
+		{
+			name:   "Uint",
+			kind:   ir.EvUint,
+			mkEv:   func(v int64) ir.Event { return ir.UintEvent(uint64(v)) },
+			readV:  func(ev ir.Event) int64 { return int64(ev.UintVal) },
+			mkMeta: func(mn, mx, tgt int64) EventMeta { return UintMeta(uint64(mn), uint64(mx), uint64(tgt)) },
+		},
+	}
+}
+
+func buildMemoPromotionFixture(tgt0 int64, corruptScratch bool, extra func(a, b int64) (EvalResult, bool)) (Tape, *int, func(Tape) EvalResult) {
+	seed := Tape{
+		Events: []ir.Event{ir.IntEvent(6), ir.IntEvent(7)},
+		Meta:   []EventMeta{IntMeta(0, 20, tgt0), IntMeta(0, 20, 5)},
+	}
+	scratchRec := Tape{
+		Events: []ir.Event{ir.IntEvent(1), ir.IntEvent(7)},
+		Meta:   []EventMeta{IntMeta(0, 20, 0), IntMeta(0, 20, 7)},
+	}
+	calls57 := new(int)
+	eval := func(cand Tape) EvalResult {
+		a, b := cand.Events[0].IntVal, cand.Events[1].IntVal
+		if corruptScratch {
+			cand.Events[0].IntVal = 19
+		}
+		if a == 5 && b == 7 {
+			*calls57++
+			scratchRec.Events[0].IntVal = 1
+			scratchRec.Events[1].IntVal = 7
+			return EvalResult{Accepted: true, Recorded: scratchRec}
+		}
+		if a == 6 && b == 6 {
+			if corruptScratch {
+				scratchRec.Events[0].IntVal = 18
+				scratchRec.Events[1].IntVal = 19
+			}
+			return EvalResult{
+				Accepted: true,
+				Recorded: Tape{
+					Events: []ir.Event{ir.IntEvent(6), ir.IntEvent(6)},
+					Meta:   []EventMeta{IntMeta(0, 20, 0), IntMeta(0, 20, 7)},
+				},
+			}
+		}
+		if extra != nil {
+			if res, ok := extra(a, b); ok {
+				return res
+			}
+		}
+		return EvalResult{}
+	}
+	return seed, calls57, eval
+}
+
+type heavyMultiDrawWitness struct {
+	hdrSum int64
+	items  [][3]int64
+	pick   int
+	flag   bool
+	arm    int
+}
+
+func buildHeavyMultiDrawFixture() (Tape, func(*recReplay) heavyMultiDrawWitness) {
+	loF, hiF, _ := ir.Float64RangeBounds(-1000, 1000, 0)
+	azAlpha := ir.CustomRuneAlphabet("abcdefghijklmnopqrstuvwxyz")
+	byAlpha := ir.ByteRangeAlphabet('a', 'z')
+	sample500 := make([]uint32, 500)
+	for i := range sample500 {
+		sample500[i] = 1
+	}
+
+	draw := func(r *recReplay) heavyMultiDrawWitness {
+		var w heavyMultiDrawWitness
+		r.push(ir.SpanDraw, "header", EventMeta{})
+		i1 := r.Int(0, 10000, 0)
+		u1 := r.Uint(0, 10000, 0)
+		f1 := r.Float64(0, loF, hiF)
+		b1 := r.Bytes(0, 24, &byAlpha)
+		s1 := r.Runes(0, 24, &azAlpha)
+		r.pop()
+		w.hdrSum = i1 + int64(u1) + int64(f1) + int64(len(b1)) + int64(len(s1))
+
+		r.push(ir.SpanDraw, "items", EventMeta{})
+		r.push(ir.SpanCollection, "", EventMeta{})
+		n := int(r.Int(1, 16, 1))
+		w.items = make([][3]int64, n)
+		for idx := range n {
+			r.push(ir.SpanElement, "", EventMeta{})
+			w.items[idx] = [3]int64{
+				r.Int(0, 500, 0),
+				r.Int(0, 500, 0),
+				r.Int(0, 500, 0),
+			}
+			r.pop()
+		}
+		r.pop()
+		r.pop()
+
+		r.push(ir.SpanDraw, "pick", EventMeta{})
+		w.pick = r.LeafChoice(sample500)
+		r.pop()
+
+		r.push(ir.SpanDraw, "tail", EventMeta{})
+		w.flag = r.Bool()
+		w.arm = r.Choice([]uint32{1, 1, 1})
+		r.push(ir.SpanBranch, strconv.Itoa(w.arm), EventMeta{})
+		if w.arm > 0 {
+			_ = r.Runes(0, 20, &azAlpha)
+			_ = r.Float64(0, loF, hiF)
+		}
+		r.pop()
+		r.pop()
+		return w
+	}
+
+	var seed []ir.Event
+	seed = append(seed,
+		ir.PushSpanEvent(ir.SpanDraw, "header"),
+		ir.IntEvent(8421),
+		ir.UintEvent(9137),
+		ir.Float64Event(731.875),
+		ir.BytesEvent([]byte("zyxwvutsrqponmlkjihg")),
+		ir.RunesEvent("wvutsrqponmlkjihgfed"),
+		ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanDraw, "items"),
+		ir.PushSpanEvent(ir.SpanCollection, ""),
+		ir.IntEvent(12),
+	)
+	for idx := range 12 {
+		v := int64(50 + idx*10)
+		seed = append(seed,
+			ir.PushSpanEvent(ir.SpanElement, ""),
+			ir.IntEvent(v),
+			ir.IntEvent(v+3),
+			ir.IntEvent(v+7),
+			ir.PopSpanEvent(),
+		)
+	}
+	seed = append(seed,
+		ir.PopSpanEvent(),
+		ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanDraw, "pick"),
+		ir.ChoiceEvent(473),
+		ir.PopSpanEvent(),
+		ir.PushSpanEvent(ir.SpanDraw, "tail"),
+		ir.BoolEvent(true),
+		ir.ChoiceEvent(2),
+		ir.PushSpanEvent(ir.SpanBranch, "2"),
+		ir.RunesEvent("zzzzzzzzzzzzzzzz"),
+		ir.Float64Event(-419.375),
+		ir.PopSpanEvent(),
+		ir.PopSpanEvent(),
+	)
+	return recordTape(func(r *recReplay) { _ = draw(r) }, seed...), draw
 }
 
 // --- Universal Shrink Auditor ---
@@ -613,7 +856,7 @@ func auditTape(r shrinkFailReporter, label string, t Tape) {
 				if !ok {
 					r.Fatalf("%s: EvFloat32[%d] invalid FloatMeta", label, i)
 				}
-				rk, okR := rawBitsToRank(32, fl, ev.UintVal)
+				rk, okR := ir.FloatBitsToRank(32, ev.UintVal, fl)
 				if !okR || rk < mnR || rk > mxR {
 					r.Fatalf("%s: EvFloat32[%d] out of metadata rank bounds [%d, %d] (ok=%v rank=%d)",
 						label, i, mnR, mxR, okR, rk)
@@ -628,7 +871,7 @@ func auditTape(r shrinkFailReporter, label string, t Tape) {
 				if !ok {
 					r.Fatalf("%s: EvFloat64[%d] invalid FloatMeta", label, i)
 				}
-				rk, okR := rawBitsToRank(64, fl, ev.UintVal)
+				rk, okR := ir.FloatBitsToRank(64, ev.UintVal, fl)
 				if !okR || rk < mnR || rk > mxR {
 					r.Fatalf("%s: EvFloat64[%d] out of metadata rank bounds [%d, %d] (ok=%v rank=%d)",
 						label, i, mnR, mxR, okR, rk)
@@ -868,36 +1111,11 @@ func TestShrinkHarnessAuditorDetectsInjectedFaults(t *testing.T) {
 		}
 	})
 	mustPass("valid_memoized_cache_promotion", func(r shrinkFailReporter) {
-		calls57 := 0
-		res := auditShrink(r, prodShrinkHooks(), Tape{
-			Events: []ir.Event{ir.IntEvent(6), ir.IntEvent(7)},
-			Meta:   []EventMeta{IntMeta(0, 20, 4), IntMeta(0, 20, 5)},
-		}, Config{Budget: 40}, shrinkAuditOpts{nonCausalOrStateful: true}, func(cand Tape) EvalResult {
-			a, b := cand.Events[0].IntVal, cand.Events[1].IntVal
-			if a == 5 && b == 7 {
-				calls57++
-				return EvalResult{
-					Accepted: true,
-					Recorded: Tape{
-						Events: []ir.Event{ir.IntEvent(1), ir.IntEvent(7)},
-						Meta:   []EventMeta{IntMeta(0, 20, 0), IntMeta(0, 20, 7)},
-					},
-				}
-			}
-			if a == 6 && b == 6 {
-				return EvalResult{
-					Accepted: true,
-					Recorded: Tape{
-						Events: []ir.Event{ir.IntEvent(6), ir.IntEvent(6)},
-						Meta:   []EventMeta{IntMeta(0, 20, 0), IntMeta(0, 20, 7)},
-					},
-				}
-			}
-			return EvalResult{}
-		})
-		if calls57 != 1 || res.Best.Events[0].IntVal != 1 || res.Best.Events[1].IntVal != 7 {
+		seed, calls57, eval := buildMemoPromotionFixture(4, false, nil)
+		res := auditShrink(r, prodShrinkHooks(), seed, Config{Budget: 40}, shrinkAuditOpts{nonCausalOrStateful: true}, eval)
+		if *calls57 != 1 || res.Best.Events[0].IntVal != 1 || res.Best.Events[1].IntVal != 7 {
 			t.Fatalf("valid_memoized_cache_promotion = (calls=%d, %d, %d), want (1, 1, 7)",
-				calls57, res.Best.Events[0].IntVal, res.Best.Events[1].IntVal)
+				*calls57, res.Best.Events[0].IntVal, res.Best.Events[1].IntVal)
 		}
 	})
 	mustPass("valid_recursive_lifting_equal_complexity", func(r shrinkFailReporter) {
@@ -1731,19 +1949,7 @@ func TestShrinkHarnessAuditorDetectsInjectedFaults(t *testing.T) {
 	})
 
 	// 8. Bloated open-prefix divergence (both open child-subset deletion and diverged open length-header reduction).
-	openSeed := Tape{
-		Events: []ir.Event{
-			ir.PushSpanEvent(ir.SpanCollection, ""),
-			ir.IntEvent(3),
-			ir.PushSpanEvent(ir.SpanAction, ""), ir.IntEvent(10), ir.PopSpanEvent(),
-			ir.PushSpanEvent(ir.SpanAction, ""), ir.IntEvent(20),
-		},
-		Meta: []EventMeta{
-			{}, IntMeta(1, 5, 1),
-			{}, IntMeta(0, 50, 0), {},
-			{}, IntMeta(0, 50, 0),
-		},
-	}
+	openSeed := buildOpenSliceTape(ir.SpanAction, 1, 5, 3, []int64{10, 20}, 0, 50, true)
 	mustDetect("bloated_open_subset_deletion", "bloated open-prefix divergence", func(r shrinkFailReporter) {
 		badHooks := shrinkHooks{
 			run: func(initial Tape, _ Config, eval func(Tape) EvalResult, onCommit func(shrinkTransition)) Result {

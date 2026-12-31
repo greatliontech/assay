@@ -1,8 +1,6 @@
 package shrink
 
 import (
-	"math"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/greatliontech/assay/internal/ir"
@@ -275,8 +273,7 @@ func (c *ReplayCursor) Uint(minV, maxV, target uint64) uint64 {
 // span frame converted and clamped into [minRank, maxRank] if present
 // (consuming zero events on singletons).
 func (c *ReplayCursor) HintFloatRank(bits uint8, flags ir.FloatFlags, minRank, maxRank uint64) (uint64, bool) {
-	tgt, ok := ir.FloatShrinkTargetRank(bits, flags, minRank, maxRank)
-	if !ok || minRank == maxRank {
+	if _, ok := ir.FloatShrinkTargetRank(bits, flags, minRank, maxRank); !ok || minRank == maxRank {
 		return minRank, false
 	}
 	kind := ir.EvFloat64
@@ -287,7 +284,8 @@ func (c *ReplayCursor) HintFloatRank(bits uint8, flags ir.FloatFlags, minRank, m
 	if !found {
 		return 0, false
 	}
-	return eventBitsToClampedRank(bits, flags, ev.UintVal, minRank, maxRank, tgt), true
+	r, _ := ir.ClampFloatBitsToRank(bits, ev.UintVal, minRank, maxRank, flags)
+	return r, true
 }
 
 // FloatRank replays a float draw at width 32 or 64 into dense legal rank
@@ -295,71 +293,13 @@ func (c *ReplayCursor) HintFloatRank(bits uint8, flags ir.FloatFlags, minRank, m
 // target rank when missing.
 func (c *ReplayCursor) FloatRank(bits uint8, flags ir.FloatFlags, minRank, maxRank uint64) uint64 {
 	tgt, ok := ir.FloatShrinkTargetRank(bits, flags, minRank, maxRank)
-	if !ok {
-		return minRank
-	}
-	if minRank == maxRank {
+	if !ok || minRank == maxRank {
 		return minRank
 	}
 	if r, found := c.HintFloatRank(bits, flags, minRank, maxRank); found {
 		return r
 	}
 	return tgt
-}
-
-// maxNonNaNRank returns the highest non-NaN legal rank under (bits, flags)
-// (+Inf if FloatInf is enabled, otherwise +MaxFloat).
-func maxNonNaNRank(bits uint8, flags ir.FloatFlags) uint64 {
-	spaceMax, _ := ir.FloatMaxRank(bits, flags)
-	if flags&ir.FloatNaN != 0 && spaceMax > 0 {
-		return spaceMax - 1
-	}
-	return spaceMax
-}
-
-func eventBitsToClampedRank(bits uint8, flags ir.FloatFlags, rawBits uint64, minRank, maxRank, tgt uint64) uint64 {
-	var r uint64
-	var ok bool
-	if bits == 32 {
-		f := math.Float32frombits(uint32(rawBits))
-		r, ok = ir.Float32ToRank(f, flags)
-		if !ok {
-			if math.IsNaN(float64(f)) {
-				return tgt
-			}
-			if math.IsInf(float64(f), -1) {
-				return minRank
-			}
-			if math.IsInf(float64(f), +1) {
-				return clampUint64(maxNonNaNRank(32, flags), minRank, maxRank)
-			}
-			if math.Signbit(float64(f)) {
-				r, _ = ir.FloatNegZeroRank(32, flags)
-			} else {
-				r, _ = ir.FloatPosZeroRank(32, flags)
-			}
-		}
-	} else {
-		f := math.Float64frombits(rawBits)
-		r, ok = ir.Float64ToRank(f, flags)
-		if !ok {
-			if math.IsNaN(f) {
-				return tgt
-			}
-			if math.IsInf(f, -1) {
-				return minRank
-			}
-			if math.IsInf(f, +1) {
-				return clampUint64(maxNonNaNRank(64, flags), minRank, maxRank)
-			}
-			if math.Signbit(f) {
-				r, _ = ir.FloatNegZeroRank(64, flags)
-			} else {
-				r, _ = ir.FloatPosZeroRank(64, flags)
-			}
-		}
-	}
-	return clampUint64(r, minRank, maxRank)
 }
 
 // HintChoice returns the next recorded categorical choice in the active span
@@ -429,24 +369,7 @@ func (c *ReplayCursor) HintBytes(minLen, maxLen int, alpha ir.ByteAlphabet) ([]b
 	if !ok {
 		return nil, false
 	}
-	tgt := byte(0)
-	if alpha.Len() > 0 {
-		tgt = alpha.Target()
-	}
-	n := min(len(ev.BytesVal), maxLen)
-	outLen := max(n, minLen)
-	out := make([]byte, outLen)
-	for i := range n {
-		b := ev.BytesVal[i]
-		if alpha.Len() > 0 && !alpha.Contains(b) {
-			b = tgt
-		}
-		out[i] = b
-	}
-	for i := n; i < outLen; i++ {
-		out[i] = tgt
-	}
-	return out, true
+	return alpha.ProjectBytes(ev.BytesVal, minLen, maxLen), true
 }
 
 // Bytes replays a byte slice draw clamped to [minLen, maxLen] with any byte
@@ -454,19 +377,10 @@ func (c *ReplayCursor) HintBytes(minLen, maxLen int, alpha ir.ByteAlphabet) ([]b
 // alpha.Target(). Always returns a non-nil slice and consumes zero events on
 // singleton domains.
 func (c *ReplayCursor) Bytes(minLen, maxLen int, alpha ir.ByteAlphabet) []byte {
-	minLen, maxLen = normalizeLenBounds(minLen, maxLen)
 	if out, ok := c.HintBytes(minLen, maxLen, alpha); ok {
 		return out
 	}
-	tgt := byte(0)
-	if alpha.Len() > 0 {
-		tgt = alpha.Target()
-	}
-	out := make([]byte, minLen)
-	for i := range out {
-		out[i] = tgt
-	}
-	return out
+	return alpha.ProjectBytes(nil, minLen, maxLen)
 }
 
 // HintRunes returns the next recorded UTF-8 string in the active span frame
@@ -481,45 +395,17 @@ func (c *ReplayCursor) HintRunes(minLen, maxLen int, alpha ir.RuneAlphabet) (str
 	if !ok {
 		return "", false
 	}
-	tgt := 'a'
-	if alpha.Len() > 0 {
-		tgt = alpha.Target()
-	}
-	var b strings.Builder
-	count := 0
-	for _, r := range ev.StrVal {
-		if count >= maxLen {
-			break
-		}
-		if alpha.Len() > 0 && !alpha.Contains(r) {
-			r = tgt
-		}
-		b.WriteRune(r)
-		count++
-	}
-	for count < minLen {
-		b.WriteRune(tgt)
-		count++
-	}
-	return b.String(), true
+	return alpha.ProjectString(ev.StrVal, minLen, maxLen), true
 }
 
 // Runes replays a UTF-8 string draw clamped to [minLen, maxLen] runes with any
 // rune outside alpha projected to alpha.Target() and short strings padded with
 // alpha.Target(), consuming zero events on singleton domains.
 func (c *ReplayCursor) Runes(minLen, maxLen int, alpha ir.RuneAlphabet) string {
-	minLen, maxLen = normalizeLenBounds(minLen, maxLen)
 	if s, ok := c.HintRunes(minLen, maxLen, alpha); ok {
 		return s
 	}
-	if minLen == 0 {
-		return ""
-	}
-	tgt := 'a'
-	if alpha.Len() > 0 {
-		tgt = alpha.Target()
-	}
-	return strings.Repeat(string(tgt), minLen)
+	return alpha.ProjectString("", minLen, maxLen)
 }
 
 // Rune replays a single rune draw from alpha.
