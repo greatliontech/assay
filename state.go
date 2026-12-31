@@ -2,6 +2,7 @@ package assay
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,14 +24,23 @@ type Operation[M, S any] interface {
 	drawOpStep(t *T, m *M) drawnStep[M, S]
 }
 
+type capturedReplayStep struct {
+	callGoStr      string
+	stepAttrStr    string
+	customComment  string
+	customPanicked bool
+	customPanicVal any
+}
+
 type drawnStep[M, S any] interface {
-	formatCallGo() string
+	stepAttrFormatter
+	snapshotPlanStrings() (str, goStr string)
+	snapshotReplayStep() capturedReplayStep
 	bindModel(m *M) boundStep[S]
 }
 
 type boundStep[S any] interface {
 	stepName() string
-	formatStep(goSyntax bool) string
 	execStep(t *T, s S)
 }
 
@@ -39,8 +49,7 @@ type unitBoundStep[M, S any] struct {
 	exec func(*T, S)
 }
 
-func (u unitBoundStep[M, S]) stepName() string         { return u.op.name }
-func (u unitBoundStep[M, S]) formatStep(_ bool) string { return u.op.stepStr }
+func (u unitBoundStep[M, S]) stepName() string { return u.op.name }
 func (u unitBoundStep[M, S]) execStep(t *T, s S) {
 	if t.standalone {
 		t.outerTB.Helper()
@@ -53,38 +62,109 @@ type drawnInputStep[M, S, In any] struct {
 	in In
 }
 
-func (d drawnInputStep[M, S, In]) formatCallGo() string {
-	return d.op.formatCallGoStr(d.in)
+func (d drawnInputStep[M, S, In]) formatStepAttr() string {
+	return d.op.safeFormatStepStr(d.in)
+}
+
+func (d drawnInputStep[M, S, In]) snapshotPlanStrings() (str, goStr string) {
+	if d.op.format != nil {
+		s := d.op.name + "(" + d.op.format(d.in) + ")"
+		return s, s
+	}
+	return d.op.formatStepStr(d.in), d.op.name + "(" + FormatValue(d.in) + ")"
+}
+
+func (d drawnInputStep[M, S, In]) snapshotReplayStep() capturedReplayStep {
+	callGo := d.op.formatCallGoStr(d.in)
+	if d.op.format == nil {
+		return capturedReplayStep{
+			callGoStr:   callGo,
+			stepAttrStr: d.op.formatStepStr(d.in),
+		}
+	}
+	customStr, panicked, pVal := safeCallCustomFormat(d.op.format, d.in)
+	if panicked {
+		return capturedReplayStep{
+			callGoStr:      callGo,
+			stepAttrStr:    d.op.name + "(" + FormatValue(d.in) + ")",
+			customPanicked: true,
+			customPanicVal: pVal,
+		}
+	}
+	return capturedReplayStep{
+		callGoStr:     callGo,
+		stepAttrStr:   d.op.name + "(" + customStr + ")",
+		customComment: sanitizeReplayComment(customStr),
+	}
 }
 
 func (d drawnInputStep[M, S, In]) bindModel(m *M) boundStep[S] {
-	return inputBoundStep[M, S, In]{
-		op:   d.op,
-		in:   d.in,
+	return inputBoundStep[M, S]{
+		name: d.op.name,
 		exec: d.op.evalModel(m, d.in),
 	}
 }
 
-type inputBoundStep[M, S, In any] struct {
-	op   *InputOp[M, S, In]
-	in   In
+type inputBoundStep[M, S any] struct {
+	name string
 	exec func(*T, S)
 }
 
-func (b inputBoundStep[M, S, In]) stepName() string { return b.op.name }
+func (b inputBoundStep[M, S]) stepName() string { return b.name }
 
-func (b inputBoundStep[M, S, In]) formatStep(goSyntax bool) string {
-	if goSyntax {
-		return b.op.formatStepGoStr(b.in)
-	}
-	return b.op.formatStepStr(b.in)
-}
-
-func (b inputBoundStep[M, S, In]) execStep(t *T, s S) {
+func (b inputBoundStep[M, S]) execStep(t *T, s S) {
 	if t.standalone {
 		t.outerTB.Helper()
 	}
 	b.exec(t, s)
+}
+
+func safeCallCustomFormat[In any](fn func(In) string, in In) (out string, panicked bool, panicVal any) {
+	normal := false
+	defer func() {
+		if !normal {
+			panicked = true
+			panicVal = recover()
+		}
+	}()
+	out = fn(in)
+	normal = true
+	return out, false, nil
+}
+
+func sanitizeReplayComment(s string) string {
+	if !strings.ContainsAny(s, "\r\n") {
+		return s
+	}
+	s = strings.ReplaceAll(s, "\r\n", `\n`)
+	s = strings.ReplaceAll(s, "\r", `\n`)
+	return strings.ReplaceAll(s, "\n", `\n`)
+}
+
+type callBinding[M, S any] interface {
+	stepAttrFormatter
+	formatCall(goSyntax bool) string
+	applyCall(m *M) func(*T, S)
+}
+
+type inputCallBinding[M, S, In any] struct {
+	op *InputOp[M, S, In]
+	in In
+}
+
+func (b inputCallBinding[M, S, In]) formatStepAttr() string {
+	return b.op.safeFormatStepStr(b.in)
+}
+
+func (b inputCallBinding[M, S, In]) formatCall(goSyntax bool) string {
+	if goSyntax {
+		return b.op.formatCallGoStr(b.in)
+	}
+	return b.op.formatStepStr(b.in)
+}
+
+func (b inputCallBinding[M, S, In]) applyCall(m *M) func(*T, S) {
+	return b.op.evalModel(m, b.in)
 }
 
 // Call is an unevaluated state-machine operation invocation passed to
@@ -92,11 +172,9 @@ func (b inputBoundStep[M, S, In]) execStep(t *T, s S) {
 // always validate against a Driver's registered operation identity,
 // preconditions, model transitions, and invariants.
 type Call[M, S any] struct {
-	opID  *byte
-	name  string
-	str   string
-	goStr string
-	apply func(*M) func(*T, S)
+	opID *byte
+	name string
+	bind callBinding[M, S]
 }
 
 // Name returns the operation name of c, or "" for a zero-value Call.
@@ -106,23 +184,27 @@ func (c Call[M, S]) Name() string {
 
 // String formats c in human-readable operation call notation.
 func (c Call[M, S]) String() string {
-	if c.opID == nil {
+	if c.bind == nil {
 		return "Call{}"
 	}
-	return c.str
+	return c.bind.formatCall(false)
 }
 
-// GoString formats c in typed Go .Call(...) notation.
+// GoString formats c in compilable Go .Call(...) notation independent of
+// [InputOp.Format].
 func (c Call[M, S]) GoString() string {
-	if c.opID == nil {
+	if c.bind == nil {
 		return "assay.Call{}"
 	}
-	return c.goStr
+	return c.bind.formatCall(true)
 }
 
 // Step is a pre-evaluated state-machine step inside a Plan with pre-computed
 // model expectations and post-step invariant snapshots.
 type Step[M, S any] struct {
+	index      int
+	str        string
+	goStr      string
 	bound      boundStep[S]
 	postChecks []func(*T, S)
 }
@@ -141,7 +223,7 @@ func (s Step[M, S]) String() string {
 	if s.bound == nil {
 		return "Step{}"
 	}
-	return s.bound.formatStep(false)
+	return s.str
 }
 
 // GoString formats s for %#v rendering without exposing closures or snapshots.
@@ -149,7 +231,7 @@ func (s Step[M, S]) GoString() string {
 	if s.bound == nil {
 		return "assay.Step{}"
 	}
-	return s.bound.formatStep(true)
+	return s.goStr
 }
 
 // Exec executes s's bound SUT callback followed by all registered post-step
@@ -171,10 +253,15 @@ func (s Step[M, S]) Exec(tb TB, sut S) {
 		if et.standalone {
 			et.outerTB.Helper()
 		}
-		s.bound.execStep(et, sut)
-		for _, chk := range s.postChecks {
-			chk(et, sut)
-		}
+		et.withDriverAttr(driverAttrFrame{stepIdx: s.index, cached: s.str}, func() {
+			if et.standalone {
+				et.outerTB.Helper()
+			}
+			s.bound.execStep(et, sut)
+			for _, chk := range s.postChecks {
+				chk(et, sut)
+			}
+		})
 	})
 }
 
@@ -200,9 +287,14 @@ func (p Plan[M, S]) CheckInit(tb TB, s S) {
 		if et.standalone {
 			et.outerTB.Helper()
 		}
-		for _, chk := range p.initChecks {
-			chk(et, s)
-		}
+		et.withDriverAttr(driverAttrFrame{isInit: true}, func() {
+			if et.standalone {
+				et.outerTB.Helper()
+			}
+			for _, chk := range p.initChecks {
+				chk(et, s)
+			}
+		})
 	})
 }
 
@@ -369,11 +461,9 @@ func (o *UnitOp[M, S]) Call() Call[M, S] {
 		panic("assay: UnitOp.Call called on nil or uninitialized *UnitOp")
 	}
 	return Call[M, S]{
-		opID:  o.id,
-		name:  o.name,
-		str:   o.stepStr,
-		goStr: o.callGoStr,
-		apply: o.evalModel,
+		opID: o.id,
+		name: o.name,
+		bind: o,
 	}
 }
 
@@ -383,7 +473,29 @@ func (o *UnitOp[M, S]) opName() string       { return o.name }
 func (o *UnitOp[M, S]) opWeight() uint32     { return o.weight }
 func (o *UnitOp[M, S]) opPre() func(*M) bool { return o.pre }
 
-func (o *UnitOp[M, S]) formatCallGo() string { return o.callGoStr }
+func (o *UnitOp[M, S]) formatStepAttr() string { return o.stepStr }
+
+func (o *UnitOp[M, S]) formatCall(goSyntax bool) string {
+	if goSyntax {
+		return o.callGoStr
+	}
+	return o.stepStr
+}
+
+func (o *UnitOp[M, S]) applyCall(m *M) func(*T, S) {
+	return o.evalModel(m)
+}
+
+func (o *UnitOp[M, S]) snapshotPlanStrings() (str, goStr string) {
+	return o.stepStr, o.stepStr
+}
+
+func (o *UnitOp[M, S]) snapshotReplayStep() capturedReplayStep {
+	return capturedReplayStep{
+		callGoStr:   o.callGoStr,
+		stepAttrStr: o.stepStr,
+	}
+}
 
 func (o *UnitOp[M, S]) bindModel(m *M) boundStep[S] {
 	return unitBoundStep[M, S]{
@@ -503,9 +615,11 @@ func (o *InputOp[M, S, In]) Pre(fn func(*M) bool) *InputOp[M, S, In] {
 	return &cp
 }
 
-// Format returns an immutable copy of o using fn to format In arguments (nil
-// restores default %v formatting) and a distinct operation identity. Panics if
-// o is nil or uninitialized.
+// Format returns an immutable copy of o using fn for human-readable
+// [Call.String], [Step.String], [Step.GoString], [Plan.String], and
+// [Plan.GoString] formatting (nil restores default %v and [FormatValue]
+// formatting), while [Call.GoString] always renders compilable Go syntax,
+// with a distinct operation identity. Panics if o is nil or uninitialized.
 func (o *InputOp[M, S, In]) Format(fn func(In) string) *InputOp[M, S, In] {
 	if !o.valid() {
 		panic("assay: InputOp.Format called on nil or uninitialized *InputOp")
@@ -516,21 +630,29 @@ func (o *InputOp[M, S, In]) Format(fn func(In) string) *InputOp[M, S, In] {
 	return &cp
 }
 
-// Call constructs an unevaluated Call bound to o's exact operation identity
-// and argument in for Driver.Replay. Panics if o is nil or uninitialized.
+// Call constructs a lazily formatted unevaluated Call bound to o's exact
+// operation identity and argument in for Driver.Replay. Panics if o is nil or
+// uninitialized.
 func (o *InputOp[M, S, In]) Call(in In) Call[M, S] {
 	if !o.valid() {
 		panic("assay: InputOp.Call called on nil or uninitialized *InputOp")
 	}
 	return Call[M, S]{
-		opID:  o.id,
-		name:  o.name,
-		str:   o.formatStepStr(in),
-		goStr: o.formatCallGoStr(in),
-		apply: func(m *M) func(*T, S) {
-			return o.evalModel(m, in)
-		},
+		opID: o.id,
+		name: o.name,
+		bind: inputCallBinding[M, S, In]{op: o, in: in},
 	}
+}
+
+func (o *InputOp[M, S, In]) safeFormatStepStr(in In) string {
+	if o.format != nil {
+		s, panicked, _ := safeCallCustomFormat(o.format, in)
+		if panicked {
+			return o.name + "(" + FormatValue(in) + ")"
+		}
+		return o.name + "(" + s + ")"
+	}
+	return fmt.Sprintf("%s(%v)", o.name, in)
 }
 
 func (o *InputOp[M, S, In]) formatStepStr(in In) string {
@@ -540,18 +662,8 @@ func (o *InputOp[M, S, In]) formatStepStr(in In) string {
 	return fmt.Sprintf("%s(%v)", o.name, in)
 }
 
-func (o *InputOp[M, S, In]) formatStepGoStr(in In) string {
-	if o.format != nil {
-		return o.name + "(" + o.format(in) + ")"
-	}
-	return fmt.Sprintf("%s(%#v)", o.name, in)
-}
-
 func (o *InputOp[M, S, In]) formatCallGoStr(in In) string {
-	if o.format != nil {
-		return o.name + ".Call(" + o.format(in) + ")"
-	}
-	return fmt.Sprintf("%s.Call(%#v)", o.name, in)
+	return o.name + ".Call(" + FormatValue(in) + ")"
 }
 
 func (o *InputOp[M, S, In]) isNilOp() bool        { return !o.valid() }
@@ -596,6 +708,26 @@ func WithSteps(min, max int) DriverOption {
 	return stepsDriverOpt{minSteps: min, maxSteps: max}
 }
 
+type requireOpsReachedOpt struct{}
+
+func (requireOpsReachedOpt) applyDriverOption(cfg *driverConfig) {
+	cfg.requireOpsReached = true
+}
+
+// WithRequireOpsReached requires every positive-weight registered [Operation]
+// on a [Driver] to execute at least once across non-discarded trials whenever
+// that [Driver] runs with MaxSteps > 0 in a passing non-replay [Check] run, and
+// biases default-search operation selection in [Check] toward eligible
+// positive-weight operations not yet reached on prior non-discarded trials.
+func WithRequireOpsReached() DriverOption {
+	return requireOpsReachedOpt{}
+}
+
+type driverOpSpec struct {
+	name   string
+	weight uint32
+}
+
 type driverInvariant[M, S any] func(*M) func(*T, S)
 
 type driverLayerID struct {
@@ -619,6 +751,7 @@ type Driver[M, S any] struct {
 	discardOrigin discardOrigin
 	cfg           driverConfig
 	ops           []Operation[M, S]
+	opSpecs       []driverOpSpec
 	opTags        []string
 	staticWeights []uint32
 	opByID        map[*byte]Operation[M, S]
@@ -652,6 +785,7 @@ func NewDriver[M, S any](ops []Operation[M, S], opts ...DriverOption) *Driver[M,
 	}
 
 	clonedOps := make([]Operation[M, S], len(ops))
+	opSpecs := make([]driverOpSpec, len(ops))
 	opTags := make([]string, len(ops))
 	staticWeights := make([]uint32, len(ops))
 	opByID := make(map[*byte]Operation[M, S], len(ops))
@@ -669,6 +803,7 @@ func NewDriver[M, S any](ops []Operation[M, S], opts ...DriverOption) *Driver[M,
 		w := op.opWeight()
 		totalWeight += uint64(w)
 		clonedOps[i] = op
+		opSpecs[i] = driverOpSpec{name: name, weight: w}
 		opTags[i] = itoaArm(uint64(i))
 		staticWeights[i] = w
 		opByID[op.opID()] = op
@@ -685,6 +820,7 @@ func NewDriver[M, S any](ops []Operation[M, S], opts ...DriverOption) *Driver[M,
 		discardOrigin: disc,
 		cfg:           cfg,
 		ops:           clonedOps,
+		opSpecs:       opSpecs,
 		opTags:        opTags,
 		staticWeights: staticWeights,
 		opByID:        opByID,
@@ -770,10 +906,10 @@ func (drv *Driver[M, S]) finishChosenStep(
 	t *T,
 	m *M,
 	s S,
-	phaseIdx, opIdx int,
+	phaseIdx, stepIdx, opIdx int,
 	plan *Plan[M, S],
 	checkScratch []func(*T, S),
-	onChosenStep func(drawnStep[M, S]),
+	onChosenStep func(capturedReplayStep),
 ) {
 	op := drv.ops[opIdx]
 	t.pushSpan(ir.SpanBranch, drv.opTags[opIdx], shrink.EventMeta{})
@@ -781,26 +917,40 @@ func (drv *Driver[M, S]) finishChosenStep(
 	t.popSpan() // SpanBranch
 	t.popSpan() // SpanAction
 
-	if onChosenStep != nil {
-		onChosenStep(drawn)
-	}
-	bound := drawn.bindModel(m)
 	if plan != nil {
+		idx := len(plan.steps)
+		stepStr, stepGoStr := drawn.snapshotPlanStrings()
+		bound := drawn.bindModel(m)
 		postChecks := drv.snapshotInvariantsInto(nil, m)
 		t.noteDriverStepExecuted(phaseIdx, op.opName())
 		plan.steps = append(plan.steps, Step[M, S]{
+			index:      idx,
+			str:        stepStr,
+			goStr:      stepGoStr,
 			bound:      bound,
 			postChecks: postChecks,
 		})
 		return
 	}
+
+	var attrFrame driverAttrFrame
+	if onChosenStep != nil {
+		snap := drawn.snapshotReplayStep()
+		onChosenStep(snap)
+		attrFrame = driverAttrFrame{stepIdx: stepIdx, cached: snap.stepAttrStr}
+	} else {
+		attrFrame = driverAttrFrame{stepIdx: stepIdx, fmtAttr: drawn}
+	}
+	bound := drawn.bindModel(m)
 	postChecks := drv.snapshotInvariantsInto(checkScratch[:0], m)
 	t.noteDriverStepExecuted(phaseIdx, op.opName())
 	runWithExecutorTB(t, func(et *T) {
-		bound.execStep(et, s)
-		for _, chk := range postChecks {
-			chk(et, s)
-		}
+		et.withDriverAttr(attrFrame, func() {
+			bound.execStep(et, s)
+			for _, chk := range postChecks {
+				chk(et, s)
+			}
+		})
 	})
 }
 
@@ -810,7 +960,7 @@ func (drv *Driver[M, S]) executeAdaptiveSteps(
 	s S,
 	phaseIdx, minSteps, maxSteps int,
 	plan *Plan[M, S],
-	onChosenStep func(drawnStep[M, S]),
+	onChosenStep func(capturedReplayStep),
 ) {
 	eligWeights := make([]uint32, len(drv.ops))
 	var checkScratch [4]func(*T, S)
@@ -840,7 +990,7 @@ func (drv *Driver[M, S]) executeAdaptiveSteps(
 				if eligCount > 1 {
 					t.recordChoiceEvent(uint64(firstIdx), eligWeights)
 				}
-				drv.finishChosenStep(t, m, s, phaseIdx, firstIdx, plan, checkScratch[:], onChosenStep)
+				drv.finishChosenStep(t, m, s, phaseIdx, *executed, firstIdx, plan, checkScratch[:], onChosenStep)
 				(*executed)++
 			}
 			return
@@ -868,7 +1018,7 @@ func (drv *Driver[M, S]) executeAdaptiveSteps(
 			if eligCount > 1 {
 				t.recordChoiceEvent(recOpIdx, eligWeights)
 			}
-			drv.finishChosenStep(t, m, s, phaseIdx, int(recOpIdx), plan, checkScratch[:], onChosenStep)
+			drv.finishChosenStep(t, m, s, phaseIdx, *executed, int(recOpIdx), plan, checkScratch[:], onChosenStep)
 			(*executed)++
 			haveElig = false
 		}
@@ -890,22 +1040,24 @@ func (drv *Driver[M, S]) executeSequence(
 	s S,
 	layers []driverLayerID,
 	plan *Plan[M, S],
-	onChosenStep func(drawnStep[M, S]),
+	onChosenStep func(capturedReplayStep),
 ) {
 	if t.mode == modeMustExhaust && drv.cfg.swarm {
 		t.failContract("Driver configured with WithSwarm() cannot be used under MustExhaust")
 		return
 	}
 	var checkBuf [4]func(*T, S)
-	phaseIdx := t.noteDriverPhase("", layers, drv.cfg.maxSteps)
+	phaseIdx := t.noteDriverPhaseWithOps("", layers, drv.cfg.maxSteps, drv.cfg.requireOpsReached, drv.opSpecs)
 	if plan != nil {
 		plan.initChecks = drv.snapshotInvariantsInto(nil, m)
 	} else {
 		initChecks := drv.snapshotInvariantsInto(checkBuf[:0], m)
 		runWithExecutorTB(t, func(et *T) {
-			for _, chk := range initChecks {
-				chk(et, s)
-			}
+			et.withDriverAttr(driverAttrFrame{isInit: true}, func() {
+				for _, chk := range initChecks {
+					chk(et, s)
+				}
+			})
 		})
 	}
 	if drv.cfg.maxSteps == 0 {
@@ -928,6 +1080,24 @@ func (drv *Driver[M, S]) executeSequence(
 		eligWeights = eligBuf[:len(drv.ops)]
 	} else {
 		eligWeights = make([]uint32, len(drv.ops))
+	}
+
+	var reachedBuf [32]bool
+	var reachedOps []bool
+	var biasBuf [16]uint32
+	var biasWeights []uint32
+	if drv.cfg.requireOpsReached && t.mode == modeAuto && !t.standalone && !t.skipTelemetry && t.env != nil {
+		if len(drv.opSpecs) <= len(reachedBuf) {
+			reachedOps = reachedBuf[:len(drv.opSpecs)]
+		} else {
+			reachedOps = make([]bool, len(drv.opSpecs))
+		}
+		t.env.snapshotReachedOps(t.trialAnchor, layers, drv.opSpecs, reachedOps)
+		if len(drv.ops) <= len(biasBuf) {
+			biasWeights = biasBuf[:len(drv.ops)]
+		} else {
+			biasWeights = make([]uint32, len(drv.ops))
+		}
 	}
 
 	lenEventIdx := -1
@@ -954,9 +1124,19 @@ func (drv *Driver[M, S]) executeSequence(
 			}
 			break
 		}
+		walkWeights := eligWeights
+		if reachedOps != nil && eligCount > 1 {
+			for i, w := range eligWeights {
+				if w > 0 && !reachedOps[i] {
+					w = uint32(min(uint64(w)*32, math.MaxUint32))
+				}
+				biasWeights[i] = w
+			}
+			walkWeights = biasWeights
+		}
 		t.pushSpan(ir.SpanAction, "", shrink.EventMeta{})
-		opIdx := int(t.chooseChoiceWithSwarm(eligWeights, drv.staticWeights, drv.instID, drv.cfg.swarm, false))
-		drv.finishChosenStep(t, m, s, phaseIdx, opIdx, plan, checkBuf[:], onChosenStep)
+		opIdx := int(t.chooseChoiceWithBiasAndSwarm(eligWeights, walkWeights, drv.staticWeights, drv.instID, drv.cfg.swarm, false))
+		drv.finishChosenStep(t, m, s, phaseIdx, k, opIdx, plan, checkBuf[:], onChosenStep)
 	}
 
 	t.popSpan()
@@ -988,23 +1168,33 @@ func (drv *Driver[M, S]) Run(t *T, m *M, s S) {
 
 func (drv *Driver[M, S]) runWithLayers(t *T, m *M, s S, layers []driverLayerID) {
 	captureReplay := t.captureDraws
-	var executedSteps []drawnStep[M, S]
-	var onChosenStep func(drawnStep[M, S])
+	var executedSteps []capturedReplayStep
+	var onChosenStep func(capturedReplayStep)
 	if captureReplay {
-		onChosenStep = func(ds drawnStep[M, S]) {
-			executedSteps = append(executedSteps, ds)
+		onChosenStep = func(st capturedReplayStep) {
+			executedSteps = append(executedSteps, st)
 		}
 		t.OnFailure(func() string {
+			for _, st := range executedSteps {
+				if st.customPanicked {
+					panic(st.customPanicVal)
+				}
+			}
 			if len(executedSteps) == 0 {
 				return "drv.Replay(t, &m, s)"
 			}
 			var b strings.Builder
-			b.WriteString("drv.Replay(t, &m, s, ")
-			for i, ds := range executedSteps {
-				if i > 0 {
-					b.WriteString(", ")
+			b.WriteString("drv.Replay(t, &m, s,\n")
+			for i, st := range executedSteps {
+				b.WriteString("  ")
+				b.WriteString(st.callGoStr)
+				b.WriteString(", // #")
+				b.WriteString(strconv.Itoa(i))
+				if st.customComment != "" {
+					b.WriteString(": ")
+					b.WriteString(st.customComment)
 				}
-				b.WriteString(ds.formatCallGo())
+				b.WriteByte('\n')
 			}
 			b.WriteByte(')')
 			return b.String()
@@ -1112,9 +1302,15 @@ func (drv *Driver[M, S]) Replay(tb TB, m *M, s S, calls ...Call[M, S]) {
 			et.outerTB.Helper()
 		}
 		var checkBuf [4]func(*T, S)
-		for _, chk := range drv.snapshotInvariantsInto(checkBuf[:0], m) {
-			chk(et, s)
-		}
+		initChecks := drv.snapshotInvariantsInto(checkBuf[:0], m)
+		et.withDriverAttr(driverAttrFrame{isInit: true}, func() {
+			if et.standalone {
+				et.outerTB.Helper()
+			}
+			for _, chk := range initChecks {
+				chk(et, s)
+			}
+		})
 		for i, call := range calls {
 			regOp, ok := drv.opByID[call.opID]
 			if !ok {
@@ -1129,12 +1325,17 @@ func (drv *Driver[M, S]) Replay(tb TB, m *M, s S, calls ...Call[M, S]) {
 				et.failContract(fmt.Sprintf("Driver.Replay step #%d (%s) violated precondition Pre(&m)", i, call.String()))
 				return
 			}
-			stepExec := call.apply(m)
+			stepExec := call.bind.applyCall(m)
 			postChecks := drv.snapshotInvariantsInto(checkBuf[:0], m)
-			stepExec(et, s)
-			for _, chk := range postChecks {
-				chk(et, s)
-			}
+			et.withDriverAttr(driverAttrFrame{stepIdx: i, fmtAttr: call.bind}, func() {
+				if et.standalone {
+					et.outerTB.Helper()
+				}
+				stepExec(et, s)
+				for _, chk := range postChecks {
+					chk(et, s)
+				}
+			})
 		}
 	})
 }
@@ -1143,6 +1344,7 @@ var (
 	_ Operation[int, int] = (*UnitOp[int, int])(nil)
 	_ Operation[int, int] = (*InputOp[int, int, string])(nil)
 	_ DriverOption        = stepsDriverOpt{}
+	_ DriverOption        = requireOpsReachedOpt{}
 	_ fmt.Stringer        = Call[int, int]{}
 	_ fmt.GoStringer      = Call[int, int]{}
 	_ fmt.Stringer        = Step[int, int]{}

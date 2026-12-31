@@ -151,6 +151,11 @@ func captureDiscardOrigin(kind string) discardOrigin {
 const (
 	trialAnchorBoundaryFunc    = "github.com/greatliontech/assay.runTrialAnchorBoundary"
 	deferredAnchorBoundaryFunc = "github.com/greatliontech/assay.runDeferredAnchorBoundary"
+	goStringDigestBoundaryFunc = "github.com/greatliontech/assay.runGoStringDigestBoundary"
+	goStringDigestStartFunc    = "github.com/greatliontech/assay.runGoStringDigestStart"
+	driverAttrSlot0Func        = "github.com/greatliontech/assay.runDriverAttrSlot0"
+	driverAttrBoundaryFunc     = "github.com/greatliontech/assay.runDriverAttrBoundary"
+	driverAttrStartFunc        = "github.com/greatliontech/assay.runDriverAttrStart"
 	deferredStackSepFunc       = "github.com/greatliontech/assay.runDeferredStackSep"
 	runWithTrialAnchorFunc     = "github.com/greatliontech/assay.runWithTrialAnchor"
 	runWithDeferredAnchorFunc  = "github.com/greatliontech/assay.runWithDeferredAnchor"
@@ -201,13 +206,57 @@ func runDeferredAnchorBoundary(fn func()) {
 	fn()
 }
 
+//go:noinline
+func runGoStringDigestBoundary(fn func()) {
+	fn()
+}
+
+//go:noinline
+func runGoStringDigestStart(tw *trialAnchorTower) {
+	tw.step(0)
+}
+
+//go:noinline
+func runDriverAttrSlot0(helperTB TB, fn func()) {
+	if helperTB != nil {
+		helperTB.Helper()
+	}
+	fn()
+}
+
+//go:noinline
+func runDriverAttrBoundary(helperTB TB, fn func()) {
+	if helperTB != nil {
+		helperTB.Helper()
+	}
+	fn()
+}
+
+//go:noinline
+func runDriverAttrStart(tw *trialAnchorTower) {
+	if tw.helperTB != nil {
+		tw.helperTB.Helper()
+	}
+	tw.step(0)
+}
+
+type anchorTowerKind uint8
+
+const (
+	towerDeferred anchorTowerKind = iota
+	towerTrial
+	towerGoString
+	towerDriverAttr
+)
+
 const trialAnchorSepDigit uint8 = 4
 
 type trialAnchorTower struct {
-	fn      func()
-	n       int
-	isTrial bool
-	digits  [72]uint8
+	fn       func()
+	helperTB TB
+	n        int
+	kind     anchorTowerKind
+	digits   [72]uint8
 }
 
 func (tw *trialAnchorTower) pushQuads(val uint64) {
@@ -219,12 +268,20 @@ func (tw *trialAnchorTower) pushQuads(val uint64) {
 }
 
 func (tw *trialAnchorTower) step(i int) {
+	if tw.helperTB != nil {
+		tw.helperTB.Helper()
+	}
 	if i == tw.n {
-		if tw.isTrial {
+		switch tw.kind {
+		case towerTrial:
 			runTrialAnchorBoundary(tw.fn)
-			return
+		case towerGoString:
+			runGoStringDigestBoundary(tw.fn)
+		case towerDriverAttr:
+			runDriverAttrBoundary(tw.helperTB, tw.fn)
+		default:
+			runDeferredAnchorBoundary(tw.fn)
 		}
-		runDeferredAnchorBoundary(tw.fn)
 		return
 	}
 	switch tw.digits[i] {
@@ -248,28 +305,53 @@ func runDeferredStackSep(i int, tw *trialAnchorTower) {
 
 //go:noinline
 func runTrialAnchorQ0(i int, tw *trialAnchorTower) {
+	if tw.helperTB != nil {
+		tw.helperTB.Helper()
+	}
 	tw.step(i)
 }
 
 //go:noinline
 func runTrialAnchorQ1(i int, tw *trialAnchorTower) {
+	if tw.helperTB != nil {
+		tw.helperTB.Helper()
+	}
 	tw.step(i)
 }
 
 //go:noinline
 func runTrialAnchorQ2(i int, tw *trialAnchorTower) {
+	if tw.helperTB != nil {
+		tw.helperTB.Helper()
+	}
 	tw.step(i)
 }
 
 //go:noinline
 func runTrialAnchorQ3(i int, tw *trialAnchorTower) {
+	if tw.helperTB != nil {
+		tw.helperTB.Helper()
+	}
 	tw.step(i)
+}
+
+func runWithDriverAttrSlot(slot uint64, helperTB TB, fn func()) {
+	if helperTB != nil {
+		helperTB.Helper()
+	}
+	tw := trialAnchorTower{
+		fn:       fn,
+		helperTB: helperTB,
+		kind:     towerDriverAttr,
+	}
+	tw.pushQuads(slot)
+	runDriverAttrStart(&tw)
 }
 
 func runWithTrialAnchor(anchor uint64, fn func()) {
 	tw := trialAnchorTower{
-		fn:      fn,
-		isTrial: true,
+		fn:   fn,
+		kind: towerTrial,
 	}
 	tw.pushQuads(anchor)
 	tw.digits[tw.n] = 0
@@ -338,6 +420,49 @@ func isOnTrialGoroutine() bool {
 		return true
 	})
 	return found
+}
+
+func findStackDriverAttrSlot() (slotIdx int, found, onRootG bool) {
+	reading := false
+	var curVal uint64
+	walkStackFramesFrom(2, func(fr runtime.Frame) bool {
+		if reading {
+			switch fr.Function {
+			case trialAnchorQ0Func:
+				curVal = (curVal << 2) | 0
+				return true
+			case trialAnchorQ1Func:
+				curVal = (curVal << 2) | 1
+				return true
+			case trialAnchorQ2Func:
+				curVal = (curVal << 2) | 2
+				return true
+			case trialAnchorQ3Func:
+				curVal = (curVal << 2) | 3
+				return true
+			case driverAttrStartFunc:
+				slotIdx = int(curVal)
+				found = true
+				return false
+			}
+			return true
+		}
+		switch fr.Function {
+		case driverAttrSlot0Func:
+			slotIdx = 0
+			found = true
+			return false
+		case driverAttrBoundaryFunc:
+			reading = true
+			curVal = 0
+			return true
+		case trialGoroutineEntryFunc, standaloneScopeEntryFunc:
+			onRootG = true
+			return false
+		}
+		return true
+	})
+	return slotIdx, found, onRootG
 }
 
 func captureLayerOrigin(discardKind string) (disc discardOrigin, origin layerOrigin) {

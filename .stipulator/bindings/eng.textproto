@@ -1596,7 +1596,7 @@ bindings {
   backend: "go"
   symbol: "github.com/greatliontech/assay.Driver.executeSequence"
   role: BINDING_ROLE_IMPLEMENTS
-  shape_hash: "216d4c1cc0f97c9843e08916e4066520140a0946cd383f32314d3fba43995770"
+  shape_hash: "e72d1325c0adbf9cad6ade262d1057f90ffaa36130bfe4f2852b28056fa928c7"
   clause_label: "combinator-framing"
 }
 
@@ -1618,7 +1618,7 @@ bindings {
   backend: "go"
   symbol: "github.com/greatliontech/assay.Driver.executeSequence"
   role: BINDING_ROLE_IMPLEMENTS
-  shape_hash: "216d4c1cc0f97c9843e08916e4066520140a0946cd383f32314d3fba43995770"
+  shape_hash: "e72d1325c0adbf9cad6ade262d1057f90ffaa36130bfe4f2852b28056fa928c7"
 }
 
 bindings {

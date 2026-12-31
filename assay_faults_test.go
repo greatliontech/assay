@@ -4505,7 +4505,7 @@ func TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix(t *testing.T) {
 			}, WithChecks(30), WithSeed(707), WithEnv(nil))
 			msgMin3 := spyMin3Shrink.requireFail(t, spyFailProperty,
 				"start-nonfatal x=5",
-				"drv.Replay(t, &m, s, Start.Call(5), Put.Call(10), Put.Call(10))",
+				"drv.Replay(t, &m, s,\n      Start.Call(5), // #0\n      Put.Call(10), // #1\n      Put.Call(10), // #2\n    )",
 			)
 			tokMin3, ok := extractReplayToken(msgMin3)
 			if !ok {
@@ -4580,7 +4580,7 @@ func TestDriverClosedPanicRefusalGuardAndHealthCheckMatrix(t *testing.T) {
 	spyFuzzDrv := newSpyTB(t, "TestMakeFuzzDriverRunRendersReplayOnFailure")
 	runMakeFuzzTarget(spyFuzzDrv, fuzzDrv.Property(func() int { return 0 }, func(*T) *int { v := 0; return &v }),
 		[]byte{25, 0, 1})
-	spyFuzzDrv.requireFail(t, spyFailMakeFuzz, "fuzz-driver-fault", "drv.Replay(t, &m, s, FuzzPut.Call(")
+	spyFuzzDrv.requireFail(t, spyFailMakeFuzz, "fuzz-driver-fault", "drv.Replay(t, &m, s,\n      FuzzPut.Call(")
 
 	// 12. Same-line per-trial GenPlan / Run call sites and per-trial Deferred distinct call sites
 	//     MUST NOT collide in (driverIdentity, trialInvokeStack) stateful-vacuity tracking.
@@ -5089,4 +5089,476 @@ func TestCheckTestingTScopeIsolationAndGuardRaces(t *testing.T) {
 		claimTestingTScope(doneBubbleT)
 	}, "completed or tearing-down *testing.T")
 	requireActiveScopes("after completed synctest bubble panic", 0, true)
+}
+
+type (
+	faultPtrGoStr    struct{ X int }
+	faultSliceGoStr  []int
+	faultMapGoStr    map[string]int
+	faultStructGoStr struct{ X int }
+	faultArrayGoStr  [2]int
+	faultScalarGoStr int
+)
+
+func (p *faultPtrGoStr) GoString() string {
+	if p == nil || p.X < 0 {
+		panic("ptr-gostring-boom")
+	}
+	return fmt.Sprintf("okPtr(%d)", p.X)
+}
+
+func (s faultSliceGoStr) GoString() string {
+	if s == nil || (len(s) > 0 && s[0] < 0) {
+		panic("slice-gostring-boom")
+	}
+	return fmt.Sprintf("okSlice(%d)", len(s))
+}
+
+func (m faultMapGoStr) GoString() string {
+	if m == nil || m["bad"] < 0 {
+		panic("map-gostring-boom")
+	}
+	return fmt.Sprintf("okMap(%d)", len(m))
+}
+
+func (s faultStructGoStr) GoString() string {
+	if s.X < 0 {
+		panic("struct-gostring-boom")
+	}
+	return fmt.Sprintf("okStruct(%d)", s.X)
+}
+
+func (a faultArrayGoStr) GoString() string {
+	if a[0] < 0 {
+		panic("array-gostring-boom")
+	}
+	return fmt.Sprintf("okArray(%d,%d)", a[0], a[1])
+}
+
+func (v faultScalarGoStr) GoString() string {
+	if v < 0 {
+		panic("scalar-gostring-boom")
+	}
+	return fmt.Sprintf("okScalar(%d)", v)
+}
+
+func TestWithRequireOpsReachedPanickingGoStringerAndReplayContractFaultMatrix(t *testing.T) {
+	// 1. Paired positive and single-fault controls for WithRequireOpsReached().
+	openOp := Op("Open", func(m *int) { *m = 1 }, func(_ *T, s *int) { *s = 1 }).
+		Pre(func(m *int) bool { return *m == 0 })
+	putOp := Op("Put", func(m *int) { *m++ }, func(_ *T, s *int) { *s++ }).
+		Pre(func(m *int) bool { return *m >= 1 }).Weight(3)
+	zeroWtOp := Op("ManualZero", func(m *int) { *m = 0 }, func(_ *T, s *int) { *s = 0 }).Weight(0)
+
+	// (a) Valid positive controls: all positive-weight ops reached (Weight(0) exempt),
+	//     MaxSteps == 0 exempt, and single-trial ASSAY_REPLAY exempt.
+	validReqDrv := NewDriver([]Operation[int, *int]{openOp, putOp, zeroWtOp},
+		WithSteps(2, 4), WithRequireOpsReached())
+	var capturedValidTarget ir.TargetID
+	runValidReq := func(tb TB, opts ...Option) {
+		Check(tb, func(at *T) {
+			if at.mode == modeAuto {
+				capturedValidTarget = at.env.id.targetID
+			}
+			m, s := 0, 0
+			validReqDrv.Run(at, &m, &s)
+		}, opts...)
+	}
+	spyValidReq := newSpyTB(t, "TestWithRequireOpsReachedValidControl")
+	runValidReq(spyValidReq, WithChecks(15), WithSeed(11), WithEnv(nil))
+	spyValidReq.requirePass(t)
+
+	// Single-trial ASSAY_REPLAY executing only 1 step (reaching Open but not Put) MUST NOT
+	// enforce multi-trial WithRequireOpsReached!
+	oneStepDrv := NewDriver([]Operation[int, *int]{
+		Op("OnlyA", func(m *int) { *m++ }, func(_ *T, s *int) { *s++ }),
+		Op("OnlyB", func(m *int) { *m++ }, func(_ *T, s *int) { *s++ }),
+	}, WithSteps(1, 2), WithRequireOpsReached())
+	var oneStepTarget ir.TargetID
+	runOneStep := func(tb TB, env map[string]string) {
+		Check(tb, func(at *T) {
+			if env == nil {
+				oneStepTarget = at.env.id.targetID
+			}
+			m, s := 0, 0
+			oneStepDrv.Run(at, &m, &s)
+		}, WithChecks(10), WithSeed(3), mapEnv(env))
+	}
+	spInitOne := newSpyTB(t, "TestWithRequireOpsReachedSkippedInAssayReplay")
+	runOneStep(spInitOne, nil)
+	spInitOne.requirePass(t)
+	singleStepTok := ir.EncodeToken(ir.Token{
+		Target: oneStepTarget,
+		Events: []ir.Event{
+			ir.PushSpanEvent(ir.SpanCollection, ""),
+			ir.IntEvent(1),
+			ir.PushSpanEvent(ir.SpanAction, ""),
+			ir.ChoiceEvent(0),
+			ir.PushSpanEvent(ir.SpanBranch, "0"),
+			ir.PopSpanEvent(),
+			ir.PopSpanEvent(),
+			ir.PopSpanEvent(),
+		},
+	})
+	spRepOne := newSpyTB(t, "TestWithRequireOpsReachedSkippedInAssayReplay")
+	runOneStep(spRepOne, map[string]string{"ASSAY_REPLAY": singleStepTok})
+	spRepOne.requirePass(t)
+	_ = capturedValidTarget
+
+	zeroStepReqDrv := NewDriver([]Operation[int, *int]{openOp, putOp},
+		WithSteps(0, 0), WithRequireOpsReached())
+	spyZeroStepReq := newSpyTB(t, "TestWithRequireOpsReachedZeroMaxStepsExempt")
+	Check(spyZeroStepReq, func(at *T) {
+		m, s := 0, 0
+		zeroStepReqDrv.Run(at, &m, &s)
+	}, WithChecks(5), WithEnv(nil))
+	spyZeroStepReq.requirePass(t)
+
+	// (b) Single-fault control 1: dead Pre(&m) on 1 of 3 positive-weight ops in Driver.Run
+	//     renders sorted per-operation Executed distribution (including weight=0 annotation).
+	deadFlushOp := Op("DeadFlush", func(*int) {}, func(*T, *int) {}).
+		Pre(func(*int) bool { return false }).Weight(2)
+	deadReqDrv := NewDriver([]Operation[int, *int]{putOp, openOp, zeroWtOp, deadFlushOp},
+		WithSteps(2, 4), WithRequireOpsReached())
+	spyDeadRun := newSpyTB(t, "TestWithRequireOpsReachedDetectsDeadPreRun")
+	Check(spyDeadRun, func(at *T) {
+		m, s := 0, 0
+		deadReqDrv.Run(at, &m, &s)
+	}, WithChecks(10), WithSeed(7), WithEnv(nil))
+	spyDeadRun.requireFail(t, spyFailDriverOpsReached,
+		"Driver #1 unreached positive-weight operations across 3 checks: DeadFlush",
+		"  operations:\n    DeadFlush: 0\n    ManualZero: 0 (weight=0)\n    Open: 3\n    Put: 6",
+	)
+
+	// (c) Single-fault control 2: dead Pre(&m) in Driver.GenPlan.
+	spyDeadPlan := newSpyTB(t, "TestWithRequireOpsReachedDetectsDeadPreGenPlan")
+	Check(spyDeadPlan, func(at *T) {
+		p := deadReqDrv.GenPlan(func() int { return 0 }).Draw(at, "p")
+		s := 0
+		p.Run(at, &s)
+	}, WithChecks(10), WithSeed(7), WithEnv(nil))
+	spyDeadPlan.requireFail(t, spyFailDriverOpsReached, "DeadFlush")
+
+	// (d) Single-fault control 3: op executed strictly on discarded trials MUST still fail WithRequireOpsReached.
+	discOnlyDrv := NewDriver([]Operation[int, *int]{
+		Op("CommonOp", func(m *int) { *m = 1 }, func(*T, *int) {}),
+		Op("DiscardedOnlyOp", func(m *int) { *m = 2 }, func(*T, *int) {}),
+	}, WithSteps(1, 1), WithRequireOpsReached())
+	spyDiscOnly := newSpyTB(t, "TestWithRequireOpsReachedRejectsDiscardedOnlyOp")
+	Check(spyDiscOnly, func(at *T) {
+		m, s := 0, 0
+		discOnlyDrv.Run(at, &m, &s)
+		if m == 2 {
+			at.Discard("discard-whenever-second-op-runs")
+		}
+	}, WithChecks(12), WithSeed(21), WithEnv(nil))
+	spyDiscOnly.requireFail(t, spyFailDriverOpsReached,
+		"unreached positive-weight operations across 1 checks: DiscardedOnlyOp",
+		"DiscardedOnlyOp: 0",
+	)
+
+	// (e) Single-fault control 4: two distinct Drivers sharing operation name "SharedOp"
+	//     track per-driverIdentity without cross-driver masking (and report multiple failing drivers in order).
+	drvOne := NewDriver([]Operation[int, *int]{
+		Op("SharedOp", func(m *int) { *m++ }, func(*T, *int) {}),
+		Op("UnreachedAlpha", func(*int) {}, func(*T, *int) {}).Pre(func(*int) bool { return false }),
+	}, WithSteps(1, 2), WithRequireOpsReached())
+	drvTwo := NewDriver([]Operation[int, *int]{
+		Op("ActiveTwo", func(m *int) { *m++ }, func(*T, *int) {}),
+		Op("SharedOp", func(*int) {}, func(*T, *int) {}).Pre(func(*int) bool { return false }),
+	}, WithSteps(1, 2), WithRequireOpsReached())
+	spyTwoDrv := newSpyTB(t, "TestWithRequireOpsReachedPerDriverIdentityIsolation")
+	Check(spyTwoDrv, func(at *T) {
+		m1, s1 := 0, 0
+		drvOne.Run(at, &m1, &s1)
+		m2, s2 := 0, 0
+		drvTwo.Run(at, &m2, &s2)
+	}, WithChecks(10), WithSeed(5), WithEnv(nil))
+	spyTwoDrv.requireFail(t, spyFailDriverOpsReached,
+		"Driver #1 unreached positive-weight operations across 4 checks: UnreachedAlpha",
+		"Driver #2 unreached positive-weight operations across 4 checks: SharedOp",
+	)
+
+	// (f) Single-fault control 5: per-trial same-line distinct NewDriver instances isolate unreached arm.
+	spySameLineOps := newSpyTB(t, "TestWithRequireOpsReachedSameLinePerTrialIsolation")
+	Check(spySameLineOps, func(at *T) {
+		pick := Range(0, 1).Draw(at, "pick")
+		okOp := Op("SameOp", func(m *int) { *m++ }, func(*T, *int) {})
+		deadOp := Op("DeadSameLine", func(*int) {}, func(*T, *int) {}).Pre(func(*int) bool { return false })
+		pair := [2]*Driver[int, *int]{NewDriver([]Operation[int, *int]{okOp}, WithSteps(1, 1), WithRequireOpsReached()), NewDriver([]Operation[int, *int]{okOp, deadOp}, WithSteps(1, 1), WithRequireOpsReached())}
+		m, s := 0, 0
+		pair[pick].Run(at, &m, &s)
+	}, WithChecks(20), WithSeed(13), WithEnv(nil))
+	spySameLineOps.requireFail(t, spyFailDriverOpsReached, "DeadSameLine")
+
+	// (g) Single-fault control 6: real property failure is NEVER masked by WithRequireOpsReached.
+	failStepDrv := NewDriver([]Operation[int, *int]{
+		Op("FailFast", func(m *int) { *m++ }, func(et *T, _ *int) { et.Error("real-sut-bug") }),
+		deadFlushOp,
+	}, WithSteps(1, 2), WithRequireOpsReached())
+	spyNoMask := newSpyTB(t, "TestWithRequireOpsReachedNeverMasksPropertyFailure")
+	Check(spyNoMask, func(at *T) {
+		m, s := 0, 0
+		failStepDrv.Run(at, &m, &s)
+	}, WithChecks(10), WithSeed(1), WithEnv(nil))
+	spyNoMask.requireFail(t, spyFailProperty, "[step #0: FailFast()] real-sut-bug")
+
+	// (h) Paired valid vs single-fault control 7: unrewound Trial-1 d1 constructed at helper site S(L)
+	//     (executing Op1) and reused on Trial 2 as cross-trial I1 (executing Op2) MUST NOT mask an
+	//     unreached Op2 on fresh Trial-2+ ephemeral d2 instances constructed at the exact same lexical site S(L)!
+	runPromotedPlusSameSiteEphemeral := func(ephemReachesOp2 bool) *spyTB {
+		makeSameHelperDrv := func() *Driver[int, *int] {
+			return NewDriver([]Operation[int, *int]{
+				Op("Op1", func(m *int) { *m++ }, func(_ *T, s *int) { *s++ }).
+					Pre(func(m *int) bool { return *m == 1 }),
+				Op("Op2", func(m *int) { *m++ }, func(_ *T, s *int) { *s++ }).
+					Pre(func(m *int) bool { return *m == 2 }),
+			}, WithSteps(1, 1), WithRequireOpsReached())
+		}
+		var d1 *Driver[int, *int]
+		trialIdx := 0
+		sp := newSpyTB(t, "TestPromotedCrossVsSameLexicalSiteEphemeralOpsReached")
+		Check(sp, func(at *T) {
+			_ = Range(0, 99).Draw(at, "pick")
+			trialIdx++
+			s := 0
+			// Single lexical site S(L) constructs both Trial-1 d1 (promoted to I1 on Trial 2)
+			// and fresh Trial-2+ ephemeral drivers!
+			cur := makeSameHelperDrv()
+			if trialIdx == 1 {
+				d1 = cur
+				m1 := 1
+				d1.Run(at, &m1, &s)
+				return
+			}
+			// Reused d1 (I1) executes Op2 on Trial >= 2, completing {Op1, Op2} for I1.
+			mCross := 2
+			d1.Run(at, &mCross, &s)
+
+			// Fresh ephemeral cur constructed at the exact same lexical site S(L):
+			mEphem := 1
+			if ephemReachesOp2 && trialIdx >= 3 {
+				mEphem = 2
+			}
+			cur.Run(at, &mEphem, &s)
+		}, WithChecks(5), WithSeed(17), WithEnv(nil))
+		return sp
+	}
+	runPromotedPlusSameSiteEphemeral(true).requirePass(t)
+	runPromotedPlusSameSiteEphemeral(false).requireFail(t, spyFailDriverOpsReached,
+		"Driver #1 unreached positive-weight operations across 5 checks: Op2",
+		"  operations:\n    Op1: 4\n    Op2: 0",
+	)
+
+	// (i) Paired valid vs single-fault controls 8 & 9: shared S(L) driverIdentity where Trial 0
+	//     draws Weight(0) or omits "Dead" while Trial 1+ draws positive weight for "Dead" MUST
+	//     merge opSpecs across observations (taking max weight and appending newly observed ops)
+	//     and fail WithRequireOpsReached naming "Dead" when "Dead" never executes!
+	runTrial0ZeroWeightMerge := func(deadReachable bool) *spyTB {
+		makeDynWeightDrv := func(deadWeight uint32) *Driver[int, *int] {
+			return NewDriver([]Operation[int, *int]{
+				Op("Alive", func(m *int) { *m++ }, func(_ *T, s *int) { *s++ }),
+				Op("Dead", func(m *int) { *m++ }, func(_ *T, s *int) { *s++ }).
+					Pre(func(*int) bool { return deadReachable }).
+					Weight(deadWeight),
+			}, WithSteps(1, 2), WithRequireOpsReached())
+		}
+		sawZeroFirst := false
+		sawPosLater := false
+		trialSeq := 0
+		sp := newSpyTB(t, "TestTrial0ZeroWeightMergedWithLaterPositiveWeightAtSameSite")
+		Check(sp, func(at *T) {
+			w := uint32(Range(0, 3).Draw(at, "dead_w"))
+			if trialSeq == 0 && w == 0 {
+				sawZeroFirst = true
+			}
+			if trialSeq > 0 && w > 0 {
+				sawPosLater = true
+			}
+			trialSeq++
+			m, s := 0, 0
+			makeDynWeightDrv(w).Run(at, &m, &s)
+		}, WithChecks(12), WithSeed(31), WithEnv(nil))
+		if !sawZeroFirst || !sawPosLater {
+			t.Fatalf("expected Trial 0 w==0 (%v) and later w>0 (%v)", sawZeroFirst, sawPosLater)
+		}
+		return sp
+	}
+	runTrial0ZeroWeightMerge(true).requirePass(t)
+	runTrial0ZeroWeightMerge(false).requireFail(t, spyFailDriverOpsReached,
+		"unreached positive-weight operations",
+		"Dead",
+	)
+
+	runTrial0OmittedOpMerge := func(deadReachable bool) *spyTB {
+		makeVarOpsDrv := func(ops []Operation[int, *int]) *Driver[int, *int] {
+			return NewDriver(ops, WithSteps(1, 2), WithRequireOpsReached())
+		}
+		aliveOp := Op("Alive", func(m *int) { *m++ }, func(_ *T, s *int) { *s++ })
+		deadOp := Op("Dead", func(m *int) { *m++ }, func(_ *T, s *int) { *s++ }).
+			Pre(func(*int) bool { return deadReachable })
+		sawOmittedFirst := false
+		sawIncludedLater := false
+		trialSeq := 0
+		sp := newSpyTB(t, "TestTrial0OmittedOpMergedWithLaterExtraOpAtSameSite")
+		Check(sp, func(at *T) {
+			inc := Bool().Draw(at, "inc_dead")
+			if trialSeq == 0 && !inc {
+				sawOmittedFirst = true
+			}
+			if trialSeq > 0 && inc {
+				sawIncludedLater = true
+			}
+			trialSeq++
+			ops := []Operation[int, *int]{aliveOp}
+			if inc {
+				ops = append(ops, deadOp)
+			}
+			m, s := 0, 0
+			makeVarOpsDrv(ops).Run(at, &m, &s)
+		}, WithChecks(12), WithSeed(37), WithEnv(nil))
+		if !sawOmittedFirst || !sawIncludedLater {
+			t.Fatalf("expected Trial 0 omitted (%v) and later included (%v)", sawOmittedFirst, sawIncludedLater)
+		}
+		return sp
+	}
+	runTrial0OmittedOpMerge(true).requirePass(t)
+	runTrial0OmittedOpMerge(false).requireFail(t, spyFailDriverOpsReached,
+		"unreached positive-weight operations",
+		"Dead",
+	)
+
+	// Decreasing weights across observations (Trial 0 Weight(3), Trial 1+ Weight(0)) MUST preserve max weight 3 > 0!
+	{
+		makeDecWeightDrv := func(w uint32) *Driver[int, *int] {
+			return NewDriver([]Operation[int, *int]{
+				Op("Alive", func(m *int) { *m++ }, func(_ *T, s *int) { *s++ }),
+				Op("DeadHighFirst", func(*int) {}, func(*T, *int) {}).
+					Pre(func(*int) bool { return false }).
+					Weight(w),
+			}, WithSteps(1, 1), WithRequireOpsReached())
+		}
+		seq := 0
+		spDec := newSpyTB(t, "TestDecreasingWeightPreservesMaxPositiveWeight")
+		Check(spDec, func(at *T) {
+			_ = Bool().Draw(at, "b")
+			w := uint32(0)
+			if seq == 0 {
+				w = 3
+			}
+			seq++
+			m, s := 0, 0
+			makeDecWeightDrv(w).Run(at, &m, &s)
+		}, WithChecks(4), WithSeed(41), WithEnv(nil))
+		spDec.requireFail(t, spyFailDriverOpsReached, "DeadHighFirst")
+	}
+
+	// (j) Valid controls 10 & 11: discarded-trial-only extra op "UnsupportedOp" at S(L) and
+	//     MaxSteps == 0 extra op "ZeroStepsOnlyOp" at S(L) MUST NOT poison passing non-discarded
+	//     MaxSteps > 0 trials at the same lexical constructor site S(L)!
+	{
+		alive := Op("Alive", func(m *int) { *m++ }, func(_ *T, s *int) { *s++ })
+		unsupported := Op("UnsupportedOp", func(*int) {}, func(*T, *int) {}).
+			Pre(func(*int) bool { return false })
+		zeroStepsOnly := Op("ZeroStepsOnlyOp", func(*int) {}, func(*T, *int) {}).
+			Pre(func(*int) bool { return false })
+
+		sawDiscardedBranch := false
+		sawZeroStepsBranch := false
+		spNoPoison := newSpyTB(t, "TestDiscardedAndZeroMaxStepsPhasesDoNotPoisonSharedSiteOpSpecs")
+		Check(spNoPoison, func(at *T) {
+			kind := Range(0, 2).Draw(at, "kind")
+			ops := []Operation[int, *int]{alive}
+			minSteps, maxSteps := 1, 2
+			switch kind {
+			case 1:
+				sawDiscardedBranch = true
+				ops = []Operation[int, *int]{alive, unsupported}
+			case 2:
+				sawZeroStepsBranch = true
+				ops = []Operation[int, *int]{alive, zeroStepsOnly}
+				minSteps, maxSteps = 0, 0
+			}
+			m, s := 0, 0
+			NewDriver(ops, WithSteps(minSteps, maxSteps), WithRequireOpsReached()).Run(at, &m, &s)
+			if kind == 1 {
+				at.Discard("unsupported-mode")
+			}
+		}, WithChecks(20), WithSeed(53), WithEnv(nil))
+		if !sawDiscardedBranch || !sawZeroStepsBranch {
+			t.Fatalf("expected both discarded (%v) and maxSteps==0 (%v) branches to run",
+				sawDiscardedBranch, sawZeroStepsBranch)
+		}
+		spNoPoison.requirePass(t)
+	}
+
+	// 2. Paired positive vs panicking GoStringer fallback across Pointer (nil & non-nil),
+	//    Slice (nil & non-nil), Map (nil & non-nil), Struct, Array, and Scalar kinds,
+	//    plus panicking InputOp.Format fallback during Driver.Replay failure attribution.
+	goStringPairs := []struct {
+		name     string
+		okVal    any
+		wantOK   string
+		boomVal  any
+		wantFall string
+	}{
+		{"ptr_live", &faultPtrGoStr{X: 3}, "okPtr(3)", &faultPtrGoStr{X: -1}, "&assay.faultPtrGoStr{X: -1}"},
+		{"ptr_nil", &faultPtrGoStr{X: 0}, "okPtr(0)", (*faultPtrGoStr)(nil), "(*assay.faultPtrGoStr)(nil)"},
+		{"slice_live", faultSliceGoStr{4, 5}, "okSlice(2)", faultSliceGoStr{-1, 2}, "assay.faultSliceGoStr{-1, 2}"},
+		{"slice_nil", faultSliceGoStr{}, "okSlice(0)", faultSliceGoStr(nil), "assay.faultSliceGoStr(nil)"},
+		{"map_live", faultMapGoStr{"ok": 1}, "okMap(1)", faultMapGoStr{"bad": -1}, `assay.faultMapGoStr{"bad": -1}`},
+		{"map_nil", faultMapGoStr{}, "okMap(0)", faultMapGoStr(nil), "assay.faultMapGoStr(nil)"},
+		{"struct_val", faultStructGoStr{X: 8}, "okStruct(8)", faultStructGoStr{X: -2}, "assay.faultStructGoStr{X: -2}"},
+		{"array_val", faultArrayGoStr{1, 2}, "okArray(1,2)", faultArrayGoStr{-1, 2}, "assay.faultArrayGoStr{-1, 2}"},
+		{"scalar_val", faultScalarGoStr(9), "okScalar(9)", faultScalarGoStr(-3), "-3"},
+	}
+	for _, tc := range goStringPairs {
+		if got := FormatValue(tc.okVal); got != tc.wantOK {
+			t.Fatalf("%s ok GoStringer = %s, want %s", tc.name, got, tc.wantOK)
+		}
+		if got := FormatValue(tc.boomVal); got != tc.wantFall {
+			t.Fatalf("%s panicking GoStringer fallback = %s, want %s", tc.name, got, tc.wantFall)
+		}
+	}
+
+	panicAttrOp := OpIn("PanicAttrOp",
+		func(*int) *Gen[[]int] { return Just([]int{}) },
+		func(*int, []int) {},
+		func(et *T, _ *int, _ []int) { et.Error("replay-attr-err") },
+	).Format(func(xs []int) string {
+		return strconv.Itoa(xs[0]) // panics on empty slice during Replay step attribution!
+	})
+	panicAttrDrv := NewDriver([]Operation[int, *int]{panicAttrOp})
+	spyRepPanicFmt := newSpyTB(t, "TestReplayStepAttributionRecoversPanickingCustomFormat")
+	rm, rs := 0, 0
+	panicAttrDrv.Replay(spyRepPanicFmt, &rm, &rs, panicAttrOp.Call([]int{}))
+	if !spyRepPanicFmt.Failed() || !strings.Contains(spyRepPanicFmt.joinedErrors(), "[step #0: PanicAttrOp([]int{})] replay-attr-err") {
+		t.Fatalf("Replay step attribution failed to recover panicking Format: %s", spyRepPanicFmt.joinedErrors())
+	}
+
+	// 3. Driver.Replay contract refusals (unregistered op and false Pre(&m)) MUST remain unprefixed!
+	foreignOp := Op("Foreign", func(*int) {}, func(*T, *int) {})
+	preFalseOp := Op("Blocked", func(*int) {}, func(*T, *int) {}).Pre(func(*int) bool { return false })
+	contractDrv := NewDriver([]Operation[int, *int]{preFalseOp})
+
+	for _, contractCase := range []struct {
+		name string
+		call Call[int, *int]
+		want string
+	}{
+		{"unregistered_call", foreignOp.Call(), "not a registered operation of this Driver"},
+		{"false_pre_call", preFalseOp.Call(), "violated precondition Pre(&m)"},
+	} {
+		spC := newSpyTB(t, "TestReplayContractUnprefixed_"+contractCase.name)
+		Check(spC, func(at *T) {
+			_ = Bool().Draw(at, "b")
+			m, s := 0, 0
+			contractDrv.Replay(at, &m, &s, contractCase.call)
+		}, WithChecks(1), WithEnv(nil))
+		msgC := spC.requireFail(t, spyFailContract, contractCase.want)
+		if strings.Contains(msgC, "[step #") || strings.Contains(msgC, "[init invariant]") {
+			t.Fatalf("%s contract error was falsely prefixed with step attribution:\n%s",
+				contractCase.name, msgC)
+		}
+	}
 }

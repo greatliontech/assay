@@ -10,6 +10,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -69,11 +70,36 @@ type driverPhaseKey struct {
 }
 
 type rawDriverPhase struct {
-	layers      []driverLayerID
-	siteHint    string
-	invokeStack string
-	maxSteps    int
-	executed    int
+	layers            []driverLayerID
+	siteHint          string
+	invokeStack       string
+	maxSteps          int
+	executed          int
+	requireOpsReached bool
+	opSpecs           []driverOpSpec
+	executedOps       map[string]int
+}
+
+type stepAttrFormatter interface {
+	formatStepAttr() string
+}
+
+type driverAttrFrame struct {
+	isInit  bool
+	stepIdx int
+	cached  string
+	fmtAttr stepAttrFormatter
+}
+
+func (f driverAttrFrame) resolve() string {
+	if f.isInit {
+		return "[init invariant] "
+	}
+	s := f.cached
+	if s == "" && f.fmtAttr != nil {
+		s = f.fmtAttr.formatStepAttr()
+	}
+	return "[step #" + strconv.Itoa(f.stepIdx) + ": " + s + "] "
 }
 
 type recCeiling struct {
@@ -172,9 +198,29 @@ type T struct {
 	onFailure       []func() string
 	standaloneFired int
 	standaloneDepth int
+	activeAttrCount int
+	nextAttrSeq     uint64
+	driverAttrBuf   [4]driverAttrSlot
+	driverAttrSlots []driverAttrSlot
+	pendingPanicBuf [4]pendingPanicAttrEntry
+	pendingPanics   []pendingPanicAttrEntry
 }
 
-const trialGoroutineEntryFunc = "github.com/greatliontech/assay.(*T).runTrialGoroutine"
+type driverAttrSlot struct {
+	active bool
+	frame  driverAttrFrame
+}
+
+type pendingPanicAttrEntry struct {
+	sig      [32]byte
+	enterSeq uint64
+	prefix   string
+}
+
+const (
+	trialGoroutineEntryFunc  = "github.com/greatliontech/assay.(*T).runTrialGoroutine"
+	standaloneScopeEntryFunc = "github.com/greatliontech/assay.(*T).runStandaloneScope"
+)
 
 var _ TB = (*T)(nil)
 
@@ -354,44 +400,187 @@ func (t *T) appendLogLine(msg string) {
 	t.mu.Unlock()
 }
 
+func (t *T) currentDriverAttrPrefix() string {
+	t.mu.Lock()
+	if t.activeAttrCount == 0 {
+		t.mu.Unlock()
+		return ""
+	}
+	t.mu.Unlock()
+
+	slotIdx, found, onRootG := findStackDriverAttrSlot()
+	if found {
+		t.mu.Lock()
+		frame := t.driverAttrSlots[slotIdx].frame
+		t.mu.Unlock()
+		return frame.resolve()
+	}
+	if onRootG {
+		return ""
+	}
+	t.mu.Lock()
+	var fallback driverAttrFrame
+	hasFallback := false
+	if t.activeAttrCount == 1 {
+		for i := range t.driverAttrSlots {
+			if t.driverAttrSlots[i].active {
+				fallback = t.driverAttrSlots[i].frame
+				hasFallback = true
+				break
+			}
+		}
+	}
+	t.mu.Unlock()
+	if !hasFallback {
+		return ""
+	}
+	return fallback.resolve()
+}
+
+func (t *T) acquireDriverAttrSlotLocked(frame driverAttrFrame) (slotIdx int, enterSeq uint64) {
+	t.nextAttrSeq++
+	enterSeq = t.nextAttrSeq
+	t.activeAttrCount++
+	if t.driverAttrSlots == nil {
+		t.driverAttrSlots = t.driverAttrBuf[:0]
+	}
+	for i := range t.driverAttrSlots {
+		if !t.driverAttrSlots[i].active {
+			t.driverAttrSlots[i] = driverAttrSlot{active: true, frame: frame}
+			return i, enterSeq
+		}
+	}
+	slotIdx = len(t.driverAttrSlots)
+	t.driverAttrSlots = append(t.driverAttrSlots, driverAttrSlot{active: true, frame: frame})
+	return slotIdx, enterSeq
+}
+
+func (t *T) recordPendingPanicLocked(sig [32]byte, enterSeq uint64, pfx string) {
+	for i := range t.pendingPanics {
+		if t.pendingPanics[i].sig == sig {
+			if enterSeq > t.pendingPanics[i].enterSeq {
+				t.pendingPanics[i].enterSeq = enterSeq
+				t.pendingPanics[i].prefix = pfx
+			}
+			return
+		}
+	}
+	if t.pendingPanics == nil {
+		t.pendingPanics = t.pendingPanicBuf[:0]
+	}
+	t.pendingPanics = append(t.pendingPanics, pendingPanicAttrEntry{
+		sig:      sig,
+		enterSeq: enterSeq,
+		prefix:   pfx,
+	})
+}
+
+func (t *T) consumePendingPanicPrefixLocked(sig [32]byte) string {
+	for i := range t.pendingPanics {
+		if t.pendingPanics[i].sig == sig {
+			pfx := t.pendingPanics[i].prefix
+			last := len(t.pendingPanics) - 1
+			t.pendingPanics[i] = t.pendingPanics[last]
+			t.pendingPanics[last] = pendingPanicAttrEntry{}
+			t.pendingPanics = t.pendingPanics[:last]
+			return pfx
+		}
+	}
+	return ""
+}
+
+func (t *T) withDriverAttr(frame driverAttrFrame, fn func()) {
+	var helperTB TB
+	if t.standalone {
+		helperTB = t.outerTB
+		helperTB.Helper()
+	}
+	t.mu.Lock()
+	slotIdx, enterSeq := t.acquireDriverAttrSlotLocked(frame)
+	t.mu.Unlock()
+
+	completedNormally := false
+	defer func() {
+		if helperTB != nil {
+			helperTB.Helper()
+		}
+		t.mu.Lock()
+		popped := t.driverAttrSlots[slotIdx].frame
+		t.driverAttrSlots[slotIdx] = driverAttrSlot{}
+		t.activeAttrCount--
+		t.mu.Unlock()
+
+		if !completedNormally {
+			if sig, isPanic := activePanicStackSig(); isPanic {
+				pfx := popped.resolve()
+				t.mu.Lock()
+				t.recordPendingPanicLocked(sig, enterSeq, pfx)
+				t.mu.Unlock()
+			}
+		}
+	}()
+	if slotIdx == 0 {
+		runDriverAttrSlot0(helperTB, fn)
+	} else {
+		runWithDriverAttrSlot(uint64(slotIdx), helperTB, fn)
+	}
+	completedNormally = true
+}
+
 // Error records a non-fatal failure on the trial. Panics if t is inactive.
 func (t *T) Error(args ...any) {
 	t.requireActive("Error")
+	pfx := t.currentDriverAttrPrefix()
 	if t.standalone {
 		t.outerTB.Helper()
 		t.markStandaloneFailed()
+		if pfx != "" {
+			msg := strings.TrimSuffix(fmt.Sprintln(args...), "\n")
+			t.outerTB.Error(pfx + msg)
+			return
+		}
 		t.outerTB.Error(args...)
 		return
 	}
 	msg := strings.TrimSuffix(fmt.Sprintln(args...), "\n")
-	t.recordReportFailure(msg)
+	t.recordReportFailure(pfx + msg)
 }
 
 // Errorf records a formatted non-fatal failure on the trial. Panics if t is
 // inactive.
 func (t *T) Errorf(format string, args ...any) {
 	t.requireActive("Errorf")
+	pfx := t.currentDriverAttrPrefix()
 	if t.standalone {
 		t.outerTB.Helper()
 		t.markStandaloneFailed()
+		if pfx != "" {
+			t.outerTB.Errorf("%s%s", pfx, fmt.Sprintf(format, args...))
+			return
+		}
 		t.outerTB.Errorf(format, args...)
 		return
 	}
 	msg := strings.TrimSuffix(fmt.Sprintf(format, args...), "\n")
-	t.recordReportFailure(msg)
+	t.recordReportFailure(pfx + msg)
 }
 
 // Fail marks the trial as failed while continuing execution. Panics if t is
 // inactive.
 func (t *T) Fail() {
 	t.requireActive("Fail")
+	pfx := t.currentDriverAttrPrefix()
 	if t.standalone {
 		t.outerTB.Helper()
 		t.markStandaloneFailed()
+		if pfx != "" {
+			t.outerTB.Errorf("%strial failed via Fail()", pfx)
+			return
+		}
 		t.outerTB.Fail()
 		return
 	}
-	t.recordReportFailure("trial failed via Fail()")
+	t.recordReportFailure(pfx + "trial failed via Fail()")
 }
 
 // Failed reports whether the trial has failed, even after t becomes inactive.
@@ -411,14 +600,20 @@ func (t *T) Failed() bool {
 // runtime.Goexit(). Panics if t is inactive.
 func (t *T) Fatal(args ...any) {
 	t.requireActive("Fatal")
+	pfx := t.currentDriverAttrPrefix()
 	if t.standalone {
 		t.outerTB.Helper()
 		t.markStandaloneFailed()
+		if pfx != "" {
+			msg := strings.TrimSuffix(fmt.Sprintln(args...), "\n")
+			t.outerTB.Fatal(pfx + msg)
+			return
+		}
 		t.outerTB.Fatal(args...)
 		return
 	}
 	msg := strings.TrimSuffix(fmt.Sprintln(args...), "\n")
-	t.recordReportFailure(msg)
+	t.recordReportFailure(pfx + msg)
 	t.exitIntentional(true)
 }
 
@@ -426,14 +621,19 @@ func (t *T) Fatal(args ...any) {
 // immediately via runtime.Goexit(). Panics if t is inactive.
 func (t *T) Fatalf(format string, args ...any) {
 	t.requireActive("Fatalf")
+	pfx := t.currentDriverAttrPrefix()
 	if t.standalone {
 		t.outerTB.Helper()
 		t.markStandaloneFailed()
+		if pfx != "" {
+			t.outerTB.Fatalf("%s%s", pfx, fmt.Sprintf(format, args...))
+			return
+		}
 		t.outerTB.Fatalf(format, args...)
 		return
 	}
 	msg := strings.TrimSuffix(fmt.Sprintf(format, args...), "\n")
-	t.recordReportFailure(msg)
+	t.recordReportFailure(pfx + msg)
 	t.exitIntentional(true)
 }
 
@@ -441,13 +641,18 @@ func (t *T) Fatalf(format string, args ...any) {
 // immediately via runtime.Goexit(). Panics if t is inactive.
 func (t *T) FailNow() {
 	t.requireActive("FailNow")
+	pfx := t.currentDriverAttrPrefix()
 	if t.standalone {
 		t.outerTB.Helper()
 		t.markStandaloneFailed()
+		if pfx != "" {
+			t.outerTB.Fatalf("%strial failed via FailNow()", pfx)
+			return
+		}
 		t.outerTB.FailNow()
 		return
 	}
-	t.recordReportFailure("trial failed via FailNow()")
+	t.recordReportFailure(pfx + "trial failed via FailNow()")
 	t.exitIntentional(true)
 }
 
@@ -716,9 +921,15 @@ func (t *T) recordReportFailure(msg string) {
 func (t *T) recordPanic(val any, pcs []uintptr) {
 	t.mu.Lock()
 	site, typeName, display := capturePanicIdentity(val, pcs, t.helpers)
+	var pfx string
+	if len(t.pendingPanics) > 0 {
+		if sig, ok := panicStackSigFromPCs(pcs); ok {
+			pfx = t.consumePendingPanicPrefixLocked(sig)
+		}
+	}
 	t.failed = true
 	t.failureCount++
-	t.errors = append(t.errors, recordedDiag{site: display, msg: formatPanicMessage(val)})
+	t.errors = append(t.errors, recordedDiag{site: display, msg: pfx + formatPanicMessage(val)})
 	if t.autoVerdict.kind == verdictNone {
 		t.autoVerdict = verdictKey{
 			kind:      verdictPanic,
@@ -1071,6 +1282,12 @@ func (t *T) finalizeTrial(completedNormally bool) trialResult {
 				driverExecuted = make(map[string]int, 4)
 			}
 			driverExecuted[ev.opName]++
+			if ev.phaseIdx >= 0 && ev.phaseIdx < len(phases) && phases[ev.phaseIdx].requireOpsReached {
+				if phases[ev.phaseIdx].executedOps == nil {
+					phases[ev.phaseIdx].executedOps = make(map[string]int, len(phases[ev.phaseIdx].opSpecs))
+				}
+				phases[ev.phaseIdx].executedOps[ev.opName]++
+			}
 		case driverEvIneligible:
 			if driverInelig == nil {
 				driverInelig = make(map[string]int, 4)
@@ -1110,6 +1327,7 @@ func (t *T) finalizeTrial(completedNormally bool) trialResult {
 	}
 }
 
+//go:noinline
 func (t *T) runStandaloneScope(fn func()) {
 	t.outerTB.Helper()
 	t.mu.Lock()
@@ -1131,7 +1349,20 @@ func (t *T) runStandaloneScope(fn func()) {
 		}
 		t.mu.Unlock()
 
-		if !completedNormally {
+		if !completedNormally && isOutermost {
+			if sig, isPanic := activePanicStackSig(); isPanic {
+				pVal := recover()
+				t.mu.Lock()
+				pfx := t.consumePendingPanicPrefixLocked(sig)
+				t.mu.Unlock()
+				t.markStandaloneFailed()
+				if pfx != "" {
+					t.outerTB.Helper()
+					t.outerTB.Errorf("%s%s", pfx, formatPanicMessage(pVal))
+				}
+				t.flushStandaloneOnFailure()
+				panic(pVal)
+			}
 			skipped := false
 			if sk, ok := t.outerTB.(interface{ Skipped() bool }); ok && sk.Skipped() {
 				skipped = true

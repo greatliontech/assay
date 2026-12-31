@@ -1,7 +1,10 @@
 package assay
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
+	"io"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -179,6 +182,55 @@ func inspectScopeUnwind(unwoundDepths *[]int, scopeFunc string) (topIsPanic, saw
 	return topIsPanic, sawUnexpectedGoexit
 }
 
+func activePanicStackSig() ([32]byte, bool) {
+	var pcs [64]uintptr
+	n := runtime.Callers(2, pcs[:])
+	if n < len(pcs) {
+		return panicStackSigFromPCs(pcs[:n])
+	}
+	return panicStackSigFromPCs(collectOverflowCallerPCs(3, len(pcs)*2))
+}
+
+func panicStackSigFromPCs(pcs []uintptr) ([32]byte, bool) {
+	if len(pcs) == 0 {
+		return [32]byte{}, false
+	}
+	frames := runtime.CallersFrames(pcs)
+	h := sha256.New()
+	var pcBuf [9]byte
+	hashing := false
+	hashedFrames := 0
+	for {
+		fr, more := frames.Next()
+		if !hashing {
+			switch fr.Function {
+			case "runtime.gopanic":
+				hashing = true
+			case "runtime.Goexit", observeStepFunc:
+				return [32]byte{}, false
+			}
+		} else {
+			if fr.Function == observeStepFunc {
+				break
+			}
+			_, _ = io.WriteString(h, fr.Function)
+			pcBuf[0] = 0
+			binary.LittleEndian.PutUint64(pcBuf[1:], uint64(fr.PC))
+			_, _ = h.Write(pcBuf[:])
+			hashedFrames++
+		}
+		if !more {
+			break
+		}
+	}
+	if !hashing || hashedFrames == 0 {
+		return [32]byte{}, false
+	}
+	var out [32]byte
+	h.Sum(out[:0])
+	return out, true
+}
+
 // observeStep executes fn and records normal completion, any recovered panic
 // (including panic(nil) under any GODEBUG setting and panics raised inside user
 // defers while runtime.Goexit() is unwinding), and any unexpected
@@ -193,9 +245,14 @@ func observeStep(fn func(), completedNormally, panicked, unexpectedGoexit *bool,
 			sawPanic, sawUnexp := inspectScopeUnwind(nil, observeStepFunc)
 			if sawPanic {
 				var pcs [64]uintptr
+				var out []uintptr
 				nPC := runtime.Callers(2, pcs[:])
-				out := make([]uintptr, nPC)
-				copy(out, pcs[:nPC])
+				if nPC < len(pcs) {
+					out = make([]uintptr, nPC)
+					copy(out, pcs[:nPC])
+				} else {
+					out = collectOverflowCallerPCs(3, len(pcs)*2)
+				}
 				*panicked = true
 				*panicVal = recover()
 				*panicPCs = out

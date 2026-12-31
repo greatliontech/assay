@@ -272,7 +272,11 @@ func buildStackDriver() (*assay.Driver[[]int, *stackSUT], *assay.InputOp[[]int, 
 		},
 	).Pre(func(m *[]int) bool { return len(*m) > 0 })
 
-	drv := assay.NewDriver([]assay.Operation[[]int, *stackSUT]{pushOp, popOp}, assay.WithSteps(1, 10))
+	drv := assay.NewDriver(
+		[]assay.Operation[[]int, *stackSUT]{pushOp, popOp},
+		assay.WithSteps(1, 10),
+		assay.WithRequireOpsReached(),
+	)
 	drv = assay.WithInvariant(drv,
 		func(m *[]int) int { return len(*m) },
 		func(t *assay.T, s *stackSUT, wantLen int) {
@@ -322,4 +326,22 @@ func ExampleDriver_GenPlan() {
 	fmt.Println("failed:", tb.Failed(), "checks:", stats.Checks)
 	// Output:
 	// failed: false checks: 20
+}
+
+type exampleNode struct {
+	Name  string
+	Value *int
+	Next  *exampleNode
+}
+
+func ExampleFormatValue() {
+	v := 7
+	n := &exampleNode{Name: "head", Value: &v}
+	fmt.Println(assay.FormatValue(n))
+
+	n.Next = n
+	fmt.Println(assay.FormatValue(n))
+	// Output:
+	// &assay_test.exampleNode{Name: "head", Value: &[]int{7}[0], Next: (*assay_test.exampleNode)(nil)}
+	// &assay_test.exampleNode{Name: "head", Value: &[]int{7}[0], Next: <cycle>}
 }

@@ -2,7 +2,6 @@ package assay
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"math"
 	"slices"
@@ -36,7 +35,7 @@ type TB interface {
 // DriverStats reports aggregated state-machine telemetry across non-discarded
 // search or ASSAY_REPLAY trials.
 type DriverStats struct {
-	// Executed counts completed operation executions by operation name.
+	// Executed counts completed operation executions by operation name across non-discarded top-level search trials and single-trial ASSAY_REPLAY.
 	Executed map[string]int
 	// Ineligible counts false precondition evaluations on positive-weight operations by operation name (excluding static zero-weight operations and [WithSwarm] masking).
 	Ineligible map[string]int
@@ -304,7 +303,7 @@ func (g *Gen[V]) Draw(t *T, label string) V {
 	if depth == 0 && t.captureDraws {
 		t.capturedDraws = append(t.capturedDraws, capturedDraw{
 			label: label,
-			value: fmt.Sprintf("%#v", v),
+			value: FormatValue(v),
 		})
 	}
 	return v
@@ -336,8 +335,9 @@ func (g *Gen[V]) Filter(pred func(V) bool) *Gen[V] {
 }
 
 type driverConfig struct {
-	minSteps int
-	maxSteps int
-	lenDist  choicetree.LenDist
-	swarm    bool
+	minSteps          int
+	maxSteps          int
+	lenDist           choicetree.LenDist
+	swarm             bool
+	requireOpsReached bool
 }

@@ -95,8 +95,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-arch-packages"
-  content_hash: "5b493efe5cc748d500e09dac94b49d5281a3e25f42a060c828144e1ae5152476"
-  source_hash: "d9395fba36e6aee90c712af9629b0218fb8e682bcf004078d11ceb73cf79ad19"
+  content_hash: "786a2f469fd94d5568f2109aededa2807149f51309c3f80597045749dd2ff5e9"
+  source_hash: "2b2817b1317b0165ec26c6ac95642c38b332fb8c7a33229aacd38ef2bce72ed9"
   backend: "go"
   symbol: "github.com/greatliontech/assay.Check"
   role: BINDING_ROLE_IMPLEMENTS
@@ -105,8 +105,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-arch-packages"
-  content_hash: "5b493efe5cc748d500e09dac94b49d5281a3e25f42a060c828144e1ae5152476"
-  source_hash: "d9395fba36e6aee90c712af9629b0218fb8e682bcf004078d11ceb73cf79ad19"
+  content_hash: "786a2f469fd94d5568f2109aededa2807149f51309c3f80597045749dd2ff5e9"
+  source_hash: "2b2817b1317b0165ec26c6ac95642c38b332fb8c7a33229aacd38ef2bce72ed9"
   backend: "go"
   symbol: "github.com/greatliontech/assay.NewDriver"
   role: BINDING_ROLE_IMPLEMENTS
@@ -115,8 +115,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-arch-packages"
-  content_hash: "5b493efe5cc748d500e09dac94b49d5281a3e25f42a060c828144e1ae5152476"
-  source_hash: "d9395fba36e6aee90c712af9629b0218fb8e682bcf004078d11ceb73cf79ad19"
+  content_hash: "786a2f469fd94d5568f2109aededa2807149f51309c3f80597045749dd2ff5e9"
+  source_hash: "2b2817b1317b0165ec26c6ac95642c38b332fb8c7a33229aacd38ef2bce72ed9"
   backend: "go"
   symbol: "github.com/greatliontech/assay/law.RoundTrip"
   role: BINDING_ROLE_IMPLEMENTS
@@ -125,8 +125,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-arch-packages"
-  content_hash: "5b493efe5cc748d500e09dac94b49d5281a3e25f42a060c828144e1ae5152476"
-  source_hash: "d9395fba36e6aee90c712af9629b0218fb8e682bcf004078d11ceb73cf79ad19"
+  content_hash: "786a2f469fd94d5568f2109aededa2807149f51309c3f80597045749dd2ff5e9"
+  source_hash: "2b2817b1317b0165ec26c6ac95642c38b332fb8c7a33229aacd38ef2bce72ed9"
   backend: "go"
   symbol: "github.com/greatliontech/assay/law.Equal"
   role: BINDING_ROLE_IMPLEMENTS
@@ -135,8 +135,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-arch-packages"
-  content_hash: "5b493efe5cc748d500e09dac94b49d5281a3e25f42a060c828144e1ae5152476"
-  source_hash: "d9395fba36e6aee90c712af9629b0218fb8e682bcf004078d11ceb73cf79ad19"
+  content_hash: "786a2f469fd94d5568f2109aededa2807149f51309c3f80597045749dd2ff5e9"
+  source_hash: "2b2817b1317b0165ec26c6ac95642c38b332fb8c7a33229aacd38ef2bce72ed9"
   backend: "go"
   symbol: "github.com/greatliontech/assay.TestModuleArchitecturePurityScopeAndStratificationAnalyzers"
   role: BINDING_ROLE_TESTS
@@ -146,8 +146,8 @@ bindings {
 
 bindings {
   requirement_id: "REQ-arch-packages"
-  content_hash: "5b493efe5cc748d500e09dac94b49d5281a3e25f42a060c828144e1ae5152476"
-  source_hash: "d9395fba36e6aee90c712af9629b0218fb8e682bcf004078d11ceb73cf79ad19"
+  content_hash: "786a2f469fd94d5568f2109aededa2807149f51309c3f80597045749dd2ff5e9"
+  source_hash: "2b2817b1317b0165ec26c6ac95642c38b332fb8c7a33229aacd38ef2bce72ed9"
   backend: "go"
   symbol: "github.com/greatliontech/assay.TestModuleArchitecturePurityScopeAndStratificationAnalyzers"
   role: BINDING_ROLE_TESTS
@@ -306,4 +306,26 @@ bindings {
   symbol: "github.com/greatliontech/assay.TestGeneratorAndOptionPanicPreconditionMatrix"
   role: BINDING_ROLE_TESTS
   shape_hash: "036df5d403eaff90241aaa19e9ab669320825c1d01aaec3aee33ecead5387118"
+}
+
+bindings {
+  requirement_id: "REQ-arch-packages"
+  content_hash: "786a2f469fd94d5568f2109aededa2807149f51309c3f80597045749dd2ff5e9"
+  source_hash: "2b2817b1317b0165ec26c6ac95642c38b332fb8c7a33229aacd38ef2bce72ed9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.FormatValue"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "5cc34b0586ec3aa0eb55db2c0f57ba04e83dd0b2f07d48e7818a0c05eef7c379"
+  clause_label: "root"
+}
+
+bindings {
+  requirement_id: "REQ-arch-packages"
+  content_hash: "786a2f469fd94d5568f2109aededa2807149f51309c3f80597045749dd2ff5e9"
+  source_hash: "2b2817b1317b0165ec26c6ac95642c38b332fb8c7a33229aacd38ef2bce72ed9"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.WithRequireOpsReached"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "d5473ddfa66f6581ba85e416058fd01960e6f0530c46ae771aea513f52231451"
+  clause_label: "root"
 }

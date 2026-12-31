@@ -61,16 +61,26 @@ func (t *T) trackTelemetry() bool {
 }
 
 func (t *T) noteDriverPhase(siteHint string, layers []driverLayerID, maxSteps int) int {
+	return t.noteDriverPhaseWithOps(siteHint, layers, maxSteps, false, nil)
+}
+
+func (t *T) noteDriverPhaseWithOps(siteHint string, layers []driverLayerID, maxSteps int, requireOpsReached bool, opSpecs []driverOpSpec) int {
 	t.closePrologue()
 	if !t.trackPhases {
 		return -1
 	}
 	idx := len(t.driverPhases)
+	var specs []driverOpSpec
+	if requireOpsReached {
+		specs = opSpecs
+	}
 	t.driverPhases = append(t.driverPhases, rawDriverPhase{
-		layers:      layers,
-		siteHint:    siteHint,
-		invokeStack: t.env.captureTrialInvokeStack(),
-		maxSteps:    maxSteps,
+		layers:            layers,
+		siteHint:          siteHint,
+		invokeStack:       t.env.captureTrialInvokeStack(),
+		maxSteps:          maxSteps,
+		requireOpsReached: requireOpsReached,
+		opSpecs:           specs,
 	})
 	return idx
 }
@@ -737,18 +747,18 @@ func (t *T) walkChooseChoice(weights []uint32, mask []bool, recDepth, maxRecDept
 }
 
 func (t *T) chooseLeafChoice(weights []uint32, swarmInstID *byte) uint64 {
-	return t.chooseChoiceCore(weights, weights, swarmInstID, false, false, true)
+	return t.chooseChoiceCore(weights, weights, weights, swarmInstID, false, false, true)
 }
 
 func (t *T) chooseChoice(weights []uint32, swarmInstID *byte, isRecursiveBranch bool) uint64 {
-	return t.chooseChoiceCore(weights, weights, swarmInstID, false, isRecursiveBranch, false)
+	return t.chooseChoiceCore(weights, weights, weights, swarmInstID, false, isRecursiveBranch, false)
 }
 
-func (t *T) chooseChoiceWithSwarm(weights, swarmWeights []uint32, swarmInstID *byte, forceSwarm, isRecursiveBranch bool) uint64 {
-	return t.chooseChoiceCore(weights, swarmWeights, swarmInstID, forceSwarm, isRecursiveBranch, false)
+func (t *T) chooseChoiceWithBiasAndSwarm(weights, walkWeights, swarmWeights []uint32, swarmInstID *byte, forceSwarm, isRecursiveBranch bool) uint64 {
+	return t.chooseChoiceCore(weights, walkWeights, swarmWeights, swarmInstID, forceSwarm, isRecursiveBranch, false)
 }
 
-func (t *T) chooseChoiceCore(weights, swarmWeights []uint32, swarmInstID *byte, forceSwarm, isRecursiveBranch, isLeaf bool) uint64 {
+func (t *T) chooseChoiceCore(weights, walkWeights, swarmWeights []uint32, swarmInstID *byte, forceSwarm, isRecursiveBranch, isLeaf bool) uint64 {
 	t.closePrologue()
 	firstPos, posArms := ir.PositiveArms(weights)
 	if posArms == 0 {
@@ -773,7 +783,7 @@ func (t *T) chooseChoiceCore(weights, swarmWeights []uint32, swarmInstID *byte, 
 	case modeAuto:
 		mask := t.getOrDrawSwarmMaskFor(swarmInstID, swarmWeights, forceSwarm)
 		var err error
-		chosen, err = t.walkChooseChoice(weights, mask, effRecDepth, effMaxDepth)
+		chosen, err = t.walkChooseChoice(walkWeights, mask, effRecDepth, effMaxDepth)
 		t.handleWalkErr(err)
 	case modeMustExhaust:
 		var err error

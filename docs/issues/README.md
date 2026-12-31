@@ -4,7 +4,6 @@ Tracked defects, vacuity hazards, scaling bottlenecks, and ergonomic consolidati
 
 | Issue | Summary | Lands |
 | :--- | :--- | :--- |
-| [counterexample-pointer-and-driver-rendering.md](counterexample-pointer-and-driver-rendering.md) | Exported pointer-safe `FormatValue`, `WithRequireOpsReached`, pre-mutation `Driver` replay, `InputOp.Format` decoupling, and step attribution | Chunk 5 |
 | [law-erris-vacuity-and-errtarget.md](law-erris-vacuity-and-errtarget.md) | `law.ErrIs` unclassified-error vacuous pass and missing directional `law.ErrTarget` | Chunk 6 |
 | [law-equaler-promotion-and-map-diffs.md](law-equaler-promotion-and-map-diffs.md) | `law.Equaler` value-addressability panic, nil-`want` false mismatch, sibling-field vacuity, `FormatValue` adoption, and `MapsEqual`/`MapDiff` | Chunk 6 |
 | [law-trial-t-lifecycle-and-pure-adapters.md](law-trial-t-lifecycle-and-pure-adapters.md) | Trial-scoped draw-locked `*assay.T` across `SingleFault`, `Differential`, `DifferentialErr`, and algebraic laws with `Pure` / `Pure2` / `PureErr` | Chunk 6 |

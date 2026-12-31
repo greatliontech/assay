@@ -986,3 +986,36 @@ bindings {
   shape_hash: "dae13cddeabbf2d000dda487490e19fc6e361c0ab77e5ef4836092bde8cbbcf3"
   clause_label: "level-2-runner"
 }
+
+bindings {
+  requirement_id: "REQ-harn-runner-spy"
+  content_hash: "68ec9bd014acd179143971cda3d32a78c499dfa5e30076231f95123f845838e7"
+  source_hash: "0068ddd6933fcfe408bc2266a996c2ea3a2d708d2238aecd13389536b40ce41c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.auditDriverAttributionParity"
+  role: BINDING_ROLE_IMPLEMENTS
+  shape_hash: "095c7526e61e4358cc8c351b82ca915c161f23100683e6d8f65d12eb80cd6d5e"
+  clause_label: "multi-mode-contract-auditors"
+}
+
+bindings {
+  requirement_id: "REQ-harn-runner-spy"
+  content_hash: "68ec9bd014acd179143971cda3d32a78c499dfa5e30076231f95123f845838e7"
+  source_hash: "0068ddd6933fcfe408bc2266a996c2ea3a2d708d2238aecd13389536b40ce41c"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestHarnessDriverAttributionParityAuditorSelfCheck"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "6fb9365da63b31a73104768f0b7935d23a2725c2fb7b826b6f31a3049b28d87b"
+  clause_label: "fault-detection"
+}
+
+bindings {
+  requirement_id: "REQ-harn-stratification"
+  content_hash: "a795db2bd3a2c574b686920515b9c56050f32dba21287ec730fa7b703e6942e1"
+  source_hash: "29f02bf71187bd1c0cb6b461389844b44e9e94a7eac399abe4a92165addd6c35"
+  backend: "go"
+  symbol: "github.com/greatliontech/assay.TestHarnessDriverAttributionParityAuditorSelfCheck"
+  role: BINDING_ROLE_TESTS
+  shape_hash: "6fb9365da63b31a73104768f0b7935d23a2725c2fb7b826b6f31a3049b28d87b"
+  clause_label: "level-0-root"
+}

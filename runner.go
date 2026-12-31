@@ -40,6 +40,8 @@ type runnerEnv struct {
 	baseTempDir      string
 	labelMu          sync.Mutex
 	committedLabels  map[string]struct{}
+	vacuityMu        sync.Mutex
+	vacuityAgg       statefulVacuityAggregator
 	stackMu          sync.Mutex
 	invokeStackCache map[[32]byte]string
 	boundaryReturnPC atomic.Uintptr
@@ -50,6 +52,31 @@ func (env *runnerEnv) hasCommittedLabel(label string) bool {
 	_, ok := env.committedLabels[label]
 	env.labelMu.Unlock()
 	return ok
+}
+
+func (env *runnerEnv) recordDriverTrial(trialAnchor uint64, isDiscarded bool, phases []rawDriverPhase) {
+	if len(phases) == 0 {
+		return
+	}
+	env.vacuityMu.Lock()
+	env.vacuityAgg.recordTrial(trialAnchor, isDiscarded, phases)
+	env.vacuityMu.Unlock()
+}
+
+func (env *runnerEnv) snapshotReachedOps(trialAnchor uint64, layers []driverLayerID, opSpecs []driverOpSpec, dst []bool) {
+	env.vacuityMu.Lock()
+	env.vacuityAgg.snapshotReachedOps(trialAnchor, layers, opSpecs, dst)
+	env.vacuityMu.Unlock()
+}
+
+func (env *runnerEnv) evaluateDriverHealth(checks int) (badOrd, badMax int, vacFailed bool, opsReachedMsg string) {
+	env.vacuityMu.Lock()
+	defer env.vacuityMu.Unlock()
+	badOrd, badMax, vacFailed = env.vacuityAgg.evaluate()
+	if !vacFailed {
+		opsReachedMsg = env.vacuityAgg.evaluateOpsReached(checks)
+	}
+	return badOrd, badMax, vacFailed, opsReachedMsg
 }
 
 func newRunnerEnv(outerTB TB, cfg resolvedConfig) *runnerEnv {
@@ -260,6 +287,12 @@ type aggPhaseStat struct {
 	executed int
 }
 
+type aggDriverOpsStat struct {
+	firstSeq    uint64
+	opSpecs     []driverOpSpec
+	executedOps map[string]int
+}
+
 type provisionalLayerRef struct {
 	wp     weak.Pointer[byte]
 	origin layerOrigin
@@ -267,20 +300,26 @@ type provisionalLayerRef struct {
 }
 
 type provisionalObs struct {
-	firstSeq    uint64
-	layers      []provisionalLayerRef
-	invokeStack string
-	maxSteps    int
-	executed    int
+	firstSeq          uint64
+	layers            []provisionalLayerRef
+	invokeStack       string
+	maxSteps          int
+	executed          int
+	requireOpsReached bool
+	opSpecs           []driverOpSpec
+	executedOps       map[string]int
+	tentativeID       string
 }
 
 type statefulVacuityAggregator struct {
-	nextObsSeq     uint64
-	nextCrossID    int
-	sweepThreshold int
-	layers         map[weak.Pointer[byte]]int
-	provisional    []provisionalObs
-	committed      map[driverPhaseKey]aggPhaseStat
+	nextObsSeq       uint64
+	nextCrossID      int
+	sweepThreshold   int
+	layers           map[weak.Pointer[byte]]int
+	provisional      []provisionalObs
+	committed        map[driverPhaseKey]aggPhaseStat
+	committedDrivers map[string]*aggDriverOpsStat
+	tentativeOps     map[string]map[string]int
 }
 
 func (agg *statefulVacuityAggregator) commit(k driverPhaseKey, seq uint64, maxSteps, executed int) {
@@ -305,6 +344,122 @@ func (agg *statefulVacuityAggregator) commit(k driverPhaseKey, seq uint64, maxSt
 	}
 }
 
+func mergeDriverOpSpecs(dst, src []driverOpSpec) []driverOpSpec {
+	for _, sp := range src {
+		merged := false
+		for i := range dst {
+			if dst[i].name == sp.name {
+				if sp.weight > dst[i].weight {
+					dst[i].weight = sp.weight
+				}
+				merged = true
+				break
+			}
+		}
+		if !merged {
+			dst = append(dst, sp)
+		}
+	}
+	return dst
+}
+
+func (agg *statefulVacuityAggregator) commitOps(driverIdentity string, seq uint64, opSpecs []driverOpSpec, executedOps map[string]int) {
+	if agg.committedDrivers == nil {
+		agg.committedDrivers = make(map[string]*aggDriverOpsStat, 4)
+	}
+	st, exists := agg.committedDrivers[driverIdentity]
+	if !exists {
+		st = &aggDriverOpsStat{
+			firstSeq: seq,
+			opSpecs:  slices.Clone(opSpecs),
+		}
+		agg.committedDrivers[driverIdentity] = st
+	} else {
+		if seq < st.firstSeq {
+			st.firstSeq = seq
+		}
+		st.opSpecs = mergeDriverOpSpecs(st.opSpecs, opSpecs)
+	}
+	for opName, cnt := range executedOps {
+		if st.executedOps == nil {
+			st.executedOps = make(map[string]int, len(st.opSpecs))
+		}
+		st.executedOps[opName] += cnt
+	}
+}
+
+func (agg *statefulVacuityAggregator) addTentativeOps(tentID string, executedOps map[string]int) {
+	if len(executedOps) == 0 {
+		return
+	}
+	if agg.tentativeOps == nil {
+		agg.tentativeOps = make(map[string]map[string]int, 4)
+	}
+	m := agg.tentativeOps[tentID]
+	if m == nil {
+		m = make(map[string]int, len(executedOps))
+		agg.tentativeOps[tentID] = m
+	}
+	for opName, cnt := range executedOps {
+		m[opName] += cnt
+	}
+}
+
+func (agg *statefulVacuityAggregator) removeTentativeOps(tentID string, executedOps map[string]int) {
+	if len(executedOps) == 0 {
+		return
+	}
+	m := agg.tentativeOps[tentID]
+	for opName, cnt := range executedOps {
+		next := m[opName] - cnt
+		if next <= 0 {
+			delete(m, opName)
+		} else {
+			m[opName] = next
+		}
+	}
+	if len(m) == 0 {
+		delete(agg.tentativeOps, tentID)
+	}
+}
+
+func formatTentativeIdentity(refs []provisionalLayerRef, layers map[weak.Pointer[byte]]int) string {
+	var b strings.Builder
+	for i, ref := range refs {
+		if i > 0 {
+			b.WriteString("->")
+		}
+		cross := ref.cross
+		if cross <= 0 {
+			cross = layers[ref.wp]
+		}
+		if cross > 0 {
+			b.WriteByte('I')
+			b.WriteString(strconv.Itoa(cross))
+		} else {
+			b.WriteString("S(")
+			b.WriteString(ref.origin.ctorTrialStack)
+			b.WriteByte(')')
+		}
+	}
+	return b.String()
+}
+
+func (agg *statefulVacuityAggregator) refreshTentativeIdentities() {
+	for i := range agg.provisional {
+		obs := &agg.provisional[i]
+		if !obs.requireOpsReached || len(obs.executedOps) == 0 {
+			continue
+		}
+		nextID := formatTentativeIdentity(obs.layers, agg.layers)
+		if nextID != obs.tentativeID {
+			agg.removeTentativeOps(obs.tentativeID, obs.executedOps)
+			obs.tentativeID = nextID
+			agg.addTentativeOps(nextID, obs.executedOps)
+		}
+	}
+}
+
 func (agg *statefulVacuityAggregator) recordTrial(trialAnchor uint64, isDiscarded bool, phases []rawDriverPhase) {
 	if len(phases) == 0 {
 		return
@@ -312,13 +467,18 @@ func (agg *statefulVacuityAggregator) recordTrial(trialAnchor uint64, isDiscarde
 	if agg.sweepThreshold == 0 {
 		agg.sweepThreshold = 64
 	}
+	promoted := false
 	for _, p := range phases {
 		agg.nextObsSeq++
 		seq := agg.nextObsSeq
 		exec := p.executed
+		var execOps map[string]int
 		if isDiscarded {
 			exec = 0
+		} else {
+			execOps = p.executedOps
 		}
+		trackOpsReached := !isDiscarded && p.requireOpsReached && p.maxSteps > 0
 		if len(p.layers) == 0 {
 			agg.commit(driverPhaseKey{
 				driverIdentity: "raw:" + p.siteHint,
@@ -343,6 +503,7 @@ func (agg *statefulVacuityAggregator) recordTrial(trialAnchor uint64, isDiscarde
 				agg.nextCrossID++
 				cross = agg.nextCrossID
 				agg.layers[wp] = cross
+				promoted = true
 			}
 			if cross == 0 {
 				allCross = false
@@ -357,10 +518,14 @@ func (agg *statefulVacuityAggregator) recordTrial(trialAnchor uint64, isDiscarde
 				b.WriteByte('I')
 				b.WriteString(strconv.Itoa(agg.layers[weak.Make(l.instID)]))
 			}
+			drvID := b.String()
 			agg.commit(driverPhaseKey{
-				driverIdentity: b.String(),
+				driverIdentity: drvID,
 				invokeStack:    p.invokeStack,
 			}, seq, p.maxSteps, exec)
+			if trackOpsReached {
+				agg.commitOps(drvID, seq, p.opSpecs, execOps)
+			}
 			continue
 		}
 		refs := make([]provisionalLayerRef, len(p.layers))
@@ -372,13 +537,31 @@ func (agg *statefulVacuityAggregator) recordTrial(trialAnchor uint64, isDiscarde
 				cross:  agg.layers[wp],
 			}
 		}
+		var obsSpecs []driverOpSpec
+		var obsExecOps map[string]int
+		var tentID string
+		if trackOpsReached {
+			obsSpecs = p.opSpecs
+			obsExecOps = execOps
+			if len(obsExecOps) > 0 {
+				tentID = formatTentativeIdentity(refs, agg.layers)
+				agg.addTentativeOps(tentID, obsExecOps)
+			}
+		}
 		agg.provisional = append(agg.provisional, provisionalObs{
-			firstSeq:    seq,
-			layers:      refs,
-			invokeStack: p.invokeStack,
-			maxSteps:    p.maxSteps,
-			executed:    exec,
+			firstSeq:          seq,
+			layers:            refs,
+			invokeStack:       p.invokeStack,
+			maxSteps:          p.maxSteps,
+			executed:          exec,
+			requireOpsReached: trackOpsReached,
+			opSpecs:           obsSpecs,
+			executedOps:       obsExecOps,
+			tentativeID:       tentID,
 		})
+	}
+	if promoted && len(agg.provisional) > 0 {
+		agg.refreshTentativeIdentities()
 	}
 	if len(agg.provisional) >= agg.sweepThreshold {
 		agg.sweep(false)
@@ -423,10 +606,15 @@ func (agg *statefulVacuityAggregator) sweep(final bool) {
 			resolved = false
 		}
 		if resolved {
+			drvID := formatResolvedProvisionalIdentity(obs.layers)
 			agg.commit(driverPhaseKey{
-				driverIdentity: formatResolvedProvisionalIdentity(obs.layers),
+				driverIdentity: drvID,
 				invokeStack:    obs.invokeStack,
 			}, obs.firstSeq, obs.maxSteps, obs.executed)
+			if obs.requireOpsReached {
+				agg.removeTentativeOps(obs.tentativeID, obs.executedOps)
+				agg.commitOps(drvID, obs.firstSeq, obs.opSpecs, obs.executedOps)
+			}
 		} else {
 			dst = append(dst, obs)
 		}
@@ -440,6 +628,91 @@ func (agg *statefulVacuityAggregator) sweep(final bool) {
 			}
 		}
 		agg.sweepThreshold = max(64, 2*len(agg.provisional))
+	}
+}
+
+func matchesProvisionalPromotionLayers(
+	trialAnchor uint64,
+	layers []driverLayerID,
+	obsLayers []provisionalLayerRef,
+	aggLayers map[weak.Pointer[byte]]int,
+) bool {
+	for j, l := range layers {
+		ref := obsLayers[j]
+		if l.origin.ctorTrialAnchor != trialAnchor {
+			if ref.wp != weak.Make(l.instID) {
+				return false
+			}
+		} else if ref.cross > 0 || aggLayers[ref.wp] > 0 || ref.origin.ctorTrialStack != l.origin.ctorTrialStack {
+			return false
+		}
+	}
+	return true
+}
+
+func (agg *statefulVacuityAggregator) snapshotReachedOps(trialAnchor uint64, layers []driverLayerID, opSpecs []driverOpSpec, dst []bool) {
+	clear(dst)
+	if len(agg.committedDrivers) == 0 && len(agg.tentativeOps) == 0 {
+		return
+	}
+	needsProvisionalPromotionScan := false
+	for _, l := range layers {
+		if l.origin.ctorTrialAnchor == trialAnchor {
+			continue
+		}
+		cross, seen := agg.layers[weak.Make(l.instID)]
+		if !seen {
+			return
+		}
+		if cross == 0 {
+			needsProvisionalPromotionScan = true
+		}
+	}
+	if !needsProvisionalPromotionScan {
+		var b strings.Builder
+		for i, l := range layers {
+			if i > 0 {
+				b.WriteString("->")
+			}
+			if cross := agg.layers[weak.Make(l.instID)]; cross > 0 {
+				b.WriteByte('I')
+				b.WriteString(strconv.Itoa(cross))
+			} else {
+				b.WriteString("S(")
+				b.WriteString(l.origin.ctorTrialStack)
+				b.WriteByte(')')
+			}
+		}
+		id := b.String()
+		if st, ok := agg.committedDrivers[id]; ok && len(st.executedOps) > 0 {
+			for i, sp := range opSpecs {
+				if st.executedOps[sp.name] > 0 {
+					dst[i] = true
+				}
+			}
+		}
+		if tent, ok := agg.tentativeOps[id]; ok {
+			for i, sp := range opSpecs {
+				if tent[sp.name] > 0 {
+					dst[i] = true
+				}
+			}
+		}
+		return
+	}
+	for idx := range agg.provisional {
+		obs := &agg.provisional[idx]
+		if !obs.requireOpsReached || len(obs.executedOps) == 0 || len(obs.layers) != len(layers) {
+			continue
+		}
+		if !matchesProvisionalPromotionLayers(trialAnchor, layers, obs.layers, agg.layers) {
+			continue
+		}
+		for i, sp := range opSpecs {
+			if obs.executedOps[sp.name] > 0 {
+				dst[i] = true
+			}
+		}
 	}
 }
 
@@ -468,6 +741,41 @@ func (agg *statefulVacuityAggregator) evaluate() (badOrdinal, badMaxSteps int, f
 		}
 	}
 	return 0, 0, false
+}
+
+func (agg *statefulVacuityAggregator) evaluateOpsReached(checks int) string {
+	agg.sweep(true)
+	if len(agg.committedDrivers) == 0 {
+		return ""
+	}
+	ordered := make([]*aggDriverOpsStat, 0, len(agg.committedDrivers))
+	for _, st := range agg.committedDrivers {
+		ordered = append(ordered, st)
+	}
+	slices.SortFunc(ordered, func(a, b *aggDriverOpsStat) int {
+		return cmp.Compare(a.firstSeq, b.firstSeq)
+	})
+	var reports []unreachedDriverReport
+	for _, st := range ordered {
+		var unreached []string
+		for _, sp := range st.opSpecs {
+			if sp.weight > 0 && st.executedOps[sp.name] == 0 {
+				unreached = append(unreached, sp.name)
+			}
+		}
+		if len(unreached) > 0 {
+			slices.Sort(unreached)
+			reports = append(reports, unreachedDriverReport{
+				unreached:   unreached,
+				opSpecs:     st.opSpecs,
+				executedOps: st.executedOps,
+			})
+		}
+	}
+	if len(reports) == 0 {
+		return ""
+	}
+	return renderUnreachedDriverOps(checks, reports)
 }
 
 type searchStepStatus uint8
@@ -571,7 +879,6 @@ func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 	targetRNG := rand.New(rand.NewPCG(env.cfg.seed^0x9e3779b97f4a7c15, 0xa55a7))
 
 	discardReasons := make(map[string]int)
-	var vacuityAgg statefulVacuityAggregator
 	var trialReachedGates []coverageGate
 	var seenTrialReached map[string]struct{}
 	passingDrawCalls := 0
@@ -616,7 +923,7 @@ func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 			stats.Checks++
 			passingDrawCalls += tr.drawCalls
 			passingDriverPhases += len(tr.driverPhases)
-			vacuityAgg.recordTrial(tr.trialAnchor, false, tr.driverPhases)
+			env.recordDriverTrial(tr.trialAnchor, false, tr.driverPhases)
 			env.accumulateTrialTelemetry(&stats, tr)
 			for _, lbl := range tr.reqReached {
 				if _, ok := seenTrialReached[lbl]; ok {
@@ -640,7 +947,7 @@ func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 
 		case outcomeDiscard:
 			stats.Discards++
-			vacuityAgg.recordTrial(tr.trialAnchor, true, tr.driverPhases)
+			env.recordDriverTrial(tr.trialAnchor, true, tr.driverPhases)
 			discardReasons[tr.discardReason]++
 			if sess.tree.Exhausted() {
 				stats.Exhausted = true
@@ -672,9 +979,14 @@ func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 			stats.Checks)
 		return stats
 	}
-	if badOrd, badMax, vacFailed := vacuityAgg.evaluate(); vacFailed {
+	badOrd, badMax, vacFailed, opsReachedMsg := env.evaluateDriverHealth(stats.Checks)
+	if vacFailed {
 		env.outerTB.Errorf("assay: healthcheck stateful-vacuity failed: Driver phase #%d (MaxSteps=%d) executed zero applicable operations across %d checks",
 			badOrd+1, badMax, stats.Checks)
+		return stats
+	}
+	if opsReachedMsg != "" {
+		env.outerTB.Errorf("%s", opsReachedMsg)
 		return stats
 	}
 
@@ -1033,12 +1345,13 @@ func AssertShrinks[V any](t TB, gen *Gen[V], fault func(V) bool, minimal func(V)
 		return
 	}
 	if !finalMinimal {
-		t.Errorf("assay: AssertShrinks counterexample %#v did not satisfy minimal predicate after %d shrink trials",
-			finalVal, shrinkRes.Trials)
+		t.Errorf("assay: AssertShrinks counterexample %s did not satisfy minimal predicate after %d shrink trials",
+			FormatValue(finalVal), shrinkRes.Trials)
 		return
 	}
 	if cfg.verbose {
-		t.Logf("assay: AssertShrinks verified minimal counterexample %#v in %d shrink trials", finalVal, shrinkRes.Trials)
+		t.Logf("assay: AssertShrinks verified minimal counterexample %s in %d shrink trials",
+			FormatValue(finalVal), shrinkRes.Trials)
 	}
 }
 

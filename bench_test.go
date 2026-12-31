@@ -229,3 +229,114 @@ func BenchmarkMakeFuzzWeightedRecursiveTarget(b *testing.B) {
 	}
 	runtime.KeepAlive(sink)
 }
+
+type benchASTNode struct {
+	Name  string
+	Tag   *int
+	Attrs map[string]*int
+	Left  *benchASTNode
+	Right *benchASTNode
+}
+
+func buildBenchASTTree(depth, id int) *benchASTNode {
+	v := id
+	vAttr := id * 3
+	n := &benchASTNode{
+		Name:  "node",
+		Tag:   &v,
+		Attrs: map[string]*int{"k0": &vAttr, "k1": nil},
+	}
+	if depth > 0 {
+		n.Left = buildBenchASTTree(depth-1, id*2+1)
+		n.Right = buildBenchASTTree(depth-1, id*2+2)
+	}
+	return n
+}
+
+func BenchmarkFormatValueDeepAST(b *testing.B) {
+	root := buildBenchASTTree(4, 1)
+	sample := FormatValue(root)
+	b.ReportAllocs()
+	b.SetBytes(int64(len(sample)))
+	var sink int
+	for b.Loop() {
+		out := FormatValue(root)
+		sink ^= len(out)
+	}
+	runtime.KeepAlive(sink)
+}
+
+func BenchmarkDriverReplayPassingZeroFormatAlloc(b *testing.B) {
+	type replayBenchPair struct {
+		Key string
+		Val int
+	}
+	openOp := Op("Open", func(m *int) { *m = 1 }, func(_ *T, s *int) { *s = 1 }).
+		Pre(func(m *int) bool { return *m == 0 })
+	addFmtOp := OpIn("AddFmt",
+		func(*int) *Gen[replayBenchPair] {
+			return Just(replayBenchPair{Key: "alpha", Val: 10})
+		},
+		func(m *int, in replayBenchPair) { *m += in.Val },
+		func(_ *T, s *int, in replayBenchPair) { *s += in.Val },
+	).Pre(func(m *int) bool { return *m > 0 }).Format(func(in replayBenchPair) string {
+		panic("unreachable on passing Replay: lazy Call must not invoke Format")
+	})
+	addRawOp := OpIn("AddRaw",
+		func(*int) *Gen[int] { return Just(5) },
+		func(m *int, v int) { *m += v },
+		func(_ *T, s *int, v int) { *s += v },
+	).Pre(func(m *int) bool { return *m > 0 })
+	closeOp := Op("Close", func(m *int) { *m = 0 }, func(_ *T, s *int) { *s = 0 }).
+		Pre(func(m *int) bool { return *m > 0 })
+
+	drv := WithInvariant(
+		NewDriver([]Operation[int, *int]{openOp, addFmtOp, addRawOp, closeOp}),
+		func(m *int) int { return *m },
+		func(et *T, s *int, want int) {
+			if *s != want {
+				et.Fatalf("got %d, want %d", *s, want)
+			}
+		},
+	)
+	spy := newSpyTB(b, "BenchDriverReplayZeroFmt")
+	b.ReportAllocs()
+	var sink int
+	for b.Loop() {
+		m, s := 0, 0
+		drv.Replay(spy, &m, &s,
+			openOp.Call(),
+			addFmtOp.Call(replayBenchPair{Key: "alpha", Val: 10}),
+			addRawOp.Call(5),
+			closeOp.Call(),
+		)
+		sink ^= s ^ m
+	}
+	runtime.KeepAlive(sink)
+}
+
+func BenchmarkDriverWithRequireOpsReached(b *testing.B) {
+	const opCount = 24
+	ops := make([]Operation[int, *int], 0, opCount)
+	for i := range opCount {
+		w := uint32(1)
+		if i == 0 {
+			w = 20
+		}
+		name := "BenchOp" + itoaArm(uint64(i))
+		ops = append(ops, Op(name, func(m *int) { *m++ }, func(_ *T, s *int) { *s++ }).Weight(w))
+	}
+	drv := NewDriver(ops, WithSteps(4, 10), WithRequireOpsReached())
+	prop := drv.Property(
+		func() int { return 0 },
+		func(*T) *int { v := 0; return &v },
+	)
+	spy := newSpyTB(b, "BenchDriverWithRequireOpsReached")
+	b.ReportAllocs()
+	var sink int
+	for b.Loop() {
+		st := Check(spy, prop, WithChecks(40), WithSeed(77), WithEnv(nil))
+		sink ^= st.Checks ^ len(st.Driver.Executed)
+	}
+	runtime.KeepAlive(sink)
+}

@@ -4,6 +4,11 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"go/ast"
+	"go/importer"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"math"
 	"os"
 	"reflect"
@@ -2049,4 +2054,818 @@ func TestDriverFourModeParityAndSpanFramingLaws(t *testing.T) {
 		}
 	}, WithChecks(10), WithSeed(777), WithEnv(nil))
 	spyConcActiveT.requirePass(t)
+
+	// 6. Concurrent multi-actor step attribution isolation law under randomized completion order
+	// on a shared active *assay.T (slots 0..4 simultaneously active across 5 actors).
+	for trialOrder := range 5 {
+		const numActors = 5
+		spMultiLaw := newSpyTB(t, "TestConcurrentMultiActorStepAttributionLaw")
+		Check(spMultiLaw, func(at *T) {
+			_ = Bool().Draw(at, "anchor")
+			entered := make(chan struct{}, numActors)
+			allReady := make(chan struct{})
+			release := make([]chan struct{}, numActors)
+			reported := make([]chan struct{}, numActors)
+			exitGate := make([]chan struct{}, numActors)
+			for i := range numActors {
+				release[i] = make(chan struct{})
+				reported[i] = make(chan struct{})
+				exitGate[i] = make(chan struct{})
+			}
+			noopTick := Op("NoopTick", func(m *int) { *m++ }, func(*T, *int) {})
+			actorOps := make([]*UnitOp[int, *int], numActors)
+			regOps := make([]Operation[int, *int], 0, numActors+1)
+			regOps = append(regOps, noopTick)
+			for i := range numActors {
+				idx := i
+				opName := fmt.Sprintf("LawActor%d", idx)
+				actorOps[i] = Op(opName, func(m *int) { *m++ }, func(et *T, _ *int) {
+					entered <- struct{}{}
+					<-allReady
+					<-release[idx]
+					et.Errorf("actor-tag-%d", idx)
+					close(reported[idx])
+					<-exitGate[idx]
+				})
+				regOps = append(regOps, actorOps[i])
+			}
+			actorDrv := NewDriver(regOps)
+			var actorWG sync.WaitGroup
+			for i := range numActors {
+				actorWG.Add(1)
+				go func(idx int) {
+					defer actorWG.Done()
+					calls := make([]Call[int, *int], idx+1)
+					for k := range idx {
+						calls[k] = noopTick.Call()
+					}
+					calls[idx] = actorOps[idx].Call()
+					m, s := 0, 0
+					actorDrv.Replay(at, &m, &s, calls...)
+				}(i)
+			}
+			for range numActors {
+				<-entered
+			}
+			close(allReady)
+			for step := range numActors {
+				who := (trialOrder + step*2) % numActors
+				close(release[who])
+				<-reported[who]
+			}
+			for step := range numActors {
+				who := (trialOrder + step*3) % numActors
+				close(exitGate[who])
+			}
+			actorWG.Wait()
+		}, WithChecks(1), WithShrinkTrials(0), WithEnv(nil))
+		joined := spMultiLaw.requireFail(t, spyFailProperty)
+		for i := range numActors {
+			wantLine := fmt.Sprintf("[step #%d: LawActor%d()] actor-tag-%d", i, i, i)
+			if !strings.Contains(joined, wantLine) {
+				t.Fatalf("order=%d missing exact actor attribution %q in:\n%s", trialOrder, wantLine, joined)
+			}
+			for j := range numActors {
+				if i == j {
+					continue
+				}
+				cross := fmt.Sprintf("[step #%d: LawActor%d()] actor-tag-%d", j, j, i)
+				if strings.Contains(joined, cross) {
+					t.Fatalf("order=%d cross-actor attribution leak %q in:\n%s", trialOrder, cross, joined)
+				}
+			}
+		}
+	}
+}
+
+type lawFixedPkgImporter map[string]*types.Package
+
+func (m lawFixedPkgImporter) Import(path string) (*types.Package, error) {
+	pkg, ok := m[path]
+	if !ok {
+		return nil, fmt.Errorf("unexpected import %q", path)
+	}
+	return pkg, nil
+}
+
+func makeLawGoValueExprTypeChecker(t *testing.T) func(expr string) (types.Type, error) {
+	t.Helper()
+	mathPkg, err := importer.Default().Import("math")
+	if err != nil {
+		t.Fatalf("import math for law expression typecheck: %v", err)
+	}
+	imp := lawFixedPkgImporter{
+		"math": mathPkg,
+	}
+	return func(expr string) (types.Type, error) {
+		var b strings.Builder
+		b.WriteString("package p\n")
+		if strings.Contains(expr, "math.") {
+			b.WriteString("import \"math\"\n")
+		}
+		if expr == "nil" {
+			b.WriteString("var x any = nil\nvar _ = x\n")
+		} else {
+			b.WriteString("var x = ")
+			b.WriteString(expr)
+			b.WriteString("\nvar _ = x\n")
+		}
+		fset := token.NewFileSet()
+		file, parseErr := parser.ParseFile(fset, "expr.go", b.String(), 0)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		conf := types.Config{Importer: imp}
+		pkg, checkErr := conf.Check("p", fset, []*ast.File{file}, nil)
+		if checkErr != nil {
+			return nil, checkErr
+		}
+		return pkg.Scope().Lookup("x").Type(), nil
+	}
+}
+
+func makeLawGoValueExprChecker(t *testing.T) func(expr string) error {
+	t.Helper()
+	tc := makeLawGoValueExprTypeChecker(t)
+	return func(expr string) error {
+		_, err := tc(expr)
+		return err
+	}
+}
+
+func reflectMatchesGoType(rt reflect.Type, gt types.Type) error {
+	if rt == nil {
+		return nil
+	}
+	gt = types.Default(gt)
+	switch rt.Kind().String() {
+	case "bool",
+		"int", "int8", "int16", "int32", "int64",
+		"uint", "uint8", "uint16", "uint32", "uint64", "uintptr",
+		"float32", "float64",
+		"complex64", "complex128",
+		"string":
+		bt, ok := gt.Underlying().(*types.Basic)
+		if !ok {
+			return fmt.Errorf("want basic %v, got %v", rt, gt)
+		}
+		same := rt.Name() == bt.Name() ||
+			(rt.Name() == "uint8" && bt.Kind() == types.Uint8) ||
+			(rt.Name() == "int32" && bt.Kind() == types.Int32)
+		if !same {
+			return fmt.Errorf("basic mismatch: reflect=%s go/types=%s", rt.Name(), bt.Name())
+		}
+		return nil
+	case "slice":
+		st, ok := gt.(*types.Slice)
+		if !ok {
+			return fmt.Errorf("want slice %v, got %v", rt, gt)
+		}
+		return reflectMatchesGoType(rt.Elem(), st.Elem())
+	case "array":
+		at, ok := gt.(*types.Array)
+		if !ok || int(at.Len()) != rt.Len() {
+			return fmt.Errorf("want array %v, got %v", rt, gt)
+		}
+		return reflectMatchesGoType(rt.Elem(), at.Elem())
+	case "ptr":
+		pt, ok := gt.(*types.Pointer)
+		if !ok {
+			return fmt.Errorf("want pointer %v, got %v", rt, gt)
+		}
+		return reflectMatchesGoType(rt.Elem(), pt.Elem())
+	case "map":
+		mt, ok := gt.(*types.Map)
+		if !ok {
+			return fmt.Errorf("want map %v, got %v", rt, gt)
+		}
+		if err := reflectMatchesGoType(rt.Key(), mt.Key()); err != nil {
+			return err
+		}
+		return reflectMatchesGoType(rt.Elem(), mt.Elem())
+	case "chan":
+		ct, ok := gt.(*types.Chan)
+		if !ok {
+			return fmt.Errorf("want chan %v, got %v", rt, gt)
+		}
+		var wantDir types.ChanDir
+		switch rt.ChanDir().String() {
+		case "chan":
+			wantDir = types.SendRecv
+		case "chan<-":
+			wantDir = types.SendOnly
+		case "<-chan":
+			wantDir = types.RecvOnly
+		}
+		if ct.Dir() != wantDir {
+			return fmt.Errorf("chan dir mismatch: reflect=%v go/types=%v", rt, gt)
+		}
+		return reflectMatchesGoType(rt.Elem(), ct.Elem())
+	case "func":
+		ft, ok := gt.(*types.Signature)
+		if !ok || ft.Variadic() != rt.IsVariadic() ||
+			ft.Params().Len() != rt.NumIn() || ft.Results().Len() != rt.NumOut() {
+			return fmt.Errorf("func signature mismatch: reflect=%v go/types=%v", rt, gt)
+		}
+		for i := range rt.NumIn() {
+			if err := reflectMatchesGoType(rt.In(i), ft.Params().At(i).Type()); err != nil {
+				return err
+			}
+		}
+		for i := range rt.NumOut() {
+			if err := reflectMatchesGoType(rt.Out(i), ft.Results().At(i).Type()); err != nil {
+				return err
+			}
+		}
+		return nil
+	case "struct":
+		st, ok := gt.(*types.Struct)
+		if !ok || st.NumFields() != rt.NumField() {
+			return fmt.Errorf("struct mismatch: reflect=%v go/types=%v", rt, gt)
+		}
+		for i := range rt.NumField() {
+			rf := rt.Field(i)
+			gf := st.Field(i)
+			if gf.Name() != rf.Name || gf.Embedded() != rf.Anonymous || st.Tag(i) != string(rf.Tag) {
+				return fmt.Errorf("struct field #%d mismatch: reflect=%+v go/types=(%s embedded=%v tag=%q)",
+					i, rf, gf.Name(), gf.Embedded(), st.Tag(i))
+			}
+			if err := reflectMatchesGoType(rf.Type, gf.Type()); err != nil {
+				return err
+			}
+		}
+		return nil
+	case "interface":
+		it, ok := gt.Underlying().(*types.Interface)
+		if !ok || it.NumMethods() != rt.NumMethod() {
+			return fmt.Errorf("interface mismatch: reflect=%v go/types=%v", rt, gt)
+		}
+		for i := range rt.NumMethod() {
+			rm := rt.Method(i)
+			var gm *types.Func
+			for j := range it.NumMethods() {
+				if it.Method(j).Name() == rm.Name {
+					gm = it.Method(j)
+					break
+				}
+			}
+			if gm == nil {
+				return fmt.Errorf("interface missing method %s in %v", rm.Name, gt)
+			}
+			if err := reflectMatchesGoType(rm.Type, gm.Type()); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported reflect kind %v", rt.Kind().String())
+	}
+}
+
+func genLawBuiltinExprValue() *Gen[any] {
+	var nilFnSlice []func()
+	leaves := []any{
+		([]func())(nil),
+		([]func() func())(nil),
+		([]func() *func())(nil),
+		([]<-chan func())(nil),
+		([]chan<- func())(nil),
+		([]chan func())(nil),
+		([]chan (<-chan func()))(nil),
+		([]func() int)(nil),
+		([]func() (int, string))(nil),
+		(map[string]func())(nil),
+		(map[int][]func() func())(nil),
+		(map[string]func() bool)(nil),
+		[]func(){nil},
+		map[string]func(){"k": nil},
+		[2]func(){nil, nil},
+		float32(math.NaN()),
+		complex(math.NaN(), math.Inf(-1)),
+		([]func() chan (<-chan func()))(nil),
+		([]func(any) chan (<-chan []byte))(nil),
+		struct{ Ch chan (<-chan int) }{},
+		&struct{ Ch chan (<-chan int) }{},
+		(func(int, ...chan (<-chan string)) (bool, error))(nil),
+		(func(any, ...chan (<-chan []byte)) ([]byte, error))(nil),
+		struct {
+			int
+			A  any
+			B  []byte
+			Ch chan (<-chan int) `json:"ch"`
+		}{int: 7},
+		([]interface {
+			Marker(any) []byte
+			Recv() chan (<-chan int)
+		})(nil),
+		&nilFnSlice,
+	}
+	return Recursive(func(self *Gen[any]) *Gen[any] {
+		return OneOf(
+			Sample(leaves...),
+			Map(Range(-100, 100), func(v int) any {
+				return &v
+			}),
+			Map(Range(-10, 10), func(a int) any {
+				return struct {
+					A int
+					F []func()
+					M map[string]func()
+				}{
+					A: a,
+					F: ([]func())(nil),
+					M: (map[string]func())(nil),
+				}
+			}),
+			Map(Range(-5, 5), func(emb int) any {
+				return struct {
+					int
+					A  any
+					B  []byte
+					Ch chan (<-chan int) `json:"ch"`
+				}{int: emb}
+			}),
+			Map(Bool(), func(nonNil bool) any {
+				if nonNil {
+					return []interface {
+						Marker(any) []byte
+						Recv() chan (<-chan int)
+					}{nil}
+				}
+				return ([]interface {
+					Marker(any) []byte
+					Recv() chan (<-chan int)
+				})(nil)
+			}),
+			Map(Bool(), func(v bool) any {
+				if v {
+					return (func(any, ...chan (<-chan []byte)) ([]byte, error))(nil)
+				}
+				return ([]func() chan (<-chan func()))(nil)
+			}),
+			Map(Slice(self, 0, 2), func(sl []any) any {
+				return sl
+			}),
+			Map(self, func(mv any) any {
+				return map[string]any{"v": mv}
+			}),
+		)
+	}, WithMaxDepth(3))
+}
+
+type lawASTNode struct {
+	Tag      string
+	Count    *int
+	Left     *lawASTNode
+	Right    *lawASTNode
+	Children []*lawASTNode
+	Meta     map[string]*int
+	OptSlice *[]string
+	OptMap   *map[string]int
+	AnyPtr   *any
+	VoidFns  []func()
+	FnMap    map[string]func()
+}
+
+func cloneLawASTNode(n *lawASTNode) *lawASTNode {
+	if n == nil {
+		return nil
+	}
+	cp := &lawASTNode{Tag: n.Tag}
+	if n.Count != nil {
+		v := *n.Count
+		cp.Count = &v
+	}
+	cp.Left = cloneLawASTNode(n.Left)
+	cp.Right = cloneLawASTNode(n.Right)
+	if n.Children != nil {
+		cp.Children = make([]*lawASTNode, len(n.Children))
+		for i, ch := range n.Children {
+			cp.Children[i] = cloneLawASTNode(ch)
+		}
+	}
+	if n.Meta != nil {
+		cp.Meta = make(map[string]*int, len(n.Meta))
+		keys := make([]string, 0, len(n.Meta))
+		for k := range n.Meta {
+			keys = append(keys, k)
+		}
+		slices.Reverse(keys)
+		for _, k := range keys {
+			p := n.Meta[k]
+			if p != nil {
+				v := *p
+				cp.Meta[k] = &v
+			} else {
+				cp.Meta[k] = nil
+			}
+		}
+	}
+	if n.OptSlice != nil {
+		var sl []string
+		if *n.OptSlice != nil {
+			sl = slices.Clone(*n.OptSlice)
+		}
+		cp.OptSlice = &sl
+	}
+	if n.OptMap != nil {
+		var mp map[string]int
+		if *n.OptMap != nil {
+			mp = make(map[string]int, len(*n.OptMap))
+			for k, v := range *n.OptMap {
+				mp[k] = v
+			}
+		}
+		cp.OptMap = &mp
+	}
+	if n.AnyPtr != nil {
+		v := *n.AnyPtr
+		cp.AnyPtr = &v
+	}
+	if n.VoidFns != nil {
+		cp.VoidFns = slices.Clone(n.VoidFns)
+	}
+	if n.FnMap != nil {
+		cp.FnMap = make(map[string]func(), len(n.FnMap))
+		for k, v := range n.FnMap {
+			cp.FnMap[k] = v
+		}
+	}
+	return cp
+}
+
+func genLawASTNode() *Gen[*lawASTNode] {
+	return Recursive(func(self *Gen[*lawASTNode]) *Gen[*lawASTNode] {
+		return OneOf(
+			Just((*lawASTNode)(nil)),
+			Custom(func(at *T) *lawASTNode {
+				n := &lawASTNode{
+					Tag: String(0, 6, AdversarialUTF8()).Draw(at, "tag"),
+				}
+				if Bool().Draw(at, "has_count") {
+					c := Range(-50, 50).Draw(at, "cnt")
+					n.Count = &c
+				}
+				n.Left = self.Draw(at, "l")
+				n.Right = self.Draw(at, "r")
+				if Bool().Draw(at, "has_children") {
+					n.Children = Slice(self, 0, 2).Draw(at, "ch")
+				}
+				if Bool().Draw(at, "has_meta") {
+					raw := MapOf(String(1, 3, ASCII()), Range(0, 20), 0, 3).Draw(at, "meta")
+					n.Meta = make(map[string]*int, len(raw))
+					for k, v := range raw {
+						if v%3 == 0 {
+							n.Meta[k] = nil
+						} else {
+							vv := v
+							n.Meta[k] = &vv
+						}
+					}
+				}
+				switch Range(0, 2).Draw(at, "opt_sl") {
+				case 1:
+					var nilSl []string
+					n.OptSlice = &nilSl
+				case 2:
+					nonNilSl := []string{"a"}
+					n.OptSlice = &nonNilSl
+				}
+				switch Range(0, 2).Draw(at, "opt_mp") {
+				case 1:
+					var nilMp map[string]int
+					n.OptMap = &nilMp
+				case 2:
+					nonNilMp := map[string]int{"k": 1}
+					n.OptMap = &nonNilMp
+				}
+				switch Range(0, 2).Draw(at, "any_ptr") {
+				case 1:
+					var a any
+					n.AnyPtr = &a
+				case 2:
+					var a any = ([]func())(nil)
+					n.AnyPtr = &a
+				}
+				if Bool().Draw(at, "non_nil_void_fns") {
+					n.VoidFns = []func(){nil}
+				}
+				if Bool().Draw(at, "non_nil_fn_map") {
+					n.FnMap = map[string]func(){"fn": nil}
+				}
+				return n
+			}),
+		)
+	}, WithMaxDepth(4))
+}
+
+func TestFormatValueAndDriverOpsReachedInvarianceLaws(t *testing.T) {
+	// 1. FormatValue heap-address independence, map-seed determinism (including colliding pointer
+	//    and NaN map keys), UTF-8 truncation totality, and Go 1.25 go/types value-expression laws.
+	checkGoValueExprType := makeLawGoValueExprTypeChecker(t)
+	checkGoValueExpr := makeLawGoValueExprChecker(t)
+	if err := checkGoValueExpr("[]func()(nil)"); err == nil {
+		t.Fatalf("checkGoValueExpr unexpectedly accepted ambiguous type literal []func()(nil)")
+	}
+	if err := checkGoValueExpr("map[string]func()(nil)"); err == nil {
+		t.Fatalf("checkGoValueExpr unexpectedly accepted ambiguous type literal map[string]func()(nil)")
+	}
+	if err := checkGoValueExpr("[]func() chan <-chan func()(nil)"); err == nil {
+		t.Fatalf("checkGoValueExpr unexpectedly accepted unparenthesized nested recv chan in func return")
+	}
+	if err := checkGoValueExpr("struct { Ch chan <-chan int }{Ch: (chan (<-chan int))(nil)}"); err == nil {
+		t.Fatalf("checkGoValueExpr unexpectedly accepted unparenthesized nested recv chan in struct field")
+	}
+	if badIfaceTyp, err := checkGoValueExprType("[]interface { Marker()\x3b Recv() chan <-chan int }(nil)"); err != nil {
+		t.Fatalf("unexpected parse error on unparenthesized send-chan interface control: %v", err)
+	} else if reflectMatchesGoType(reflect.TypeFor[[]interface {
+		Marker()
+		Recv() chan (<-chan int)
+	}](), badIfaceTyp) == nil {
+		t.Fatalf("reflectMatchesGoType failed to distinguish chan (<-chan int) from chan<- chan int")
+	}
+
+	astGen := genLawASTNode()
+	builtinExprGen := genLawBuiltinExprValue()
+	spyFmtLaw := newSpyTB(t, "TestFormatValueUniversalLaws")
+	Check(spyFmtLaw, func(at *T) {
+		ast1 := astGen.Draw(at, "ast")
+		ast2 := cloneLawASTNode(ast1)
+		if ast1 != nil && ast1 == ast2 {
+			at.Fatalf("cloneLawASTNode aliased root pointer")
+		}
+		s1 := FormatValue(ast1)
+		s2 := FormatValue(ast2)
+		if s1 != s2 {
+			at.Fatalf("FormatValue heap-address dependence:\ns1=%s\ns2=%s", s1, s2)
+		}
+		if !utf8.ValidString(s1) {
+			at.Fatalf("FormatValue emitted invalid UTF-8: %q", s1)
+		}
+		if !strings.HasSuffix(s1, "...") {
+			if _, err := parser.ParseExpr(s1); err != nil {
+				at.Fatalf("FormatValue AST output is not a valid Go expression: %v\nexpr=%s", err, s1)
+			}
+		}
+
+		bv := builtinExprGen.Draw(at, "builtin")
+		bs := FormatValue(bv)
+		if !utf8.ValidString(bs) {
+			at.Fatalf("FormatValue builtin output emitted invalid UTF-8: %q", bs)
+		}
+		if strings.Contains(bs, "interface {}") || strings.Contains(bs, "[]uint8") {
+			at.Fatalf("FormatValue builtin output emitted non-canonical Go 1.25 type spelling: %s", bs)
+		}
+		if !strings.HasSuffix(bs, "...") {
+			gotType, err := checkGoValueExprType(bs)
+			if err != nil {
+				at.Fatalf("FormatValue builtin output is not a valid typed Go value expression: %v\nexpr=%s", err, bs)
+			}
+			if err := reflectMatchesGoType(reflect.TypeOf(bv), gotType); err != nil {
+				at.Fatalf("FormatValue builtin output changed Go type: %v\nexpr=%s", err, bs)
+			}
+		}
+	}, WithChecks(80), WithShrinkTrials(0), WithSeed(202605), WithEnv(nil))
+	spyFmtLaw.requirePass(t)
+
+	// Colliding pointer-keyed maps and multi-NaN-keyed maps MUST format deterministically
+	// across fresh allocations and distinct map insertion orders.
+	for round := range 20 {
+		k1 := &lawASTNode{Tag: "same"}
+		k2 := &lawASTNode{Tag: "same"}
+		mA := map[*lawASTNode]string{k1: "alpha", k2: "beta"}
+		mB := map[*lawASTNode]string{k2: "beta", k1: "alpha"}
+		if gotA, gotB := FormatValue(mA), FormatValue(mB); gotA != gotB {
+			t.Fatalf("round %d pointer-key map non-determinism:\nA=%s\nB=%s", round, gotA, gotB)
+		} else if _, err := parser.ParseExpr(gotA); err != nil {
+			t.Fatalf("pointer-key map output failed ParseExpr: %v\n%s", err, gotA)
+		}
+
+		nanMap := make(map[float64]string, 2)
+		nanMap[math.NaN()] = "second"
+		nanMap[math.NaN()] = "first"
+		wantNaN := `map[float64]string{math.NaN(): "first", math.NaN(): "second"}`
+		if gotNaN := FormatValue(nanMap); gotNaN != wantNaN {
+			t.Fatalf("round %d NaN-key map = %s, want %s", round, gotNaN, wantNaN)
+		}
+	}
+
+	// Call.GoString() and multi-line OnFailure drv.Replay(...) MUST parse via go/parser.ParseExpr
+	// even when InputOp.Format returns arbitrary non-Go multiline prose.
+	proseOp := OpIn("Send",
+		func(*int) *Gen[*lawASTNode] { return Just(&lawASTNode{Tag: "req"}) },
+		func(m *int, _ *lawASTNode) { *m++ },
+		func(et *T, _ *int, _ *lawASTNode) { et.Error("boom") },
+	).Format(func(n *lawASTNode) string {
+		return "custom prose: tag=" + n.Tag + "\r\nsecond line\nthird"
+	})
+	if callExpr := proseOp.Call(&lawASTNode{Tag: "req"}).GoString(); callExpr == "" {
+		t.Fatalf("empty Call.GoString()")
+	} else if _, err := parser.ParseExpr(callExpr); err != nil {
+		t.Fatalf("Call.GoString() failed ParseExpr: %v\n%s", err, callExpr)
+	}
+	proseDrv := NewDriver([]Operation[int, *int]{proseOp}, WithSteps(2, 2))
+	var capturedOnFail string
+	spyProse := newSpyTB(t, "TestReplaySnippetParseExprLaw")
+	Check(spyProse, func(at *T) {
+		m, s := 0, 0
+		proseDrv.Run(at, &m, &s)
+		at.OnFailure(func() string { return "END_MARKER" })
+	}, WithChecks(1), WithShrinkTrials(0), WithEnv(nil))
+	msgProse := spyProse.requireFail(t, spyFailProperty, "drv.Replay(t, &m, s,")
+	if start := strings.Index(msgProse, "drv.Replay(t, &m, s,"); start >= 0 {
+		sub := msgProse[start:]
+		if end := strings.Index(sub, "\n  on-failure:"); end > 0 {
+			capturedOnFail = sub[:end]
+		}
+	}
+	if capturedOnFail == "" {
+		t.Fatalf("failed to extract drv.Replay snippet from:\n%s", msgProse)
+	}
+	if _, err := parser.ParseExpr(capturedOnFail); err != nil {
+		t.Fatalf("multi-line drv.Replay(...) failed ParseExpr: %v\n%s", err, capturedOnFail)
+	}
+
+	// 2. WithRequireOpsReached mode-invariance law across MustExhaust, AssertShrinks,
+	//    MakeFuzz, shrinking, flaky-replay, and ASSAY_REPLAY (using near-MaxUint32 weights
+	//    where 32x saturation would alter arm selection if leaked outside Check AUTO mode).
+	buildInvDrv := func(req bool) *Driver[int, *[]int] {
+		opLo := Op("Lo", func(m *int) { *m += 1 }, func(_ *T, s *[]int) { *s = append(*s, 1) }).
+			Weight(math.MaxUint32 / 16)
+		opHi := Op("Hi", func(m *int) { *m += 10 }, func(_ *T, s *[]int) { *s = append(*s, 10) }).
+			Weight(math.MaxUint32)
+		opts := []DriverOption{WithSteps(3, 4)}
+		if req {
+			opts = append(opts, WithRequireOpsReached())
+		}
+		return NewDriver([]Operation[int, *[]int]{opLo, opHi}, opts...)
+	}
+	drvPlain := buildInvDrv(false)
+	drvReq := buildInvDrv(true)
+
+	// (a) MustExhaust exact trajectory parity.
+	collectExhaust := func(d *Driver[int, *[]int]) [][]int {
+		var out [][]int
+		sp := newSpyTB(t, "TestOpsReachedMustExhaustInvariance")
+		Check(sp, func(at *T) {
+			var m int
+			var tr []int
+			d.Run(at, &m, &tr)
+			out = append(out, tr)
+		}, MustExhaust(40), WithEnv(nil))
+		sp.requirePass(t)
+		return out
+	}
+	if !reflect.DeepEqual(collectExhaust(drvPlain), collectExhaust(drvReq)) {
+		t.Fatalf("WithRequireOpsReached altered MustExhaust trajectory")
+	}
+
+	// (b) AssertShrinks exact search trajectory, witness, and shrink-trial parity.
+	type gatedPlan struct {
+		gate int
+		plan Plan[int, *[]int]
+	}
+	runAS := func(d *Driver[int, *[]int], seed uint64) ([]string, string, string) {
+		sp := newSpyTB(t, "TestOpsReachedAssertShrinksInvariance")
+		var seenPlans []string
+		var finalStr string
+		planG := d.GenPlan(func() int { return 0 })
+		pairG := Custom(func(at *T) gatedPlan {
+			g := Range(0, 9, Uniform()).Draw(at, "g")
+			p := planG.Draw(at, "p")
+			return gatedPlan{gate: g, plan: p}
+		})
+		AssertShrinks(sp,
+			pairG,
+			func(gp gatedPlan) bool {
+				seenPlans = append(seenPlans, gp.plan.String())
+				steps := gp.plan.Steps()
+				return gp.gate >= 7 && len(steps) >= 3 && steps[len(steps)-1].Name() == "Hi"
+			},
+			func(gp gatedPlan) bool {
+				steps := gp.plan.Steps()
+				ok := gp.gate == 7 && len(steps) == 3 &&
+					steps[0].Name() == "Lo" && steps[1].Name() == "Lo" && steps[2].Name() == "Hi"
+				if ok {
+					finalStr = gp.plan.String()
+				}
+				return ok
+			},
+			WithChecks(11), WithSeed(seed), mapEnv(map[string]string{"ASSAY_VERBOSE": "1"}),
+		)
+		sp.requirePass(t)
+		return seenPlans, finalStr, sp.joinedLogs()
+	}
+	for seed := uint64(1); seed <= 6; seed++ {
+		asPlainSeen, asPlainStr, asPlainLog := runAS(drvPlain, seed)
+		asReqSeen, asReqStr, asReqLog := runAS(drvReq, seed)
+		if !slices.Equal(asPlainSeen, asReqSeen) || asPlainStr != asReqStr || asPlainLog != asReqLog {
+			t.Fatalf("seed=%d WithRequireOpsReached altered AssertShrinks: plain=(%v,%q) req=(%v,%q)",
+				seed, asPlainSeen, asPlainStr, asReqSeen, asReqStr)
+		}
+	}
+
+	// (c) MakeFuzz exact trajectory parity across arbitrary seeds.
+	for _, seed := range [][]byte{nil, {0}, {1, 2, 3, 4}, {0xff, 0x80, 0x01, 0x7f, 0x02}} {
+		var trPlain, trReq []int
+		spP := newSpyTB(t, "FuzzPlain")
+		spR := newSpyTB(t, "FuzzReq")
+		runMakeFuzzTarget(spP, func(at *T) { var m int; drvPlain.Run(at, &m, &trPlain) }, seed)
+		runMakeFuzzTarget(spR, func(at *T) { var m int; drvReq.Run(at, &m, &trReq) }, seed)
+		spP.requirePass(t)
+		spR.requirePass(t)
+		if !slices.Equal(trPlain, trReq) {
+			t.Fatalf("WithRequireOpsReached altered MakeFuzz on seed %x: plain=%v req=%v", seed, trPlain, trReq)
+		}
+	}
+
+	// (d) Shrinking, flaky-replay, and cross-driver ASSAY_REPLAY parity.
+	spyFailReq := newSpyTB(t, "TestOpsReachedReplayCrossParity")
+	Check(spyFailReq, func(at *T) {
+		var m int
+		var tr []int
+		drvReq.Run(at, &m, &tr)
+		if m >= 11 {
+			at.Fatalf("sum=%d", m)
+		}
+	}, WithChecks(30), WithSeed(19), WithEnv(nil))
+	failOut := spyFailReq.requireFail(t, spyFailProperty, "sum=12")
+	tok, ok := extractReplayToken(failOut)
+	if !ok {
+		t.Fatalf("missing ASSAY_REPLAY token: %s", failOut)
+	}
+	for _, d := range []*Driver[int, *[]int]{drvReq, drvPlain} {
+		spRep := newSpyTB(t, "TestOpsReachedReplayCrossParity")
+		Check(spRep, func(at *T) {
+			var m int
+			var tr []int
+			d.Run(at, &m, &tr)
+			if m >= 11 {
+				at.Fatalf("sum=%d", m)
+			}
+		}, mapEnv(map[string]string{"ASSAY_REPLAY": tok}))
+		spRep.requireFail(t, spyFailProperty, "sum=12")
+	}
+
+	// (e) 20-operation (> 12 binary-search choice threshold) shrinking-invariance law:
+	//     Trial 1 reaches Op00 and Trial 2 fails on opIdx >= 7 from initial witness Op18,
+	//     verifying exact minimized counterexample (Op07) and exact Stats.ShrinkTrials
+	//     under both tight (5) and default (2000) shrink budgets.
+	build20OpShrinkDrv := func(req bool) *Driver[int, *int] {
+		ops := make([]Operation[int, *int], 0, 20)
+		for i := range 20 {
+			idx := i
+			name := fmt.Sprintf("Op%02d", idx)
+			ops = append(ops, Op(name, func(m *int) { *m = idx }, func(et *T, s *int) {
+				*s = idx
+				if idx >= 7 {
+					et.Fatalf("hit-op-%02d", idx)
+				}
+			}))
+		}
+		opts := []DriverOption{WithSteps(1, 1)}
+		if req {
+			opts = append(opts, WithRequireOpsReached())
+		}
+		return NewDriver(ops, opts...)
+	}
+	// (e) 20-operation (> 12 binary-search choice threshold) shrinking-invariance law:
+	//     On seed=15 with WithChecks(4), Trial 1 reaches Op00 and Trial 2 fails on opIdx >= 7
+	//     from initial witness Op18, verifying exact minimized counterexample (Op07) and exact
+	//     Stats.ShrinkTrials under both tight (6) and default (2000) shrink budgets.
+	const witnessSeed20 = 15
+	for _, isReq := range []bool{false, true} {
+		dProbe := build20OpShrinkDrv(isReq)
+		var seen []int
+		spProbe := newSpyTB(t, "Verify20OpWitnessSeed")
+		Check(spProbe, func(at *T) {
+			m, s := -1, -1
+			at.Cleanup(func() { seen = append(seen, m) })
+			dProbe.Run(at, &m, &s)
+		}, WithChecks(4), WithShrinkTrials(0), WithSeed(witnessSeed20), WithEnv(nil))
+		if len(seen) < 2 || seen[0] != 0 || seen[1] != 18 {
+			t.Fatalf("isReq=%v seed=%d initial trials = %v, want [0, 18, ...]", isReq, witnessSeed20, seen)
+		}
+	}
+	for _, shrinkBudget := range []int{6, 2000} {
+		dPlain20 := build20OpShrinkDrv(false)
+		dReq20 := build20OpShrinkDrv(true)
+		spPlain20 := newSpyTB(t, "Test20OpShrinkInvariance")
+		spReq20 := newSpyTB(t, "Test20OpShrinkInvariance")
+		stPlain20 := Check(spPlain20, func(at *T) {
+			m, s := 0, 0
+			dPlain20.Run(at, &m, &s)
+		}, WithChecks(4), WithShrinkTrials(shrinkBudget), WithSeed(witnessSeed20), WithEnv(nil))
+		stReq20 := Check(spReq20, func(at *T) {
+			m, s := 0, 0
+			dReq20.Run(at, &m, &s)
+		}, WithChecks(4), WithShrinkTrials(shrinkBudget), WithSeed(witnessSeed20), WithEnv(nil))
+
+		outPlain20 := spPlain20.requireFail(t, spyFailProperty, "[step #0: Op07()] hit-op-07")
+		outReq20 := spReq20.requireFail(t, spyFailProperty, "[step #0: Op07()] hit-op-07")
+		if stPlain20.ShrinkTrials != stReq20.ShrinkTrials {
+			t.Fatalf("budget=%d WithRequireOpsReached altered ShrinkTrials: plain=%d req=%d\nplain:\n%s\nreq:\n%s",
+				shrinkBudget, stPlain20.ShrinkTrials, stReq20.ShrinkTrials, outPlain20, outReq20)
+		}
+	}
 }

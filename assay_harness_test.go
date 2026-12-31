@@ -341,6 +341,7 @@ const (
 	spyFailHealthDiscardExhaustion
 	spyFailHealthFlakyReplay
 	spyFailHealthStatefulVacuity
+	spyFailDriverOpsReached
 	spyFailCoverageGate
 	spyFailReplayDecode
 	spyFailReplayTargetMismatch
@@ -367,6 +368,8 @@ func (k spyFailKind) String() string {
 		return "HealthFlakyReplay"
 	case spyFailHealthStatefulVacuity:
 		return "HealthStatefulVacuity"
+	case spyFailDriverOpsReached:
+		return "DriverOpsReached"
 	case spyFailCoverageGate:
 		return "CoverageGate"
 	case spyFailReplayDecode:
@@ -402,6 +405,8 @@ func classifySpyErrorMessage(msg string) spyFailKind {
 		return spyFailHealthFlakyReplay
 	case strings.HasPrefix(msg, "assay: healthcheck stateful-vacuity failed:"):
 		return spyFailHealthStatefulVacuity
+	case strings.HasPrefix(msg, "assay: WithRequireOpsReached failed:"):
+		return spyFailDriverOpsReached
 	case strings.HasPrefix(msg, "assay: coverage gate failed:"):
 		return spyFailCoverageGate
 	case strings.HasPrefix(msg, "assay: contract error:"),
@@ -1424,6 +1429,7 @@ func TestRunnerSpyAndMultiModeAuditorsDetectInjectedFaults(t *testing.T) {
 			{"assay: healthcheck discard-exhaustion failed: too many", spyFailHealthDiscardExhaustion},
 			{"assay: healthcheck flaky-replay failed: passed", spyFailHealthFlakyReplay},
 			{"assay: healthcheck stateful-vacuity failed: phase #1", spyFailHealthStatefulVacuity},
+			{"assay: WithRequireOpsReached failed:\n  Driver #1 unreached", spyFailDriverOpsReached},
 			{"assay: coverage gate failed: missing label", spyFailCoverageGate},
 			{"assay: contract error: bad draw", spyFailContract},
 			{"assay: invalid ASSAY_CHECKS=\"0\": bad", spyFailConfig},
@@ -3260,5 +3266,62 @@ func TestMetaPropertyOracleDetectsMutatedTranscripts(t *testing.T) {
 	})
 	mustRejectTx("replay_driver_trajectory_divergence", "ASSAY_REPLAY trajectory diverged from minimized counterexample", func(tx *metaTranscript) {
 		tx.replayObs.driverSteps[0] = [3]int{3, 2, 3}
+	})
+}
+
+func auditDriverAttributionParity(r l2FailReporter, label, wantPrefix, wantBody string, modeOutputs map[string]string) {
+	r.Helper()
+	if len(modeOutputs) == 0 {
+		r.Fatalf("%s: empty modeOutputs map", label)
+		return
+	}
+	wantCombined := wantPrefix + " " + wantBody
+	keys := make([]string, 0, len(modeOutputs))
+	for k := range modeOutputs {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		got := modeOutputs[k]
+		if !strings.Contains(got, wantCombined) {
+			r.Fatalf("%s [%s]: diagnostic missing attributed %q in:\n%s", label, k, wantCombined, got)
+			return
+		}
+	}
+}
+
+func TestHarnessDriverAttributionParityAuditorSelfCheck(t *testing.T) {
+	validModes := map[string]string{
+		"run":        "  failure: [step #1: Put(alpha:42)] mismatch got=0 want=42",
+		"property":   "  failure: [step #1: Put(alpha:42)] mismatch got=0 want=42",
+		"plan_run":   "  failure: [step #1: Put(alpha:42)] mismatch got=0 want=42",
+		"step_exec":  "[step #1: Put(alpha:42)] mismatch got=0 want=42",
+		"replay_act": "  failure: [step #1: Put(alpha:42)] mismatch got=0 want=42",
+		"replay_st":  "[step #1: Put(alpha:42)] mismatch got=0 want=42",
+	}
+	if failed, msg := runL2AuditCapture(func(r l2FailReporter) {
+		auditDriverAttributionParity(r, "valid-attr", "[step #1: Put(alpha:42)]", "mismatch got=0 want=42", validModes)
+	}); failed {
+		t.Fatalf("valid attribution baseline failed: %s", msg)
+	}
+	mustDetectBad := func(name string, fn func(r l2FailReporter)) {
+		t.Helper()
+		failed, msg := runL2AuditCapture(fn)
+		if !failed || msg == "" {
+			t.Fatalf("%s: expected attribution auditor to fail", name)
+		}
+	}
+	mustDetectBad("empty_modes", func(r l2FailReporter) {
+		auditDriverAttributionParity(r, "empty", "[init invariant]", "bad", nil)
+	})
+	mustDetectBad("wrong_index", func(r l2FailReporter) {
+		m := maps.Clone(validModes)
+		m["step_exec"] = "[step #0: Put(alpha:42)] mismatch got=0 want=42"
+		auditDriverAttributionParity(r, "wrong-idx", "[step #1: Put(alpha:42)]", "mismatch got=0 want=42", m)
+	})
+	mustDetectBad("missing_prefix", func(r l2FailReporter) {
+		m := maps.Clone(validModes)
+		m["replay_st"] = "mismatch got=0 want=42"
+		auditDriverAttributionParity(r, "no-pfx", "[step #1: Put(alpha:42)]", "mismatch got=0 want=42", m)
 	})
 }

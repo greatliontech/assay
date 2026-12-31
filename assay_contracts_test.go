@@ -628,7 +628,7 @@ func TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract(t *testing.T) 
 		t.Fatalf("SmallLen.applyDriverOption lenDist = %v, want LenSmall", dCfg.lenDist)
 	}
 
-	// Every concrete option value across all 30 option constructors must implement strictly
+	// Every concrete option value across all 31 option constructors must implement strictly
 	// the exact supertype closure of its constructor's exported static return interface across
 	// all 13 option interfaces (<==>).
 	optionConstructors := []struct {
@@ -656,6 +656,7 @@ func TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract(t *testing.T) 
 		{"RuneTable", RuneTable, RuneTable(unicode.ASCII_Hex_Digit), tRuneOpt},
 		{"WithSwarm", WithSwarm, WithSwarm(), tSwarmOpt},
 		{"WithSteps", WithSteps, WithSteps(1, 5), tDrvOpt},
+		{"WithRequireOpsReached", WithRequireOpsReached, WithRequireOpsReached(), tDrvOpt},
 		{"WithChecks", WithChecks, WithChecks(1), tRunOpt},
 		{"WithSeed", WithSeed, WithSeed(1), tRunOpt},
 		{"WithShrinkTrials", WithShrinkTrials, WithShrinkTrials(0), tRunOpt},
@@ -1204,7 +1205,7 @@ func TestDriverAPISurfaceImmutabilityZeroValuesAndOptionPrecedence(t *testing.T)
 	if got := iBase.Call("hi"); got.Name() != "Echo" || got.String() != "Echo(hi)" || got.GoString() != `Echo.Call("hi")` {
 		t.Fatalf("default InputOp.Call formatting = (%q, %q, %q)", got.Name(), got.String(), got.GoString())
 	}
-	if got := iCustomFmt.Call("hi"); got.String() != "Echo(<hi>)" || got.GoString() != "Echo.Call(<hi>)" {
+	if got := iCustomFmt.Call("hi"); got.String() != "Echo(<hi>)" || got.GoString() != `Echo.Call("hi")` {
 		t.Fatalf("custom Format InputOp.Call = (%q, %q)", got.String(), got.GoString())
 	}
 	if got := iRestoredFmt.Call("hi"); got.String() != "Echo(hi)" || got.GoString() != `Echo.Call("hi")` {
@@ -1843,7 +1844,7 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		"Bool", "BoundaryLen", "ByteAlphabet", "ByteRange", "Bytes", "BytesOption",
 		"Call", "Chance", "Check", "Custom",
 		"Deferred", "DeferredOption", "DepSlice", "Driver", "DriverOption", "DriverStats",
-		"Float", "FloatOption", "FloatRange", "FloatRangeOption", "Frac", "Fraction",
+		"Float", "FloatOption", "FloatRange", "FloatRangeOption", "FormatValue", "Frac", "Fraction",
 		"Gen",
 		"InputOp", "Int", "IntOption", "Integer",
 		"Just",
@@ -1857,7 +1858,7 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		"T", "TB",
 		"UTF8", "Uniform", "UniformLen", "UniformOption", "UniqueSlice", "UniqueSliceBy", "UnitOp",
 		"Weighted", "WeightedAlt", "WithChecks", "WithEagerOutput", "WithEagerRepro", "WithEnv",
-		"WithInf", "WithInvariant", "WithMaxChecks", "WithMaxDepth", "WithMinChecks", "WithNaN", "WithSeed", "WithShrinkTrials",
+		"WithInf", "WithInvariant", "WithMaxChecks", "WithMaxDepth", "WithMinChecks", "WithNaN", "WithRequireOpsReached", "WithSeed", "WithShrinkTrials",
 		"WithSteps", "WithSubnormal", "WithSwarm",
 	}
 	slices.Sort(wantAssayExports)
@@ -2198,7 +2199,7 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 		}
 	}
 
-	// 4. Complete 13-interface sealed option subtyping matrix, closed 30 option constructors,
+	// 4. Complete 13-interface sealed option subtyping matrix, closed 31 option constructors,
 	//    and closed 19 variadic option consumers.
 	optIfaceNames := []string{
 		"Option", "DriverOption", "SwarmOption",
@@ -2251,36 +2252,37 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 	}
 
 	wantOptionConstructors := map[string]string{
-		"WithChecks":       "Option",
-		"WithSeed":         "Option",
-		"WithShrinkTrials": "Option",
-		"WithMinChecks":    "Option",
-		"WithMaxChecks":    "Option",
-		"MustExhaust":      "Option",
-		"WithEagerRepro":   "Option",
-		"WithEagerOutput":  "Option",
-		"WithEnv":          "Option",
-		"RequireReached":   "Option",
-		"RequireCoverage":  "Option",
-		"WithSwarm":        "SwarmOption",
-		"WithSteps":        "DriverOption",
-		"ShrinkTo":         "IntOption",
-		"WithNaN":          "FloatOption",
-		"WithInf":          "FloatOption",
-		"WithMaxDepth":     "DeferredOption",
-		"ByteAlphabet":     "BytesOption",
-		"ByteRange":        "BytesOption",
-		"SmallLen":         "LenOption",
-		"BoundaryLen":      "LenOption",
-		"UniformLen":       "LenOption",
-		"UTF8":             "RuneOption",
-		"ASCII":            "RuneOption",
-		"AdversarialUTF8":  "RuneOption",
-		"Alphabet":         "RuneOption",
-		"RuneRange":        "RuneOption",
-		"RuneTable":        "RuneOption",
-		"Uniform":          "UniformOption",
-		"WithSubnormal":    "SubnormalOption",
+		"WithChecks":            "Option",
+		"WithSeed":              "Option",
+		"WithShrinkTrials":      "Option",
+		"WithMinChecks":         "Option",
+		"WithMaxChecks":         "Option",
+		"MustExhaust":           "Option",
+		"WithEagerRepro":        "Option",
+		"WithEagerOutput":       "Option",
+		"WithEnv":               "Option",
+		"RequireReached":        "Option",
+		"RequireCoverage":       "Option",
+		"WithSwarm":             "SwarmOption",
+		"WithSteps":             "DriverOption",
+		"WithRequireOpsReached": "DriverOption",
+		"ShrinkTo":              "IntOption",
+		"WithNaN":               "FloatOption",
+		"WithInf":               "FloatOption",
+		"WithMaxDepth":          "DeferredOption",
+		"ByteAlphabet":          "BytesOption",
+		"ByteRange":             "BytesOption",
+		"SmallLen":              "LenOption",
+		"BoundaryLen":           "LenOption",
+		"UniformLen":            "LenOption",
+		"UTF8":                  "RuneOption",
+		"ASCII":                 "RuneOption",
+		"AdversarialUTF8":       "RuneOption",
+		"Alphabet":              "RuneOption",
+		"RuneRange":             "RuneOption",
+		"RuneTable":             "RuneOption",
+		"Uniform":               "UniformOption",
+		"WithSubnormal":         "SubnormalOption",
 	}
 	wantOptionConsumers := map[string]string{
 		"Check":         "Option",
@@ -8974,7 +8976,7 @@ func TestSoak50kUniqueSliceAndDriverAllocationAndRetentionBudget(t *testing.T) {
 		if len(xs) < 1 || len(xs) > 3 {
 			at.Fatalf("len=%d", len(xs))
 		}
-		drv := NewDriver([]Operation[int, *int]{soakOp}, WithSteps(1, 2))
+		drv := NewDriver([]Operation[int, *int]{soakOp}, WithSteps(1, 2), WithRequireOpsReached())
 		m, s := 0, 0
 		drv.Run(at, &m, &s)
 	}, WithChecks(50_000), WithSeed(2026), WithEnv(nil))
@@ -8993,5 +8995,95 @@ func TestSoak50kUniqueSliceAndDriverAllocationAndRetentionBudget(t *testing.T) {
 	const maxRetainedBytes = 32 << 20
 	if retainedDelta > maxRetainedBytes {
 		t.Fatalf("50k soak retained %d bytes (> %d budget)", retainedDelta, maxRetainedBytes)
+	}
+}
+
+func TestFormatValueAndDriverOpsReachedTotalityContracts(t *testing.T) {
+	// 1. Standalone helper totality for panicStackSigFromPCs, activePanicStackSig, and empty/idempotent aggregator edges.
+	if sig, ok := panicStackSigFromPCs(nil); ok || sig != ([32]byte{}) {
+		t.Fatalf("panicStackSigFromPCs(nil) = (%x, %v), want (zero, false)", sig, ok)
+	}
+	var normalPCs [8]uintptr
+	nPC := runtime.Callers(1, normalPCs[:])
+	if sig, ok := panicStackSigFromPCs(normalPCs[:nPC]); ok || sig != ([32]byte{}) {
+		t.Fatalf("panicStackSigFromPCs(non-panic stack) = (%x, %v), want (zero, false)", sig, ok)
+	}
+	var callDeepActiveSig func(depth int) ([32]byte, bool)
+	callDeepActiveSig = func(depth int) ([32]byte, bool) {
+		if depth <= 0 {
+			return activePanicStackSig()
+		}
+		sig, ok := callDeepActiveSig(depth - 1)
+		runtime.KeepAlive(depth)
+		return sig, ok
+	}
+	if sig, ok := callDeepActiveSig(75); ok || sig != ([32]byte{}) {
+		t.Fatalf("deep non-panic activePanicStackSig = (%x, %v), want (zero, false)", sig, ok)
+	}
+
+	var emptyAgg statefulVacuityAggregator
+	emptyAgg.recordTrial(1, false, nil)
+	if msg := emptyAgg.evaluateOpsReached(10); msg != "" {
+		t.Fatalf("empty evaluateOpsReached = %q, want empty", msg)
+	}
+	emptyAgg.addTentativeOps("S(empty)", nil)
+	emptyAgg.removeTentativeOps("S(empty)", nil)
+
+	var dCfg driverConfig
+	WithRequireOpsReached().applyDriverOption(&dCfg)
+	WithRequireOpsReached().applyDriverOption(&dCfg)
+	if !dCfg.requireOpsReached {
+		t.Fatalf("WithRequireOpsReached did not set requireOpsReached=true")
+	}
+
+	// 2. Deep non-GoString call stack (>= 40 frames) exercises collectInheritedGoStringDigests
+	//    without false cycle detection.
+	var callDeepFormat func(depth int, v any) string
+	callDeepFormat = func(depth int, v any) string {
+		if depth <= 0 {
+			return FormatValue(v)
+		}
+		res := callDeepFormat(depth-1, v)
+		runtime.KeepAlive(depth)
+		return res
+	}
+	val42 := 42
+	if got := callDeepFormat(45, &val42); got != "&[]int{42}[0]" {
+		t.Fatalf("deep non-GoString FormatValue(&42) = %q, want &[]int{42}[0]", got)
+	}
+
+	// 3. Worst-case bounded truncation on wide slices, wide maps, and multi-byte UTF-8 boundary cut.
+	hugeSlice := make([]string, 5000)
+	for i := range hugeSlice {
+		hugeSlice[i] = "payload_segment_0123456789abcdef"
+	}
+	gotSlice := FormatValue(hugeSlice)
+	if !strings.HasSuffix(gotSlice, "...") || len(gotSlice) > maxFormatValueBytes+3 || !utf8.ValidString(gotSlice) {
+		t.Fatalf("huge slice truncation violated bound or UTF-8: len=%d suffix=%q valid=%v",
+			len(gotSlice), gotSlice[max(0, len(gotSlice)-8):], utf8.ValidString(gotSlice))
+	}
+
+	hugeMap := make(map[int]string, 600)
+	for i := range 600 {
+		hugeMap[i] = "map_value_payload_0123456789abcdef_0123456789abcdef"
+	}
+	gotMap1 := FormatValue(hugeMap)
+	gotMap2 := FormatValue(hugeMap)
+	if gotMap1 != gotMap2 || !strings.HasSuffix(gotMap1, "...") || len(gotMap1) > maxFormatValueBytes+3 {
+		t.Fatalf("huge map truncation non-deterministic or out of bound: len=%d match=%v",
+			len(gotMap1), gotMap1 == gotMap2)
+	}
+
+	// Deep linked chain hitting maxFormatValueBytes mid-field prefix before recursive formatValue.
+	type deepChainNode struct {
+		LongFieldNameForTruncationBoundary *deepChainNode
+	}
+	var head *deepChainNode
+	for range 500 {
+		head = &deepChainNode{LongFieldNameForTruncationBoundary: head}
+	}
+	gotChain := FormatValue(head)
+	if !strings.HasSuffix(gotChain, "...") || len(gotChain) > maxFormatValueBytes+3 {
+		t.Fatalf("deep chain truncation out of bound: len=%d", len(gotChain))
 	}
 }
