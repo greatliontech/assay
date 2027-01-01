@@ -108,7 +108,7 @@ func (s *shrinkState) shrinkOneCollectionLength(nodes []ir.SpanNode, col ir.Span
 	mx := int64(0)
 	minLen := n
 	if lenIdx >= 0 {
-		mn, mx, _ = intDomain(s.best, lenIdx)
+		mn, mx, _ = s.bestIntDomain(lenIdx)
 		minLen = int(clampInt64(mn, 0, int64(n)))
 	}
 	effectiveMin := minLen
@@ -179,7 +179,7 @@ func (s *shrinkState) shrinkOneCollectionLength(nodes []ir.SpanNode, col ir.Span
 				bodyEnd = pos
 				elems = nextElems
 				if lenIdx >= 0 {
-					mn, mx, _ = intDomain(s.best, lenIdx)
+					mn, mx, _ = s.bestIntDomain(lenIdx)
 					minLen = int(clampInt64(mn, 0, int64(len(elems))))
 				}
 				return true
@@ -201,7 +201,7 @@ func (s *shrinkState) shrinkOneCollectionLength(nodes []ir.SpanNode, col ir.Span
 			mn, mx = 0, 0
 			minLen = len(elems)
 			if lenIdx >= 0 {
-				mn, mx, _ = intDomain(s.best, lenIdx)
+				mn, mx, _ = s.bestIntDomain(lenIdx)
 				minLen = int(clampInt64(mn, 0, int64(len(elems))))
 			}
 			return true
@@ -212,7 +212,7 @@ func (s *shrinkState) shrinkOneCollectionLength(nodes []ir.SpanNode, col ir.Span
 	// 1-probe stale-length clamp on Open prefix collections whose remaining recorded
 	// elements are all required (or where failure occurred before pushing element #0).
 	if col.Open && lenIdx >= 0 && s.used < s.budget && s.isKind(lenIdx, ir.EvInt) {
-		mn, mx, _ = intDomain(s.best, lenIdx)
+		mn, mx, _ = s.bestIntDomain(lenIdx)
 		clampLen := clampInt64(max(int64(len(elems)), mn), mn, mx)
 		if curLen := s.best.Events[lenIdx].IntVal; curLen > clampLen {
 			group := [1]int{lenIdx}
@@ -1036,7 +1036,7 @@ func (s *shrinkState) shrinkOnePermSpans(start, end int) {
 	}
 
 	tryDigits := func(d []int) bool {
-		cand := s.best.Clone()
+		cand := s.scratchCandFromBest()
 		for i := range k {
 			cand.Events[start+i].IntVal = int64(d[i])
 		}
@@ -1101,7 +1101,7 @@ func (s *shrinkState) shrinkOnePermSwaps(start, end int) {
 	}
 
 	tryDigits := func(d []int) bool {
-		cand := s.best.Clone()
+		cand := s.scratchCandFromBest()
 		for i := range k {
 			cand.Events[start+i].IntVal = int64(d[i])
 		}

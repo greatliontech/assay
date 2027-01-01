@@ -3,6 +3,7 @@ package ir
 import (
 	"bytes"
 	"compress/flate"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
@@ -112,77 +113,151 @@ type Token struct {
 	Events   []Event
 }
 
-func encodeEvents(events []Event) []byte {
-	out := make([]byte, 0, len(events)*4)
-	var tmp [binary.MaxVarintLen64]byte
+type sha256Hasher interface {
+	io.Writer
+	Reset()
+	Sum(b []byte) []byte
+}
+
+// TapeHasher computes canonical Choice-IR SHA-256 tape digests in zero heap
+// allocations after initial setup. A zero-value TapeHasher is ready for
+// immediate use and holds no global state.
+type TapeHasher struct {
+	h     sha256Hasher
+	stage [128]byte
+	sum   [sha256.Size]byte
+}
+
+// Sum returns the deterministic SHA-256 digest of the canonical opcode
+// encoding of events, reusing th's internal SHA-256 state and staging buffer.
+func (th *TapeHasher) Sum(events []Event) [sha256.Size]byte {
+	if th.h == nil {
+		th.h = sha256.New()
+	} else {
+		th.h.Reset()
+	}
+	writeEncodedEvents(events, &th.stage, func(chunk []byte) {
+		_, _ = th.h.Write(chunk)
+	})
+	th.h.Sum(th.sum[:0])
+	return th.sum
+}
+
+func writeStringChunked(stage *[128]byte, pos int, s string, flush func([]byte)) int {
+	for len(s) > 0 {
+		n := copy(stage[pos:], s)
+		pos += n
+		s = s[n:]
+		if pos == len(stage) {
+			flush(stage[:])
+			pos = 0
+		}
+	}
+	return pos
+}
+
+func writeEncodedEvents(events []Event, stage *[128]byte, flush func([]byte)) {
+	pos := 0
 	for _, ev := range events {
+		if pos+1+binary.MaxVarintLen64 > len(stage) {
+			flush(stage[:pos])
+			pos = 0
+		}
 		switch ev.Kind {
 		case EvPushSpan:
 			if !ev.SpanKind.IsWire() {
 				panic("assay/ir: cannot encode non-wire span kind")
 			}
 			if ev.Tag == "" {
-				out = append(out, byte(ev.SpanKind))
+				stage[pos] = byte(ev.SpanKind)
+				pos++
 			} else {
 				if !utf8.ValidString(ev.Tag) {
 					panic("assay/ir: cannot encode invalid UTF-8 span tag")
 				}
-				out = append(out, 0x10|byte(ev.SpanKind))
-				n := binary.PutUvarint(tmp[:], uint64(len(ev.Tag)))
-				out = append(out, tmp[:n]...)
-				out = append(out, ev.Tag...)
+				stage[pos] = 0x10 | byte(ev.SpanKind)
+				pos++
+				pos += binary.PutUvarint(stage[pos:], uint64(len(ev.Tag)))
+				pos = writeStringChunked(stage, pos, ev.Tag, flush)
 			}
 		case EvPopSpan:
-			out = append(out, opPopSpan)
+			stage[pos] = opPopSpan
+			pos++
 		case EvBool:
 			if ev.BoolVal {
-				out = append(out, opBoolTrue)
+				stage[pos] = opBoolTrue
 			} else {
-				out = append(out, opBoolFalse)
+				stage[pos] = opBoolFalse
 			}
+			pos++
 		case EvInt:
-			out = append(out, opInt)
-			n := binary.PutVarint(tmp[:], ev.IntVal)
-			out = append(out, tmp[:n]...)
+			stage[pos] = opInt
+			pos++
+			pos += binary.PutVarint(stage[pos:], ev.IntVal)
 		case EvUint:
-			out = append(out, opUint)
-			n := binary.PutUvarint(tmp[:], ev.UintVal)
-			out = append(out, tmp[:n]...)
+			stage[pos] = opUint
+			pos++
+			pos += binary.PutUvarint(stage[pos:], ev.UintVal)
 		case EvFloat32:
-			out = append(out, opFloat32)
+			stage[pos] = opFloat32
+			pos++
 			u := uint32(ev.UintVal)
 			if isNaN32Bits(u) {
 				u = CanonicalNaN32Bits
 			}
-			out = binary.LittleEndian.AppendUint32(out, u)
+			binary.LittleEndian.PutUint32(stage[pos:pos+4], u)
+			pos += 4
 		case EvChoice:
-			out = append(out, opChoice)
-			n := binary.PutUvarint(tmp[:], ev.UintVal)
-			out = append(out, tmp[:n]...)
+			stage[pos] = opChoice
+			pos++
+			pos += binary.PutUvarint(stage[pos:], ev.UintVal)
 		case EvBytes:
-			out = append(out, opBytes)
-			n := binary.PutUvarint(tmp[:], uint64(len(ev.BytesVal)))
-			out = append(out, tmp[:n]...)
-			out = append(out, ev.BytesVal...)
+			stage[pos] = opBytes
+			pos++
+			pos += binary.PutUvarint(stage[pos:], uint64(len(ev.BytesVal)))
+			if len(ev.BytesVal) <= len(stage)-pos {
+				pos += copy(stage[pos:], ev.BytesVal)
+			} else {
+				flush(stage[:pos])
+				pos = 0
+				flush(ev.BytesVal)
+			}
 		case EvRunes:
 			if !utf8.ValidString(ev.StrVal) {
 				panic("assay/ir: cannot encode invalid UTF-8 runes payload")
 			}
-			out = append(out, opRunes)
-			n := binary.PutUvarint(tmp[:], uint64(len(ev.StrVal)))
-			out = append(out, tmp[:n]...)
-			out = append(out, ev.StrVal...)
+			stage[pos] = opRunes
+			pos++
+			pos += binary.PutUvarint(stage[pos:], uint64(len(ev.StrVal)))
+			pos = writeStringChunked(stage, pos, ev.StrVal, flush)
 		case EvFloat64:
-			out = append(out, opFloat64)
+			stage[pos] = opFloat64
+			pos++
 			u := ev.UintVal
 			if isNaN64Bits(u) {
 				u = CanonicalNaN64Bits
 			}
-			out = binary.LittleEndian.AppendUint64(out, u)
+			binary.LittleEndian.PutUint64(stage[pos:pos+8], u)
+			pos += 8
 		default:
 			panic("assay/ir: cannot encode unknown event kind")
 		}
 	}
+	if pos > 0 {
+		flush(stage[:pos])
+	}
+}
+
+func encodeEvents(events []Event) []byte {
+	if len(events) == 0 {
+		return []byte{}
+	}
+	buf := make([]byte, 128, 128+len(events)*4)
+	stage := (*[128]byte)(buf[:128])
+	out := buf[128:128]
+	writeEncodedEvents(events, stage, func(chunk []byte) {
+		out = append(out, chunk...)
+	})
 	return out
 }
 

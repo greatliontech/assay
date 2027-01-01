@@ -1,10 +1,12 @@
 package ir
 
 import (
+	"crypto/sha256"
 	"math"
 	"math/rand/v2"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"unicode"
 )
@@ -82,6 +84,7 @@ func TestWireRoundTripAndSpanPartitionLaws(t *testing.T) {
 		MakeTargetID("TestLaws/sub_λ", "pkg.TestLaws.func1"),
 		MakeTargetID(string(slices.Repeat([]byte("LongSubtestName_"), 10)), "pkg.TestLong-range1"),
 	}
+	var reusedHasher TapeHasher
 
 	for trial := range 200 {
 		target := targets[trial%len(targets)]
@@ -89,6 +92,13 @@ func TestWireRoundTripAndSpanPartitionLaws(t *testing.T) {
 		events := genValidEventStream(rng, isPrefix, 24)
 		tok := Token{Target: target, IsPrefix: isPrefix, Events: events}
 		decoded := checkedTokenCodec(t, tok)
+		wantDig := TapeDigest(events)
+		if gotHash := reusedHasher.Sum(events); gotHash != wantDig {
+			t.Fatalf("trial %d: reusedHasher.Sum(events) = %x, want %x", trial, gotHash, wantDig)
+		}
+		if gotDecHash := reusedHasher.Sum(decoded.Events); gotDecHash != wantDig {
+			t.Fatalf("trial %d: reusedHasher.Sum(decoded.Events) = %x, want %x", trial, gotDecHash, wantDig)
+		}
 
 		// Verify mutated Choice-IR event streams preserve canonical round-trip,
 		// digest separation, and depth-0 SpanDraw rendering fidelity.
@@ -101,8 +111,12 @@ func TestWireRoundTripAndSpanPartitionLaws(t *testing.T) {
 		mutatedEvents = append(mutatedEvents, CloneEvents(decoded.Events)...)
 		mutatedTok := Token{Target: target, IsPrefix: isPrefix, Events: mutatedEvents}
 		mutatedDecoded := checkedTokenCodec(t, mutatedTok)
-		if TapeDigest(mutatedDecoded.Events) == TapeDigest(decoded.Events) {
+		mutDig := TapeDigest(mutatedDecoded.Events)
+		if mutDig == wantDig {
 			t.Fatalf("trial %d: prepending depth-0 SpanDraw failed to change TapeDigest", trial)
+		}
+		if gotMutHash := reusedHasher.Sum(mutatedEvents); gotMutHash != mutDig {
+			t.Fatalf("trial %d: reusedHasher.Sum(mutatedEvents) = %x, want %x", trial, gotMutHash, mutDig)
 		}
 	}
 }
@@ -336,5 +350,73 @@ func TestPrimitiveHelperCrossAPILaws(t *testing.T) {
 			b = append(b, fragments[rng.IntN(len(fragments))]...)
 		}
 		assertSymbolIdempotence(string(b))
+	}
+
+	// 5. Streaming TapeHasher reuse equivalence with TapeDigest, sha256(encodeEvents),
+	// and EncodeToken -> DecodeToken bit-exact round-trip across empty, stage-boundary
+	// (117/118/125/126/127/128/129/300 bytes), preceded buffered, and multi-chunk payloads.
+	var reusedHasher TapeHasher
+	stageTarget := MakeTargetID("TestStageCrossover/sub", "pkg.TestStageCrossover")
+	stageCases := [][]Event{
+		nil,
+		{},
+		{BoolEvent(false)},
+		append(slices.Repeat([]Event{BoolEvent(true)}, 117), UintEvent(math.MaxUint64)),
+		append(slices.Repeat([]Event{BoolEvent(true)}, 118), UintEvent(math.MaxUint64)),
+		append(slices.Repeat([]Event{BoolEvent(false)}, 128), IntEvent(math.MinInt64)),
+		{
+			PushSpanEvent(SpanDraw, strings.Repeat("αβγδ", 45)),
+			RunesEvent(strings.Repeat("x\u200B\U0001F600", 50)),
+			BytesEvent(patternedBytes(300)),
+			BytesEvent(bytesRepeat(0x5A, 129)),
+			BytesEvent([]byte("fit")),
+			PopSpanEvent(),
+		},
+		{
+			IntEvent(-42),
+			UintEvent(99),
+			BoolEvent(true),
+			BytesEvent(patternedBytes(300)),
+			BytesEvent([]byte("tail")),
+		},
+		{
+			IntEvent(-42),
+			UintEvent(99),
+			BoolEvent(true),
+			RunesEvent(patternedUTF8Bytes(300)),
+			BoolEvent(false),
+		},
+		{
+			IntEvent(-42),
+			UintEvent(99),
+			PushSpanEvent(SpanDraw, patternedUTF8Bytes(300)),
+			IntEvent(7),
+			PopSpanEvent(),
+			BoolEvent(true),
+		},
+	}
+	for _, sz := range []int{125, 126, 127, 128, 129, 300} {
+		stageCases = append(stageCases,
+			[]Event{BytesEvent(patternedBytes(sz))},
+			[]Event{BytesEvent(patternedBytes(sz)), BoolEvent(true)},
+			[]Event{RunesEvent(patternedUTF8Bytes(sz))},
+			[]Event{RunesEvent(patternedUTF8Bytes(sz)), BoolEvent(true)},
+			[]Event{PushSpanEvent(SpanDraw, patternedUTF8Bytes(sz)), PopSpanEvent()},
+			[]Event{PushSpanEvent(SpanDraw, patternedUTF8Bytes(sz)), BoolEvent(true), PopSpanEvent()},
+		)
+	}
+	for ci, evs := range stageCases {
+		want := sha256.Sum256(encodeEvents(evs))
+		if gotOne := TapeDigest(evs); gotOne != want {
+			t.Fatalf("case %d: TapeDigest = %x, want %x", ci, gotOne, want)
+		}
+		if gotReuse := reusedHasher.Sum(evs); gotReuse != want {
+			t.Fatalf("case %d: TapeHasher.Sum = %x, want %x", ci, gotReuse, want)
+		}
+		tok := Token{Target: stageTarget, Events: evs}
+		decoded := checkedTokenCodec(t, tok)
+		if !EqualEvents(decoded.Events, canonicalizeNaNEvents(evs)) {
+			t.Fatalf("case %d: DecodeToken(EncodeToken) event mismatch", ci)
+		}
 	}
 }

@@ -76,7 +76,7 @@ func (s *shrinkState) buildChoiceCand(idx int, alt uint64) Tape {
 	if pStart, pEnd, ok := deadBranchBodyRange(s.best, s.getSpanEnds(), idx, cur, alt); ok {
 		cand = DeleteRange(s.best, pStart, pEnd)
 	} else {
-		cand = s.best.Clone()
+		cand = s.scratchCandFromBest()
 	}
 	cand.Events[idx].UintVal = alt
 	return cand
@@ -172,7 +172,7 @@ func (s *shrinkState) buildWholeSpanResetCand(nd ir.SpanNode) (Tape, bool) {
 			}
 		case ir.EvInt:
 			if !isStructuralLenEvent(s.best, i) && meta.permGroup() == 0 {
-				_, _, tgt := intDomain(s.best, i)
+				_, _, tgt := s.bestIntDomain(i)
 				resetEv := ir.IntEvent(tgt)
 				if compareEvents(resetEv, ev, meta) < 0 {
 					ev = resetEv
@@ -285,7 +285,7 @@ func (s *shrinkState) shrinkPrimitivesCoarse() {
 		switch ev.Kind {
 		case ir.EvBool:
 			if ev.BoolVal {
-				cand := s.best.Clone()
+				cand := s.scratchCandFromBest()
 				cand.Events[i].BoolVal = false
 				s.tryCand(cand)
 			}
@@ -304,7 +304,7 @@ func (s *shrinkState) shrinkPrimitivesCoarse() {
 			if !canShrink || s.best.MetaAt(i).permGroup() != 0 {
 				return
 			}
-			_, _, tgt := intDomain(s.best, i)
+			_, _, tgt := s.bestIntDomain(i)
 			if ev.IntVal == tgt {
 				return
 			}
@@ -435,7 +435,7 @@ func (s *shrinkState) shrinkIntAt(idx int) {
 		return
 	}
 	cur := s.best.Events[idx].IntVal
-	minV, maxV, tgt := intDomain(s.best, idx)
+	minV, maxV, tgt := s.bestIntDomain(idx)
 	if cur == tgt {
 		return
 	}
@@ -451,7 +451,7 @@ func (s *shrinkState) shrinkIntAt(idx int) {
 			propKind = propOpenColLen
 		}
 		return s.proposeScalarGroupKind(group[:], ir.EvInt, propKind, func(i int) (ir.Event, bool) {
-			mn, mx, _ := intDomain(s.best, i)
+			mn, mx, _ := s.bestIntDomain(i)
 			if v < mn || v > mx {
 				return ir.Event{}, false
 			}
@@ -729,7 +729,7 @@ func makeTrySeqAt[E comparable, A any](
 		if len(next) < *minL {
 			return false
 		}
-		cand := s.best.Clone()
+		cand := s.scratchCandFromBest()
 		cand.Events[idx] = buildEv(next)
 		if s.tryCand(cand) {
 			if s.isKind(idx, kind) {

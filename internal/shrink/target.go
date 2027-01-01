@@ -51,6 +51,7 @@ type TargetScheduler struct {
 	archives map[string]*labelArchive
 	rrIdx    uint64
 	seen     map[[sha256.Size]byte]struct{}
+	hasher   ir.TapeHasher
 }
 
 // NewTargetScheduler constructs a lazy TargetScheduler.
@@ -155,6 +156,28 @@ func AcceptAnneal(rng *rand.Rand, candScore, curScore, temp float64) bool {
 	return rng.Float64() < prob
 }
 
+func compareEliteOrder(scoreA float64, lenA int, scoreB float64, lenB int) int {
+	if scoreA > scoreB {
+		return -1
+	}
+	if scoreA < scoreB {
+		return 1
+	}
+	if lenA < lenB {
+		return -1
+	}
+	if lenA > lenB {
+		return 1
+	}
+	return 0
+}
+
+func sortElites(elites []archivedElite) {
+	slices.SortFunc(elites, func(a, b archivedElite) int {
+		return compareEliteOrder(a.Score, len(a.Tape.Events), b.Score, len(b.Tape.Events))
+	})
+}
+
 // RecordTrial updates per-label peak scores, top-K elite archives, and
 // Metropolis current states from one non-discarded top-level search
 // trial. Discarded, shrink, and flaky-replay trials MUST NOT call RecordTrial.
@@ -162,7 +185,8 @@ func (ts *TargetScheduler) RecordTrial(rng *rand.Rand, trialIdx, totalBudget int
 	if len(trialScores) == 0 {
 		return
 	}
-	sortedLabels := make([]string, 0, len(trialScores))
+	var labelBuf [8]string
+	sortedLabels := labelBuf[:0]
 	for lbl, sc := range trialScores {
 		if !math.IsNaN(sc) {
 			sortedLabels = append(sortedLabels, lbl)
@@ -179,9 +203,17 @@ func (ts *TargetScheduler) RecordTrial(rng *rand.Rand, trialIdx, totalBudget int
 	if ts.seen == nil {
 		ts.seen = make(map[[sha256.Size]byte]struct{}, 32)
 	}
-	dig := tape.Digest()
+	dig := ts.hasher.Sum(tape.Events)
 	ts.seen[dig] = struct{}{}
-	cloned := tape.Clone()
+	var cloned Tape
+	haveClone := false
+	getClone := func() Tape {
+		if !haveClone {
+			cloned = tape.Clone()
+			haveClone = true
+		}
+		return cloned
+	}
 	temp := Temperature(trialIdx, totalBudget)
 	k := ts.effectiveK()
 
@@ -191,7 +223,7 @@ func (ts *TargetScheduler) RecordTrial(rng *rand.Rand, trialIdx, totalBudget int
 		if !exists {
 			arch = &labelArchive{
 				bestScore: sc,
-				current:   archivedElite{TargetElite: TargetElite{Score: sc, Tape: cloned}, digest: dig},
+				current:   archivedElite{TargetElite: TargetElite{Score: sc, Tape: getClone()}, digest: dig},
 			}
 			ts.archives[lbl] = arch
 			pos, _ := slices.BinarySearch(ts.labels, lbl)
@@ -199,37 +231,38 @@ func (ts *TargetScheduler) RecordTrial(rng *rand.Rand, trialIdx, totalBudget int
 		} else {
 			arch.bestScore = max(arch.bestScore, sc)
 			if AcceptAnneal(rng, sc, arch.current.Score, temp) {
-				arch.current = archivedElite{TargetElite: TargetElite{Score: sc, Tape: cloned}, digest: dig}
+				arch.current = archivedElite{TargetElite: TargetElite{Score: sc, Tape: getClone()}, digest: dig}
 			}
 		}
 
 		replaced := false
+		improved := false
 		for i := range arch.elites {
 			if arch.elites[i].digest == dig {
-				arch.elites[i].Score = max(arch.elites[i].Score, sc)
+				if sc > arch.elites[i].Score {
+					arch.elites[i].Score = sc
+					improved = true
+				}
 				replaced = true
 				break
 			}
 		}
-		if !replaced {
-			arch.elites = append(arch.elites, archivedElite{TargetElite: TargetElite{Score: sc, Tape: cloned}, digest: dig})
+		if replaced {
+			if improved {
+				sortElites(arch.elites)
+			}
+			continue
 		}
-		slices.SortFunc(arch.elites, func(a, b archivedElite) int {
-			if a.Score > b.Score {
-				return -1
-			}
-			if a.Score < b.Score {
-				return 1
-			}
-			if len(a.Tape.Events) < len(b.Tape.Events) {
-				return -1
-			}
-			if len(a.Tape.Events) > len(b.Tape.Events) {
-				return 1
-			}
-			return 0
+		if len(arch.elites) == k && compareEliteOrder(sc, len(tape.Events), arch.elites[k-1].Score, len(arch.elites[k-1].Tape.Events)) >= 0 {
+			continue
+		}
+		arch.elites = append(arch.elites, archivedElite{
+			TargetElite: TargetElite{Score: sc, Tape: getClone()},
+			digest:      dig,
 		})
+		sortElites(arch.elites)
 		if len(arch.elites) > k {
+			clear(arch.elites[k:])
 			arch.elites = arch.elites[:k]
 		}
 	}
@@ -296,7 +329,7 @@ func (ts *TargetScheduler) Propose(rng *rand.Rand) (Tape, string, bool) {
 
 	for range maxMutateAttempts {
 		cand := MutateTape(rng, parent)
-		dig := cand.Digest()
+		dig := ts.hasher.Sum(cand.Events)
 		if _, dup := ts.seen[dig]; !dup {
 			ts.seen[dig] = struct{}{}
 			return cand, lbl, true

@@ -719,3 +719,126 @@ func TestEventPackedSizeAndAdversarialRunePoolContracts(t *testing.T) {
 		}()
 	}
 }
+
+func TestStreamingTapeHasherAndAlphabetStackCrossoverContracts(t *testing.T) {
+	// 1. Reused TapeHasher.Sum allocates 0 objects even with multi-chunk (>128B) Tag, StrVal, and BytesVal.
+	heavyEvs := []Event{
+		PushSpanEvent(SpanDraw, strings.Repeat("tag-segment-", 24)),
+		IntEvent(-123456789),
+		UintEvent(math.MaxUint64),
+		Float32Event(float32(math.NaN())),
+		Float64Event(math.NaN()),
+		ChoiceEvent(7),
+		BytesEvent([]byte("short-bytes")),
+		BytesEvent(bytesRepeat(0xAB, 320)),
+		RunesEvent(strings.Repeat("α\u200B\U0001F600", 60)),
+		BoolEvent(true),
+		BoolEvent(false),
+		PopSpanEvent(),
+	}
+	var th TapeHasher
+	firstDig := th.Sum(heavyEvs)
+	if firstDig != TapeDigest(heavyEvs) {
+		t.Fatalf("TapeHasher first Sum = %x, want %x", firstDig, TapeDigest(heavyEvs))
+	}
+	heavyTarget := MakeTargetID("TestHeavyCrossover/sub", "pkg.TestHeavyCrossover")
+	heavyTok := Token{Target: heavyTarget, Events: heavyEvs}
+	decHeavy, err := DecodeToken(EncodeToken(heavyTok))
+	if err != nil {
+		t.Fatalf("DecodeToken(EncodeToken(heavyTok)) failed: %v", err)
+	}
+	if decHeavy.Target != heavyTarget || decHeavy.IsPrefix || !EqualEvents(decHeavy.Events, canonicalizeNaNEvents(heavyEvs)) {
+		t.Fatalf("heavyEvs round-trip mismatch: got %+v", decHeavy)
+	}
+	_ = checkedTokenCodec(t, heavyTok)
+	var digSink [32]byte
+	if allocs := testing.AllocsPerRun(100, func() {
+		digSink = th.Sum(heavyEvs)
+	}); allocs != 0 || digSink != firstDig {
+		t.Fatalf("TapeHasher.Sum allocs = %.2f (dig=%x), want 0 (%x)", allocs, digSink, firstDig)
+	}
+	if emptyEnc := encodeEvents(nil); emptyEnc == nil || len(emptyEnc) != 0 {
+		t.Fatalf("encodeEvents(nil) = %v, want non-nil empty slice", emptyEnc)
+	}
+
+	// 2. DecodeRunesRank stack fast path (<= 64 runes, 1 single string allocation even on multi-byte UTF-8)
+	// and > 64 rune heap fallback on singleton alphabets (base == 1).
+	mbAlpha := CustomRuneAlphabet("α\u200B\U0001F600")
+	wantMB := strings.Repeat("α\u200B\U0001F600", 5)
+	mbRank, okEnc := mbAlpha.EncodeRunesRank(wantMB)
+	if !okEnc {
+		t.Fatalf("EncodeRunesRank(%q) failed", wantMB)
+	}
+	var decSink string
+	if allocs := testing.AllocsPerRun(100, func() {
+		var ok bool
+		decSink, ok = mbAlpha.DecodeRunesRank(15, mbRank)
+		if !ok {
+			t.Fatal("DecodeRunesRank(15) failed")
+		}
+	}); allocs != 1 || decSink != wantMB {
+		t.Fatalf("DecodeRunesRank(15 multi-byte) allocs = %.2f (got %q), want 1 (%q)", allocs, decSink, wantMB)
+	}
+
+	singleMB := CustomRuneAlphabet("ω")
+	for _, nRunes := range []int{64, 65, 96} {
+		got, ok := singleMB.DecodeRunesRank(nRunes, 0)
+		want := strings.Repeat("ω", nRunes)
+		if !ok || got != want {
+			t.Fatalf("DecodeRunesRank(base=1, len=%d) = (%q, %v), want (%q, true)", nRunes, got, ok, want)
+		}
+	}
+
+	// 3. CustomRuneAlphabet stack linear-dedup fast path (len(chars) <= 32) vs map fallback (len(chars) > 32),
+	// including NUL-rune deduplication across the zero-initialized [32]rune stack buffer.
+	aNul := CustomRuneAlphabet("\x00")
+	if aNul.Len() != 1 || aNul.At(0) != '\x00' || !aNul.Contains('\x00') || aNul.Contains('a') {
+		t.Fatalf("CustomRuneAlphabet(NUL) mismatch: len=%d", aNul.Len())
+	}
+	aMidNul := CustomRuneAlphabet("a\x00b\x00")
+	if aMidNul.Len() != 3 || aMidNul.At(0) != 'a' || aMidNul.At(1) != '\x00' || aMidNul.At(2) != 'b' || !aMidNul.Contains('\x00') {
+		t.Fatalf("CustomRuneAlphabet(mid-NUL) mismatch: len=%d", aMidNul.Len())
+	}
+	nul32 := "\x00a\x00b" + strings.Repeat("z", 28)
+	nul33 := "\x00a\x00b" + strings.Repeat("z", 29)
+	if len(nul32) != 32 || len(nul33) != 33 {
+		t.Fatalf("unexpected NUL fixture byte lengths %d and %d", len(nul32), len(nul33))
+	}
+	for _, a := range []RuneAlphabet{CustomRuneAlphabet(nul32), CustomRuneAlphabet(nul33)} {
+		if a.Len() != 4 || a.At(0) != '\x00' || a.At(1) != 'a' || a.At(2) != 'b' || a.At(3) != 'z' || !a.Contains('\x00') {
+			t.Fatalf("CustomRuneAlphabet NUL crossover dedup mismatch: len=%d", a.Len())
+		}
+	}
+
+	chars32 := "abca" + strings.Repeat("z", 28) // exact len == 32 with duplicates
+	chars33 := "abca" + strings.Repeat("z", 29) // exact len == 33 with duplicates
+	if len(chars32) != 32 || len(chars33) != 33 {
+		t.Fatalf("unexpected fixture byte lengths %d and %d", len(chars32), len(chars33))
+	}
+	a32 := CustomRuneAlphabet(chars32)
+	a33 := CustomRuneAlphabet(chars33)
+	for _, a := range []RuneAlphabet{a32, a33} {
+		if a.Len() != 4 || a.At(0) != 'a' || a.At(1) != 'b' || a.At(2) != 'c' || a.At(3) != 'z' {
+			t.Fatalf("CustomRuneAlphabet dedup mismatch: len=%d", a.Len())
+		}
+	}
+	var alphaSink RuneAlphabet
+	allocs32 := testing.AllocsPerRun(100, func() {
+		alphaSink = CustomRuneAlphabet(chars32)
+	})
+	allocs33 := testing.AllocsPerRun(100, func() {
+		alphaSink = CustomRuneAlphabet(chars33)
+	})
+	if allocs32 > 2 || allocs33 <= allocs32 || alphaSink.Len() != 4 {
+		t.Fatalf("CustomRuneAlphabet crossover allocs: len32=%.2f len33=%.2f, want len32<=2 < len33",
+			allocs32, allocs33)
+	}
+}
+
+func bytesRepeat(b byte, n int) []byte {
+	out := make([]byte, n)
+	for i := range out {
+		out[i] = b
+	}
+	return out
+}

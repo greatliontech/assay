@@ -338,7 +338,7 @@ func shrinkCoupledSeqs[E comparable, A any](
 			if !s.allKind(group, kind) || len(next) < minL {
 				return false
 			}
-			cand := s.best.Clone()
+			cand := s.scratchCandFromBest()
 			for _, idx := range group {
 				cand.Events[idx] = encodeEv(next)
 			}
@@ -439,7 +439,7 @@ func (s *shrinkState) readOrderedU64(idx int, kind ir.EventKind) (val, mn, mx, t
 		if !s.isCoupledEligibleInt(idx) {
 			return 0, 0, 0, 0, false
 		}
-		aMn, aMx, aTgt := intDomain(s.best, idx)
+		aMn, aMx, aTgt := s.bestIntDomain(idx)
 		return ir.Int64ToOrderU64(s.best.Events[idx].IntVal), ir.Int64ToOrderU64(aMn), ir.Int64ToOrderU64(aMx), ir.Int64ToOrderU64(aTgt), true
 	}
 	uMn, uMx, uTgt := uintDomain(s.best, idx)
@@ -503,7 +503,7 @@ func (s *shrinkState) shrinkPairDelta(ia, ib int, kind ir.EventKind, signB int64
 		if !fitA || !fitB || absDiffU64(newA, curATgt) >= prevDistA {
 			return false
 		}
-		cand := s.best.Clone()
+		cand := s.scratchCandFromBest()
 		if kind == ir.EvInt {
 			cand.Events[ia].IntVal = ir.OrderU64ToInt64(newA)
 			cand.Events[ib].IntVal = ir.OrderU64ToInt64(newB)

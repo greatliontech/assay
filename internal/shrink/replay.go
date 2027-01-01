@@ -35,11 +35,26 @@ type ReplayCursor struct {
 // of events. If events contain an unbalanced PopSpan, the cursor operates in
 // empty-default mode (yielding shrink targets cleanly without panicking).
 func NewReplayCursor(events []ir.Event) *ReplayCursor {
-	c := &ReplayCursor{events: events}
+	c := &ReplayCursor{}
+	c.Reset(events)
+	return c
+}
+
+// Reset repositions c at the implicit SpanRoot of events in place, reusing any
+// previously allocated span-close index buffer when large enough. If events
+// contain an unbalanced PopSpan, c operates in empty-default mode.
+func (c *ReplayCursor) Reset(events []ir.Event) {
+	c.events = events
 	c.stack = c.stackBuf[:1]
-	closeAt, balanced := indexSpanCloses(c.closeBuf[:0], events)
+	c.stack[0] = replayFrame{}
+	buf := c.closeBuf[:0]
+	if cap(c.closeAt) >= len(events) {
+		buf = c.closeAt[:0]
+	}
+	closeAt, balanced := indexSpanCloses(buf, events)
 	if !balanced {
-		return c
+		c.closeAt = buf[:0]
+		return
 	}
 	c.closeAt = closeAt
 	c.stack[0] = replayFrame{
@@ -47,7 +62,6 @@ func NewReplayCursor(events []ir.Event) *ReplayCursor {
 		pos:     0,
 		bodyEnd: len(events),
 	}
-	return c
 }
 
 func (c *ReplayCursor) spanBounds(pushIdx int) (bodyEnd, spanEnd int) {

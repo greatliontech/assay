@@ -585,7 +585,8 @@ func DefaultSeed(testName, propFunc, callerFunc string) uint64 {
 // TapeDigest returns a deterministic SHA-256 digest of the canonical opcode
 // encoding of events.
 func TapeDigest(events []Event) [sha256.Size]byte {
-	return sha256.Sum256(encodeEvents(events))
+	var th TapeHasher
+	return th.Sum(events)
 }
 
 // ChoiceDigest returns a domain-separated SHA-256 digest for keying individual

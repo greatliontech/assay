@@ -295,6 +295,17 @@ func CustomRuneAlphabet(chars string) RuneAlphabet {
 	if chars == "" || !utf8.ValidString(chars) {
 		panic("assay/ir: Alphabet requires non-empty valid UTF-8")
 	}
+	if len(chars) <= 32 {
+		var seenBuf [32]rune
+		nSeen := 0
+		for _, r := range chars {
+			if !slices.Contains(seenBuf[:nSeen], r) {
+				seenBuf[nSeen] = r
+				nSeen++
+			}
+		}
+		return buildCustomRuneAlphabet(slices.Clone(seenBuf[:nSeen]))
+	}
 	seen := make(map[rune]struct{}, len(chars))
 	dedup := make([]rune, 0, len(chars))
 	for _, r := range chars {
@@ -732,13 +743,22 @@ func (a RuneAlphabet) DecodeRunesRank(runeLen int, rank uint64) (string, bool) {
 	if runeLen == 0 {
 		return "", true
 	}
-	runes := make([]rune, runeLen)
+	var runeBuf [64]rune
+	var runes []rune
+	if runeLen <= len(runeBuf) {
+		runes = runeBuf[:runeLen]
+	} else {
+		runes = make([]rune, runeLen)
+	}
+	byteLen := 0
 	for i := runeLen - 1; i >= 0; i-- {
-		runes[i] = a.At(rank % base)
+		r := a.At(rank % base)
+		runes[i] = r
+		byteLen += utf8.RuneLen(r)
 		rank /= base
 	}
 	var b strings.Builder
-	b.Grow(runeLen)
+	b.Grow(byteLen)
 	for _, r := range runes {
 		b.WriteRune(r)
 	}

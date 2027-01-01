@@ -1203,6 +1203,35 @@ func auditMalformedTokenRejected(
 	}
 }
 
+func patternedBytes(n int) []byte {
+	out := make([]byte, n)
+	for i := range out {
+		out[i] = byte(1 + (i*37)%255)
+	}
+	return out
+}
+
+func patternedUTF8Bytes(n int) string {
+	var b strings.Builder
+	b.Grow(n)
+	i := 0
+	for b.Len() < n {
+		rem := n - b.Len()
+		switch {
+		case rem >= 4 && i%5 == 0:
+			b.WriteRune('\U0001F600')
+		case rem >= 3 && i%3 == 0:
+			b.WriteRune('\u200B')
+		case rem >= 2 && i%2 == 0:
+			b.WriteRune('α')
+		default:
+			b.WriteByte(byte('a' + (i % 26)))
+		}
+		i++
+	}
+	return b.String()
+}
+
 func genValidEventStream(rng *rand.Rand, allowOpen bool, maxOps int) []Event {
 	var out []Event
 	depth := 0
@@ -1213,7 +1242,20 @@ func genValidEventStream(rng *rand.Rand, allowOpen bool, maxOps int) []Event {
 		case 0:
 			sk := SpanKind(1 + rng.IntN(8))
 			tag := ""
-			if rng.IntN(2) == 0 {
+			if rng.IntN(8) == 0 {
+				targetBytes := 126 + rng.IntN(135)
+				var tb strings.Builder
+				tb.Grow(targetBytes)
+				for tb.Len() < targetBytes {
+					rem := targetBytes - tb.Len()
+					if rem >= 2 && rng.IntN(4) == 0 {
+						tb.WriteRune('α')
+					} else {
+						tb.WriteByte(byte('a' + rng.IntN(26)))
+					}
+				}
+				tag = tb.String()
+			} else if rng.IntN(2) == 0 {
 				tag = "tag_" + string(rune('a'+rng.IntN(26)))
 			}
 			out = append(out, PushSpanEvent(sk, tag))
@@ -1238,6 +1280,15 @@ func genValidEventStream(rng *rand.Rand, allowOpen bool, maxOps int) []Event {
 		case 7:
 			out = append(out, ChoiceEvent(rng.Uint64N(64)))
 		case 8:
+			if rng.IntN(8) == 0 {
+				bl := 126 + rng.IntN(135)
+				buf := make([]byte, bl)
+				for i := range buf {
+					buf[i] = byte(1 + rng.IntN(255))
+				}
+				out = append(out, BytesEvent(buf))
+				break
+			}
 			bl := rng.IntN(8)
 			buf := make([]byte, bl)
 			for i := range buf {
@@ -1245,6 +1296,20 @@ func genValidEventStream(rng *rand.Rand, allowOpen bool, maxOps int) []Event {
 			}
 			out = append(out, BytesEvent(buf))
 		case 9:
+			if rng.IntN(8) == 0 {
+				targetBytes := 129 + rng.IntN(132)
+				var sb strings.Builder
+				sb.Grow(targetBytes + 4)
+				for sb.Len() < targetBytes {
+					r := rune(rng.IntN(int(maxScalar) + 1))
+					if r >= surrogateLo && r <= surrogateHi {
+						r = 'a'
+					}
+					sb.WriteRune(r)
+				}
+				out = append(out, RunesEvent(sb.String()))
+				break
+			}
 			rl := rng.IntN(6)
 			rs := make([]rune, rl)
 			for i := range rs {

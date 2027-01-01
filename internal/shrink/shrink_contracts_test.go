@@ -5250,3 +5250,300 @@ func TestShrinkWholeSpanTargetsUniqueDedupAndChoiceBisectionContracts(t *testing
 		t.Fatalf("shrinkFloatGroup multi-group divergence guard failed: %+v", resDivFG.Best.Events)
 	}
 }
+
+func TestReplayCursorResetShrinkIndexAndTargetElitePrecheckContracts(t *testing.T) {
+	// 1. ReplayCursor.Reset allocates 0 objects across small, unbalanced, and pre-grown large tapes.
+	smallEvs := []ir.Event{
+		ir.PushSpanEvent(ir.SpanDraw, "x"),
+		ir.IntEvent(42),
+		ir.PopSpanEvent(),
+	}
+	largeEvs := make([]ir.Event, 0, 120)
+	for i := range 40 {
+		largeEvs = append(largeEvs,
+			ir.PushSpanEvent(ir.SpanElement, ""),
+			ir.IntEvent(int64(i)),
+			ir.PopSpanEvent(),
+		)
+	}
+	unbalEvs := []ir.Event{ir.PopSpanEvent()}
+
+	var cur ReplayCursor
+	cur.Reset(largeEvs) // grow closeAt once to cap >= 120
+	var replaySink int64
+	if allocs := testing.AllocsPerRun(100, func() {
+		cur.Reset(smallEvs)
+		cur.EnterSpan(ir.SpanDraw, "x")
+		replaySink ^= cur.Int(0, 100, 0)
+		cur.PopSpan()
+		cur.Reset(unbalEvs)
+		if cur.IsActive() {
+			t.Fatal("unbalanced Reset left root active")
+		}
+		cur.Reset(largeEvs)
+		cur.EnterSpan(ir.SpanElement, "")
+		replaySink ^= cur.Int(0, 100, 0)
+		cur.PopSpan()
+	}); allocs != 0 {
+		t.Fatalf("ReplayCursor.Reset reuse allocated %.2f objects/run (sink=%d), want 0", allocs, replaySink)
+	}
+
+	// 2. syncBestIndex totality: out-of-range enclosingOwnedSelectionEnd indices, open selection spans,
+	//    and symmetric nested selection spans (PermSlice inside Subslice and Subslice inside PermSlice).
+	nestedSel := shrinkState{
+		best: Tape{
+			Events: []ir.Event{
+				ir.PushSpanEvent(ir.SpanSubslice, ""),
+				ir.PushSpanEvent(ir.SpanPermSlice, ""),
+				ir.IntEvent(5),
+				ir.PopSpanEvent(),
+				ir.PopSpanEvent(),
+				ir.IntEvent(9),
+			},
+			Meta: []EventMeta{
+				SubsliceMeta(4, 1, 2),
+				PermSliceMeta(3, 1, 1),
+				IntMeta(0, 10, 0),
+				{},
+				{},
+				IntMeta(0, 10, 0),
+			},
+		},
+	}
+	if _, ok := nestedSel.enclosingOwnedSelectionEnd(-1); ok {
+		t.Fatal("enclosingOwnedSelectionEnd(-1) returned ok=true")
+	}
+	if _, ok := nestedSel.enclosingOwnedSelectionEnd(6); ok {
+		t.Fatal("enclosingOwnedSelectionEnd(len) returned ok=true")
+	}
+	for idx := range 5 {
+		if endIdx, ok := nestedSel.enclosingOwnedSelectionEnd(idx); !ok || endIdx != 4 {
+			t.Fatalf("nested enclosingOwnedSelectionEnd(%d) = (%d, %v), want (4, true)", idx, endIdx, ok)
+		}
+	}
+	if _, ok := nestedSel.enclosingOwnedSelectionEnd(5); ok {
+		t.Fatal("enclosingOwnedSelectionEnd(5) outside selection returned ok=true")
+	}
+	if !nestedSel.hasPermSlice {
+		t.Fatal("syncBestIndex missed nested PermSliceMeta for hasPermSlice")
+	}
+	if mn1, mx1, tg1 := nestedSel.bestIntDomain(2); mn1 != 0 || mx1 != 2 || tg1 != 0 {
+		t.Fatalf("nested bestIntDomain(2) = (%d, %d, %d), want (0, 2, 0)", mn1, mx1, tg1)
+	}
+
+	nestedSubInPerm := shrinkState{
+		best: Tape{
+			Events: []ir.Event{
+				ir.PushSpanEvent(ir.SpanPermSlice, ""),
+				ir.PushSpanEvent(ir.SpanSubslice, ""),
+				ir.IntEvent(2),
+				ir.PopSpanEvent(),
+				ir.IntEvent(7),
+				ir.PopSpanEvent(),
+				ir.IntEvent(9),
+			},
+			Meta: []EventMeta{
+				PermSliceMeta(4, 1, 2),
+				SubsliceMeta(3, 1, 1),
+				IntMeta(0, 10, 0),
+				{},
+				IntMeta(0, 10, 0),
+				{},
+				IntMeta(0, 10, 0),
+			},
+		},
+	}
+	for idx := range 6 {
+		if endIdx, ok := nestedSubInPerm.enclosingOwnedSelectionEnd(idx); !ok || endIdx != 5 {
+			t.Fatalf("nestedSubInPerm enclosingOwnedSelectionEnd(%d) = (%d, %v), want (5, true)", idx, endIdx, ok)
+		}
+	}
+	if _, ok := nestedSubInPerm.enclosingOwnedSelectionEnd(6); ok {
+		t.Fatal("nestedSubInPerm enclosingOwnedSelectionEnd(6) outside selection returned ok=true")
+	}
+	if !nestedSubInPerm.hasPermSlice {
+		t.Fatal("syncBestIndex missed outer PermSliceMeta for hasPermSlice")
+	}
+
+	openSub := shrinkState{
+		best: Tape{
+			Events: []ir.Event{
+				ir.PushSpanEvent(ir.SpanSubslice, ""),
+				ir.BoolEvent(false),
+			},
+			Meta: []EventMeta{SubsliceMeta(3, 1, 1), {}},
+		},
+	}
+	if endIdx, ok := openSub.ownedSelectionEndAt(0); !ok || endIdx != 1 {
+		t.Fatalf("open ownedSelectionEndAt(0) = (%d, %v), want (1, true)", endIdx, ok)
+	}
+	if endIdx, ok := openSub.enclosingOwnedSelectionEnd(1); !ok || endIdx != 1 {
+		t.Fatalf("open enclosingOwnedSelectionEnd(1) = (%d, %v), want (1, true)", endIdx, ok)
+	}
+	openSubSingle := shrinkState{
+		best: Tape{
+			Events: []ir.Event{ir.PushSpanEvent(ir.SpanSubslice, "")},
+			Meta:   []EventMeta{SubsliceMeta(3, 1, 1)},
+		},
+	}
+	if endIdx, ok := openSubSingle.enclosingOwnedSelectionEnd(0); !ok || endIdx != 0 {
+		t.Fatalf("1-event open enclosingOwnedSelectionEnd(0) = (%d, %v), want (0, true)", endIdx, ok)
+	}
+
+	// 3. Ownership isolation across initial, eval argument, Recorded return, OnAccept callback, and Result.Best.
+	initAlias := Tape{
+		Events: []ir.Event{ir.BytesEvent([]byte{9, 9, 9})},
+		Meta:   []EventMeta{BytesMeta(1, 3, nil)},
+	}
+	var acceptedSnapshots []Tape
+	resAlias := Shrink(initAlias, Config{
+		Budget: 30,
+		OnAccept: func(acc Tape) {
+			acceptedSnapshots = append(acceptedSnapshots, acc.Clone())
+			acc.Events[0].BytesVal[0] = 0xEE
+			acc.Events[0] = ir.BytesEvent([]byte{0xFF})
+		},
+	}, func(cand Tape) EvalResult {
+		ok := len(cand.Events[0].BytesVal) >= 1 && cand.Events[0].BytesVal[0] >= 4
+		rec := cand.Clone()
+		cand.Events[0].BytesVal[0] = 0xDD
+		if !ok {
+			return EvalResult{}
+		}
+		res := EvalResult{Accepted: true, Recorded: rec}
+		return res
+	})
+	initAlias.Events[0].BytesVal[0] = 0xAA
+	if len(resAlias.Best.Events[0].BytesVal) != 1 || resAlias.Best.Events[0].BytesVal[0] != 4 {
+		t.Fatalf("Shrink ownership aliasing corrupted Result.Best: %v", resAlias.Best.Events[0].BytesVal)
+	}
+	resAlias.Best.Events[0].BytesVal[0] = 0xBB
+	if len(acceptedSnapshots) == 0 || acceptedSnapshots[len(acceptedSnapshots)-1].Events[0].BytesVal[0] != 4 {
+		t.Fatalf("Result.Best mutation aliased OnAccept snapshot: %+v", acceptedSnapshots)
+	}
+
+	// 4. TargetScheduler.RecordTrial lazy cloning, worst-elite O(1) precheck tie-breaking,
+	//    duplicate-digest score updates, and >8 label stack-buffer spillover.
+	ts := NewTargetScheduler(TargetConfig{ArchiveK: 3})
+	tRng := rand.New(rand.NewPCG(42, 99))
+	makeBytesTape := func(tag byte, extraInts int) Tape {
+		payload := make([]byte, 256)
+		payload[0] = tag
+		evs := make([]ir.Event, 0, 1+extraInts)
+		meta := make([]EventMeta, 0, 1+extraInts)
+		evs = append(evs, ir.BytesEvent(payload))
+		meta = append(meta, BytesMeta(256, 256, nil))
+		for i := range extraInts {
+			evs = append(evs, ir.IntEvent(int64(i+1)))
+			meta = append(meta, IntMeta(0, 100, 0))
+		}
+		return Tape{Events: evs, Meta: meta}
+	}
+
+	t30 := makeBytesTape(1, 3) // len == 4, score +Inf (makes AcceptAnneal deterministic false on finite scores)
+	t20 := makeBytesTape(2, 3) // len == 4, score 20
+	t10 := makeBytesTape(3, 3) // len == 4, score 10
+	ts.RecordTrial(tRng, 100, 100, t30, map[string]float64{"m": math.Inf(1)})
+	ts.RecordTrial(tRng, 100, 100, t20, map[string]float64{"m": 20.0})
+	ts.RecordTrial(tRng, 100, 100, t10, map[string]float64{"m": 10.0})
+
+	// Duplicate digest with lower/equal score does not demote or duplicate.
+	ts.RecordTrial(tRng, 100, 100, t20, map[string]float64{"m": 15.0})
+	ts.RecordTrial(tRng, 100, 100, t20, map[string]float64{"m": 20.0})
+	// Duplicate digest with strictly higher score promotes t10 above t20 -> elites become (+Inf,len4), (25,len4), (20,len4).
+	ts.RecordTrial(tRng, 100, 100, t10, map[string]float64{"m": 25.0})
+	elites := ts.Elites("m")
+	if len(elites) != 3 || !math.IsInf(elites[0].Score, 1) || elites[1].Score != 25.0 || elites[2].Score != 20.0 {
+		t.Fatalf("duplicate-digest elite promotion mismatch: %+v", elites)
+	}
+
+	// Worse score (-1000 < 20), equal score + longer tape (20, len=5 > 4), and equal score + equal length (20, len=4)
+	// must all be rejected by the worst-elite precheck without entering elites, and repeated rejected trials
+	// (including exact tie on score and length) must perform 0 heap allocations.
+	tLow := makeBytesTape(4, 0)      // len == 1, score -1000
+	tTieLong := makeBytesTape(5, 4)  // len == 5 > 4, score 20
+	tTieEqual := makeBytesTape(6, 3) // len == 4 == 4, score 20
+	lowScores := map[string]float64{"m": -1000.0}
+	tieLongScores := map[string]float64{"m": 20.0}
+	tieEqScores := map[string]float64{"m": 20.0}
+	ts.RecordTrial(tRng, 100, 100, tLow, lowScores)
+	ts.RecordTrial(tRng, 100, 100, tTieLong, tieLongScores)
+	ts.RecordTrial(tRng, 100, 100, tTieEqual, tieEqScores)
+	if allocs := testing.AllocsPerRun(100, func() {
+		ts.RecordTrial(tRng, 100, 100, tLow, lowScores)
+		ts.RecordTrial(tRng, 100, 100, tTieLong, tieLongScores)
+		ts.RecordTrial(tRng, 100, 100, tTieEqual, tieEqScores)
+	}); allocs != 0 {
+		t.Fatalf("rejected worst-elite RecordTrial calls allocated %.2f objects/run, want 0", allocs)
+	}
+	elitesAfterRej := ts.Elites("m")
+	if len(elitesAfterRej) != 3 ||
+		elitesAfterRej[2].Score != 20.0 ||
+		elitesAfterRej[2].Tape.Events[0].BytesVal[0] != 2 {
+		t.Fatalf("worst-elite precheck accepted worse/tied-length candidate: tag=%d score=%v",
+			elitesAfterRej[2].Tape.Events[0].BytesVal[0], elitesAfterRej[2].Score)
+	}
+
+	// Equal score + strictly shorter tape (20, len=2 < 4) MUST displace worst elite (20, len=4).
+	tTieShort := makeBytesTape(7, 1) // len == 2 < 4, score 20
+	ts.RecordTrial(tRng, 100, 100, tTieShort, map[string]float64{"m": 20.0})
+	elitesShort := ts.Elites("m")
+	if elitesShort[2].Score != 20.0 || len(elitesShort[2].Tape.Events) != 2 || elitesShort[2].Tape.Events[0].BytesVal[0] != 7 {
+		t.Fatalf("shorter equal-score candidate failed to displace worst elite: len=%d tag=%d",
+			len(elitesShort[2].Tape.Events), elitesShort[2].Tape.Events[0].BytesVal[0])
+	}
+
+	// Strictly higher score with longer tape (22 > 20, len=6 > 2) MUST displace worst elite (20, len=2).
+	tHigherLong := makeBytesTape(8, 5) // len == 6, score 22
+	ts.RecordTrial(tRng, 100, 100, tHigherLong, map[string]float64{"m": 22.0})
+	elitesHigher := ts.Elites("m")
+	if elitesHigher[2].Score != 22.0 || elitesHigher[2].Tape.Events[0].BytesVal[0] != 8 {
+		t.Fatalf("higher-score candidate failed to displace worst elite: score=%v tag=%d",
+			elitesHigher[2].Score, elitesHigher[2].Tape.Events[0].BytesVal[0])
+	}
+
+	// >8 labels in one RecordTrial call exercises labelBuf spillover cleanly.
+	manyLabels := make(map[string]float64, 12)
+	for i := range 12 {
+		manyLabels[string(rune('a'+i))] = float64(i)
+	}
+	tsMany := NewTargetScheduler(TargetConfig{ArchiveK: 2})
+	tsMany.RecordTrial(tRng, 0, 10, tLow, manyLabels)
+	if len(tsMany.Labels()) != 12 {
+		t.Fatalf("tsMany.Labels() len = %d, want 12", len(tsMany.Labels()))
+	}
+
+	// Single-clone memoization in RecordTrial: an improving trial accepted into
+	// current and top-K elites across 4 pre-warmed labels performs exact 1
+	// tape.Clone() allocation rather than cloning per label or archive slot.
+	tsMemo := NewTargetScheduler(TargetConfig{ArchiveK: 2})
+	memoScores := map[string]float64{"a": 0, "b": 0, "c": 0, "d": 0}
+	var seq int64
+	var oneEv [1]ir.Event
+	recordImproving := func(base float64) {
+		seq++
+		oneEv[0] = ir.IntEvent(seq)
+		sc := base + float64(seq)
+		memoScores["a"] = sc
+		memoScores["b"] = sc
+		memoScores["c"] = sc
+		memoScores["d"] = sc
+		tsMemo.RecordTrial(tRng, 10, 100, Tape{Events: oneEv[:]}, memoScores)
+	}
+	for range 3 {
+		recordImproving(0)
+	}
+	if memoAllocs := testing.AllocsPerRun(20, func() {
+		recordImproving(1000)
+	}); memoAllocs != 1 {
+		t.Fatalf("improving multi-label RecordTrial allocated %.2f objects/run, want 1", memoAllocs)
+	}
+	wantTop := 1000 + float64(seq)
+	bestMemo := tsMemo.BestTargets()
+	for _, lbl := range []string{"a", "b", "c", "d"} {
+		el := tsMemo.Elites(lbl)
+		if bestMemo[lbl] != wantTop || len(el) != 2 || el[0].Score != wantTop || el[0].Tape.Events[0].IntVal != seq {
+			t.Fatalf("single-clone multi-label archive mismatch for %q: best=%v elites=%+v", lbl, bestMemo[lbl], el)
+		}
+	}
+}

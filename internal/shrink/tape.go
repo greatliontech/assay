@@ -546,11 +546,15 @@ func computeTapeMetrics(t Tape) tapeMetrics {
 }
 
 func computeTapeMetricsInto(t Tape, closeBuf []int, spanBuf []spanMetric) tapeMetrics {
+	closeAt, _ := indexSpanCloses(closeBuf, t.Events)
+	return computeTapeMetricsWithCloses(t, closeAt, spanBuf)
+}
+
+func computeTapeMetricsWithCloses(t Tape, closeAt []int, spanBuf []spanMetric) tapeMetrics {
 	n := len(t.Events)
 	if n == 0 {
 		return tapeMetrics{}
 	}
-	closeAt, _ := indexSpanCloses(closeBuf, t.Events)
 	var spans []spanMetric
 	if cap(spanBuf) >= n {
 		spans = spanBuf[:n]

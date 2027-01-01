@@ -1794,3 +1794,100 @@ func TestCompareSubtreesWithRefMetaStrictWeakOrderAndMetaLaws(t *testing.T) {
 		t.Fatalf("EvFloat64 snap-back did not continue bisection on trial 2: got %v < 8.0 expected", got)
 	}
 }
+
+func TestReplayCursorResetEquivalenceLaw(t *testing.T) {
+	largeBalanced := make([]ir.Event, 0, 160)
+	largeBalanced = append(largeBalanced, ir.PushSpanEvent(ir.SpanCollection, ""), ir.IntEvent(36))
+	for i := range 36 {
+		largeBalanced = append(largeBalanced,
+			ir.PushSpanEvent(ir.SpanAction, ""),
+			ir.ChoiceEvent(uint64(i%3)),
+			ir.PushSpanEvent(ir.SpanBranch, "0"),
+			ir.IntEvent(int64(i*7-50)),
+			ir.PopSpanEvent(),
+			ir.PopSpanEvent(),
+		)
+	}
+	largeBalanced = append(largeBalanced, ir.PopSpanEvent())
+
+	corpus := [][]ir.Event{
+		nil,
+		{},
+		{ir.PopSpanEvent()},
+		{ir.PushSpanEvent(ir.SpanDraw, "a"), ir.PopSpanEvent(), ir.PopSpanEvent()},
+		{
+			ir.PushSpanEvent(ir.SpanDraw, "x"),
+			ir.IntEvent(42),
+			ir.UintEvent(99),
+			ir.BoolEvent(true),
+			ir.BytesEvent([]byte("abc")),
+			ir.RunesEvent("αβ"),
+			ir.PopSpanEvent(),
+		},
+		{
+			ir.PushSpanEvent(ir.SpanDraw, "openPrefix"),
+			ir.IntEvent(17),
+			ir.PushSpanEvent(ir.SpanBranch, "1"),
+			ir.BoolEvent(true),
+		},
+		largeBalanced,
+	}
+
+	exerciseCursor := func(c *ReplayCursor, leaveUnpopped bool) string {
+		var out []byte
+		appendBool := func(b bool) {
+			if b {
+				out = append(out, '1')
+			} else {
+				out = append(out, '0')
+			}
+		}
+		appendBool(c.IsActive())
+		c.EnterSpan(ir.SpanDraw, "x")
+		appendBool(c.IsActive())
+		vInt := c.Int(-100, 100, 0)
+		vUint := c.Uint(0, 200, 0)
+		vBool := c.Bool()
+		vBytes := c.Bytes(0, 8, ir.FullByteAlphabet())
+		vRunes := c.Runes(0, 8, ir.UTF8Alphabet())
+		c.PopSpan()
+
+		c.EnterSpan(ir.SpanCollection, "")
+		n := c.Int(0, 64, 0)
+		op0, ok0, has0 := c.PeekNextActionOp()
+		skip0 := c.SkipNextActionSpan()
+		op1, ok1, has1 := c.PeekNextActionOp()
+		appendBool(ok0)
+		appendBool(has0)
+		appendBool(skip0)
+		appendBool(ok1)
+		appendBool(has1)
+		if !leaveUnpopped {
+			c.PopSpan()
+		} else {
+			// Leave deep nested frames on c.stack so the next Reset must clear them.
+			for range 20 {
+				c.EnterSpan(ir.SpanDraw, "unpopped")
+			}
+		}
+		out = append(out, byte(vInt), byte(vUint), byte(n), byte(op0), byte(op1))
+		appendBool(vBool)
+		out = append(out, vBytes...)
+		out = append(out, vRunes...)
+		return string(out)
+	}
+
+	var reused ReplayCursor
+	order := []int{4, 6, 2, 0, 5, 3, 6, 1, 4, 2, 6, 4}
+	for step, idx := range order {
+		evs := corpus[idx]
+		fresh := NewReplayCursor(evs)
+		reused.Reset(evs)
+		gotReuse := exerciseCursor(&reused, step%2 == 0)
+		gotFresh := exerciseCursor(fresh, false)
+		if gotReuse != gotFresh {
+			t.Fatalf("step %d (corpus %d): ReplayCursor.Reset trace %x != NewReplayCursor %x",
+				step, idx, gotReuse, gotFresh)
+		}
+	}
+}

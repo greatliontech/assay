@@ -91,7 +91,16 @@ type shrinkState struct {
 	lastSnapBack       bool
 	discarded          bool
 	discardTaint       string
+	indexValid         bool
+	hasPermSlice       bool
+	bestMetrics        tapeMetrics
 	spanEnds           []int
+	ownedSelEnd        []int
+	bestSpanScratch    []spanMetric
+	candCloseScratch   []int
+	candSpanScratch    []spanMetric
+	candEventsScratch  []ir.Event
+	hasher             ir.TapeHasher
 	budget             int
 	used               int
 	visited            map[[sha256.Size]byte]EvalResult
@@ -129,26 +138,26 @@ func shrinkWithObserver(initial Tape, cfg Config, eval func(Tape) EvalResult, on
 			DiscardTaint: initTaint,
 		}
 	}
-	dig := best.Digest()
 	st := &shrinkState{
 		best:         best,
-		bestDigest:   dig,
 		discarded:    initDisc,
 		discardTaint: initTaint,
 		budget:       cfg.Budget,
-		visited: map[[sha256.Size]byte]EvalResult{
-			dig: {
-				Accepted:     true,
-				Recorded:     best.Clone(),
-				Discarded:    initDisc,
-				DiscardTaint: initTaint,
-			},
-		},
-		acceptedIncumbents: map[[sha256.Size]byte]struct{}{dig: {}},
-		eval:               eval,
-		onAccept:           cfg.OnAccept,
-		onCommit:           onCommit,
+		eval:         eval,
+		onAccept:     cfg.OnAccept,
+		onCommit:     onCommit,
 	}
+	dig := st.hasher.Sum(best.Events)
+	st.bestDigest = dig
+	st.visited = map[[sha256.Size]byte]EvalResult{
+		dig: {
+			Accepted:     true,
+			Discarded:    initDisc,
+			DiscardTaint: initTaint,
+		},
+	}
+	st.acceptedIncumbents = map[[sha256.Size]byte]struct{}{dig: {}}
+	st.syncBestIndex()
 
 	for st.used < st.budget {
 		// Tier 1: Coarse structural, control, and whole-span target-reset fixpoint loop.
@@ -194,7 +203,7 @@ func shrinkWithObserver(initial Tape, cfg Config, eval func(Tape) EvalResult, on
 		}
 	}
 	return Result{
-		Best:         st.best.Clone(),
+		Best:         st.best,
 		Trials:       st.used,
 		Discarded:    st.discarded,
 		DiscardTaint: st.discardTaint,
@@ -221,10 +230,11 @@ func (s *shrinkState) acceptDiscardState(res EvalResult) bool {
 // any non-discarded candidate.
 func (s *shrinkState) tryCandKind(cand Tape, kind proposalKind) bool {
 	s.lastSnapBack = false
-	if compareShrinkTapes(cand, s.best) >= 0 {
+	candM := s.computeCandMetrics(cand)
+	if s.compareWithBest(cand, candM) >= 0 {
 		return false
 	}
-	dig := ir.TapeDigest(cand.Events)
+	dig := s.hasher.Sum(cand.Events)
 	res, cached := s.visited[dig]
 	if !cached {
 		if s.used >= s.budget {
@@ -247,7 +257,7 @@ func (s *shrinkState) tryCandKind(cand Tape, kind proposalKind) bool {
 			res.Realized = nil
 			s.visited[dig] = res
 			if len(realEvents) > 0 {
-				realDig := ir.TapeDigest(realEvents)
+				realDig := s.hasher.Sum(realEvents)
 				if _, exists := s.visited[realDig]; !exists {
 					s.visited[realDig] = EvalResult{}
 				}
@@ -259,39 +269,39 @@ func (s *shrinkState) tryCandKind(cand Tape, kind proposalKind) bool {
 		return false
 	}
 	hasRecorded := res.Recorded.Events != nil || res.Recorded.Meta != nil
-	var next Tape
+	rawNext := cand
+	recDig := dig
+	nextM := candM
 	if hasRecorded {
-		next = res.Recorded.Clone()
-	} else {
-		next = cand.Clone()
+		rawNext = res.Recorded
+		recDig = s.hasher.Sum(rawNext.Events)
 	}
-	recDig := ir.TapeDigest(next.Events)
 	if _, seen := s.acceptedIncumbents[recDig]; seen {
 		s.lastSnapBack = recDig == s.bestDigest
 		return false
 	}
-	if hasRecorded && compareShrinkTapes(next, s.best) >= 0 {
-		return false
+	if hasRecorded {
+		nextM = s.computeCandMetrics(rawNext)
+		if s.compareWithBest(rawNext, nextM) >= 0 {
+			return false
+		}
 	}
 	diverged := recDig != dig
 	switch kind {
 	case propRecursiveLift:
-		var closePrev, closeNext [32]int
-		var spansPrev, spansNext [32]spanMetric
-		prevM := computeTapeMetricsInto(s.best, closePrev[:0], spansPrev[:0])
-		nextM := computeTapeMetricsInto(next, closeNext[:0], spansNext[:0])
-		if nextM.recCount >= prevM.recCount || nextM.logicalComp > prevM.logicalComp {
+		if nextM.recCount >= s.bestMetrics.recCount || nextM.logicalComp > s.bestMetrics.logicalComp {
 			return false
 		}
 	case propOpenColSubset:
-		if len(next.Events) >= len(s.best.Events) {
+		if len(rawNext.Events) >= len(s.best.Events) {
 			return false
 		}
 	case propOpenColLen:
-		if diverged && len(next.Events) >= len(s.best.Events) {
+		if diverged && len(rawNext.Events) >= len(s.best.Events) {
 			return false
 		}
 	}
+	next := rawNext.Clone()
 	prevBest := s.best
 	prevDisc := s.discarded
 	prevTaint := s.discardTaint
@@ -303,7 +313,8 @@ func (s *shrinkState) tryCandKind(cand Tape, kind proposalKind) bool {
 	s.acceptedIncumbents[recDig] = struct{}{}
 	s.best = next
 	s.bestDigest = recDig
-	s.spanEnds = nil
+	s.indexValid = false
+	s.syncBestIndex()
 	s.discarded = nextDisc
 	s.discardTaint = nextTaint
 	if s.onAccept != nil {
@@ -326,14 +337,94 @@ func (s *shrinkState) tryCandKind(cand Tape, kind proposalKind) bool {
 	return true
 }
 
-// getSpanEnds returns cached matching EvPopSpan indices for s.best.Events,
-// recomputing them lazily after an accepted incumbent commit invalidates
-// s.spanEnds.
-func (s *shrinkState) getSpanEnds() []int {
-	if s.spanEnds == nil {
-		s.spanEnds = closedSpanEnds(s.best.Events)
+func (s *shrinkState) closedOrOpenEnd(p, n int) int {
+	if endIdx := s.spanEnds[p]; endIdx > 0 {
+		return endIdx
 	}
+	return n - 1
+}
+
+// syncBestIndex caches matching EvPopSpan indices, four-tier tapeMetrics,
+// O(1) enclosing selection-span boundaries, and SpanPermSlice presence for
+// s.best in one forward pass, reusing backing arrays across incumbent commits.
+func (s *shrinkState) syncBestIndex() {
+	if s.indexValid {
+		return
+	}
+	evs := s.best.Events
+	n := len(evs)
+	s.spanEnds, _ = indexSpanCloses(s.spanEnds, evs)
+	s.bestMetrics = computeTapeMetricsWithCloses(s.best, s.spanEnds, s.bestSpanScratch)
+	s.bestSpanScratch = s.bestMetrics.spans
+	if cap(s.ownedSelEnd) >= n {
+		s.ownedSelEnd = s.ownedSelEnd[:n]
+	} else {
+		s.ownedSelEnd = make([]int, n)
+	}
+	hasPerm := false
+	activeSelEnd := -1
+	for i := range n {
+		ev := evs[i]
+		if ev.Kind == ir.EvPushSpan {
+			isSel := false
+			if ev.SpanKind == ir.SpanPermSlice {
+				if _, _, _, ok := s.best.MetaAt(i).PermSliceBounds(); ok {
+					hasPerm = true
+					isSel = true
+				}
+			} else {
+				_, isSel = subslicePushPoolLen(s.best, i)
+			}
+			if isSel && i > activeSelEnd {
+				activeSelEnd = s.closedOrOpenEnd(i, n)
+			}
+		}
+		if i <= activeSelEnd {
+			s.ownedSelEnd[i] = activeSelEnd
+		} else {
+			s.ownedSelEnd[i] = -1
+		}
+	}
+	s.hasPermSlice = hasPerm
+	s.indexValid = true
+}
+
+func (s *shrinkState) computeCandMetrics(t Tape) tapeMetrics {
+	closeAt, _ := indexSpanCloses(s.candCloseScratch, t.Events)
+	s.candCloseScratch = closeAt
+	m := computeTapeMetricsWithCloses(t, closeAt, s.candSpanScratch)
+	s.candSpanScratch = m.spans
+	return m
+}
+
+func (s *shrinkState) compareWithBest(cand Tape, candM tapeMetrics) int {
+	s.syncBestIndex()
+	return compareTapeMetricsAndEvents(cand, s.best, candM, s.bestMetrics, s.best.MetaAt)
+}
+
+// getSpanEnds returns cached matching EvPopSpan indices for s.best.Events.
+func (s *shrinkState) getSpanEnds() []int {
+	s.syncBestIndex()
 	return s.spanEnds
+}
+
+// scratchCandFromBest prepares a candidate view over s.best whose Events slice
+// reuses s.candEventsScratch and whose Meta aliases s.best.Meta. Callers may
+// overwrite Event slots on the returned Tape (without mutating inner BytesVal
+// slices in place) and pass it directly to tryCand or tryCandKind, which
+// deep-clones before invoking s.eval, committing s.best, or notifying observers.
+func (s *shrinkState) scratchCandFromBest() Tape {
+	n := len(s.best.Events)
+	if cap(s.candEventsScratch) >= n {
+		s.candEventsScratch = s.candEventsScratch[:n]
+	} else {
+		s.candEventsScratch = make([]ir.Event, n)
+	}
+	copy(s.candEventsScratch, s.best.Events)
+	return Tape{
+		Events: s.candEventsScratch,
+		Meta:   s.best.Meta,
+	}
 }
 
 // proposeScalarGroup validates that buildEv(idx) is domain-legal and strictly
@@ -347,7 +438,7 @@ func (s *shrinkState) proposeScalarGroupKind(group []int, kind ir.EventKind, pro
 	if !s.allKind(group, kind) {
 		return false
 	}
-	cand := s.best.Clone()
+	cand := s.scratchCandFromBest()
 	for _, idx := range group {
 		evCand, ok := buildEv(idx)
 		if !ok || compareEvents(evCand, s.best.Events[idx], s.best.MetaAt(idx)) >= 0 {
@@ -395,20 +486,31 @@ func enclosingPermSliceDigitMax(t Tape, idx int) (int64, bool) {
 	return int64(permN - 1 - dIdx), true
 }
 
-func intDomain(t Tape, idx int) (minV, maxV, tgt int64) {
+func intDomainWithPermCheck(t Tape, idx int, checkPermSlice bool) (minV, maxV, tgt int64) {
 	mn, mx, tg, okMeta := intMetaBounds(t.MetaAt(idx))
 	if !okMeta {
 		mn, mx, tg = math.MinInt64, math.MaxInt64, 0
 	}
-	if maxD, okPerm := enclosingPermSliceDigitMax(t, idx); okPerm {
-		lo := max(int64(0), mn)
-		hi := min(maxD, mx)
-		if lo > hi {
-			lo, hi = 0, maxD
+	if checkPermSlice {
+		if maxD, okPerm := enclosingPermSliceDigitMax(t, idx); okPerm {
+			lo := max(int64(0), mn)
+			hi := min(maxD, mx)
+			if lo > hi {
+				lo, hi = 0, maxD
+			}
+			return lo, hi, clampInt64(tg, lo, hi)
 		}
-		return lo, hi, clampInt64(tg, lo, hi)
 	}
 	return mn, mx, tg
+}
+
+func intDomain(t Tape, idx int) (minV, maxV, tgt int64) {
+	return intDomainWithPermCheck(t, idx, true)
+}
+
+func (s *shrinkState) bestIntDomain(idx int) (minV, maxV, tgt int64) {
+	s.syncBestIndex()
+	return intDomainWithPermCheck(s.best, idx, s.hasPermSlice)
 }
 
 func uintDomain(t Tape, idx int) (minV, maxV, tgt uint64) {
@@ -677,14 +779,6 @@ func indexSpanCloses(dst []int, events []ir.Event) (closeAt []int, balanced bool
 	return closeAt, balanced
 }
 
-// closedSpanEnds computes matching EvPopSpan indices for every closed
-// EvPushSpan in one O(N) stack pass. Unclosed or non-PushSpan indices remain 0
-// (since a matching EvPopSpan always has index > openIdx >= 0).
-func closedSpanEnds(events []ir.Event) []int {
-	ends, _ := indexSpanCloses(nil, events)
-	return ends
-}
-
 func isStructuralLenEvent(t Tape, i int) bool {
 	if i <= 0 || t.Events[i].Kind != ir.EvInt || t.Events[i-1].Kind != ir.EvPushSpan {
 		return false
@@ -765,19 +859,16 @@ func (s *shrinkState) ownedSelectionEndAt(p int) (int, bool) {
 	if !isOwnedSelectionPush(s.best, p) {
 		return 0, false
 	}
-	if endIdx := s.getSpanEnds()[p]; endIdx > 0 {
-		return endIdx, true
-	}
-	return len(s.best.Events) - 1, true
+	s.syncBestIndex()
+	return s.closedOrOpenEnd(p, len(s.best.Events)), true
 }
 
 func (s *shrinkState) enclosingOwnedSelectionEnd(idx int) (int, bool) {
-	for p := 0; p <= idx; p++ {
-		if skipTo, ok := s.ownedSelectionEndAt(p); ok && idx <= skipTo {
-			return skipTo, true
-		}
+	s.syncBestIndex()
+	if idx < 0 || idx >= len(s.ownedSelEnd) || s.ownedSelEnd[idx] < 0 {
+		return 0, false
 	}
-	return 0, false
+	return s.ownedSelEnd[idx], true
 }
 
 // runeShrinkOrder defines a strict monotonic rank toward alpha.Target() for

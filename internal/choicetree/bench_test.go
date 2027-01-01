@@ -31,7 +31,6 @@ func BenchmarkIntervalSetInsert50kNonAdjacent(b *testing.B) {
 		vals[i] = rng.Uint64() &^ 1
 	}
 	b.ReportAllocs()
-	b.ResetTimer()
 	var sink int
 	for b.Loop() {
 		var is IntervalSet
@@ -54,7 +53,6 @@ func BenchmarkIntervalSetStep50k(b *testing.B) {
 		is.Add(v)
 	}
 	b.ReportAllocs()
-	b.ResetTimer()
 	var sink uint64
 	for i := 0; b.Loop(); i++ {
 		v, _ := is.NearestUnexhausted(vals[i%n], 0, math.MaxUint64)
@@ -95,10 +93,12 @@ func benchmarkWalk(b *testing.B, depth int) {
 }
 
 func BenchmarkChoiceTreeExhaust1000(b *testing.B) {
+	pcg := rand.NewPCG(7, 8)
+	rng := rand.New(pcg)
 	b.ReportAllocs()
 	for b.Loop() {
+		pcg.Seed(7, 8)
 		tree := NewTree()
-		rng := rand.New(rand.NewPCG(7, 8))
 		for trial := 0; !tree.Exhausted(); trial++ {
 			w := tree.StartTrial(rng, trial, 0, true)
 			_, _ = w.ChooseUint(0, 999, 0, DistUniform)
@@ -123,6 +123,115 @@ func BenchmarkChooseBytesDigestKey(b *testing.B) {
 		w.Commit()
 		trial++
 	}
+}
+
+func BenchmarkChooseRunes(b *testing.B) {
+	cases := []struct {
+		name  string
+		alpha ir.RuneAlphabet
+	}{
+		{"ASCII", ir.ASCIIAlphabet()},
+		{"AdversarialUTF8", ir.AdversarialUTF8Alphabet()},
+	}
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			rng := rand.New(rand.NewPCG(31, 41))
+			tree := NewTree()
+			trial := 0
+			b.ReportAllocs()
+			var sink int
+			for b.Loop() {
+				if trial >= 1024 {
+					tree = NewTree()
+					trial = 0
+				}
+				w := tree.StartTrial(rng, trial, 256, false)
+				s, err := w.ChooseRunes(0, 16, LenSmall, tc.alpha)
+				if err != nil {
+					b.Fatalf("ChooseRunes failed: %v", err)
+				}
+				sink ^= len(s)
+				w.Commit()
+				trial++
+			}
+			runtime.KeepAlive(sink)
+		})
+	}
+}
+
+func BenchmarkChooseFloatRank(b *testing.B) {
+	flags := ir.FloatSubnormal
+	minR, maxR, ok := ir.Float64RangeBounds(-1e6, 1e6, flags)
+	if !ok {
+		b.Fatal("Float64RangeBounds failed")
+	}
+	for _, tc := range []struct {
+		name string
+		dist NumDist
+	}{
+		{"Biased", DistBiased},
+		{"Uniform", DistUniform},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			rng := rand.New(rand.NewPCG(51, 61))
+			tree := NewTree()
+			trial := 0
+			b.ReportAllocs()
+			var sink uint64
+			for b.Loop() {
+				if trial >= 2000 {
+					tree = NewTree()
+					trial = 0
+				}
+				w := tree.StartTrial(rng, trial, 500, false)
+				for range 8 {
+					rk, err := w.ChooseFloatRank(64, flags, minR, maxR, tc.dist)
+					if err != nil {
+						b.Fatalf("ChooseFloatRank failed: %v", err)
+					}
+					sink ^= rk
+				}
+				w.Commit()
+				trial++
+			}
+			runtime.KeepAlive(sink)
+		})
+	}
+}
+
+func BenchmarkFilterMarkRewindReject(b *testing.B) {
+	pcg := rand.NewPCG(71, 81)
+	rng := rand.New(pcg)
+	b.ReportAllocs()
+	var sink int64
+	tree := NewTree()
+	trial := 0
+	for b.Loop() {
+		if trial >= 24 {
+			pcg.Seed(71, 81)
+			tree = NewTree()
+			trial = 0
+		}
+		w := tree.StartTrial(rng, trial, 6, false)
+		for {
+			m := w.Mark()
+			v, err := w.ChooseInt(0, 63, 0, DistUniform)
+			if err != nil {
+				b.Fatalf("ChooseInt failed: %v", err)
+			}
+			if v&1 == 0 {
+				sink ^= v
+				break
+			}
+			if w.RewindReject(m) {
+				w.Abort()
+				break
+			}
+		}
+		w.Commit()
+		trial++
+	}
+	runtime.KeepAlive(sink)
 }
 
 func BenchmarkChoiceTreeRecursiveDepthBias(b *testing.B) {
