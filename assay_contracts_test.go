@@ -1675,12 +1675,12 @@ func auditAssayAndLawStaticSurfaces(stdImp types.Importer, checkedProd map[strin
 	slices.Sort(wantAssayExports)
 
 	wantLawExports := []string{
-		"Associative", "Bijection", "BijectionCanonical", "BijectionRoundTrip", "BytesEqual", "Canonical", "Codec", "Commutative",
+		"AllDiff", "Associative", "Bijection", "BijectionCanonical", "BijectionRoundTrip", "BytesEqual", "Canonical", "Codec", "Commutative",
 		"DecodeNoPanic", "Diff", "Differential", "DifferentialErr", "Equal", "Equaler",
 		"ErrAs", "ErrClass", "ErrDiff", "ErrIs", "ErrPresence", "ErrTarget", "Fault",
 		"Idempotent", "JoinSemilattice", "MapDiff", "MapsEqual", "OrderPreserving", "PrefixCodec", "PrefixFree",
 		"Pure", "Pure2", "PureErr", "PureFault", "PureFaultFn",
-		"RoundTrip", "SingleFault", "SliceDiff", "SlicesEqual", "TotalOrder", "TrailingGarbageRefused",
+		"RoundTrip", "SingleFault", "SliceDiff", "SlicesEqual", "TargetAs", "TotalOrder", "TrailingGarbageRefused",
 		"TruncatedRefused",
 	}
 	slices.Sort(wantLawExports)

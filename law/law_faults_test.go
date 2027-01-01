@@ -120,6 +120,13 @@ func TestLawConstructorNilPanicPreconditionMatrix(t *testing.T) {
 	})
 	goodFault := law.PureFault("negative", wantErr, func(int) int { return -1 })
 	goodFaults := []law.Fault[int, error]{goodFault}
+	errExtra := errors.New("extra fault target")
+	goodCoordDiff := func(got, want *testCoordErr) string {
+		return law.Equal[testCoordErr]()(*got, *want)
+	}
+	goodCodedTargetDiff := func(got, want codedTargetErr) string {
+		return law.Equal[int]()(got.code(), want.code())
+	}
 
 	// 1. Grouped (gen, Codec) constructors sharing identical nil preconditions.
 	for _, cc := range []struct {
@@ -176,8 +183,56 @@ func TestLawConstructorNilPanicPreconditionMatrix(t *testing.T) {
 	}{
 		{"SliceDiff(nil)", func() { law.SliceDiff[int](nil) }, "SliceDiff requires non-nil Diff"},
 		{"MapDiff(nil)", func() { law.MapDiff[string, int](nil) }, "MapDiff requires non-nil Diff"},
+		{"AllDiff()", func() { law.AllDiff[int]() }, "AllDiff requires at least one Diff"},
+		{"AllDiff(nil)", func() { law.AllDiff[int](nil) }, "AllDiff requires non-nil Diff"},
+		{"AllDiff(intDiff, nil)", func() { law.AllDiff(intDiff, nil) }, "AllDiff requires non-nil Diff"},
 		{"ErrIs(nil)", func() { law.ErrIs(nil) }, "ErrIs requires non-nil sentinel targets"},
 		{"ErrIs(wantErr, nil)", func() { law.ErrIs(wantErr, nil) }, "ErrIs requires non-nil sentinel targets"},
+		{"TargetAs(want, nil)", func() { law.TargetAs(&testCoordErr{Kind: "k"}, nil) }, "TargetAs requires non-nil Diff"},
+		{"TargetAs(nilPtr, nil) checks Diff first", func() { law.TargetAs((*testCoordErr)(nil), nil) }, "TargetAs requires non-nil Diff"},
+		{"TargetAs((*testCoordErr)(nil), diff)", func() {
+			law.TargetAs((*testCoordErr)(nil), goodCoordDiff)
+		}, "TargetAs requires non-nil want target"},
+		{"TargetAs[codedTargetErr](nil, diff)", func() {
+			law.TargetAs[codedTargetErr](nil, goodCodedTargetDiff)
+		}, "TargetAs requires non-nil want target"},
+		{"TargetAs[codedTargetErr]((*ptrCodedTargetErr)(nil), diff)", func() {
+			law.TargetAs[codedTargetErr]((*ptrCodedTargetErr)(nil), goodCodedTargetDiff)
+		}, "TargetAs requires non-nil want target"},
+		{"TargetAs[error](nil, diff)", func() {
+			law.TargetAs[error](nil, errDiff)
+		}, "TargetAs requires non-nil want target"},
+		{"TargetAs[error]((*testCoordErr)(nil), diff)", func() {
+			law.TargetAs[error]((*testCoordErr)(nil), errDiff)
+		}, "TargetAs requires non-nil want target"},
+		{"TargetAs[chanTargetErr](nil, diff)", func() {
+			law.TargetAs[chanTargetErr](nil, law.Equal[chanTargetErr]())
+		}, "TargetAs requires non-nil want target"},
+		{"TargetAs[funcTargetErr](nil, diff)", func() {
+			law.TargetAs[funcTargetErr](nil, func(_, _ funcTargetErr) string { return "" })
+		}, "TargetAs requires non-nil want target"},
+		{"TargetAs[mapTargetErr](nil, diff)", func() {
+			law.TargetAs[mapTargetErr](nil, func(g, w mapTargetErr) string {
+				return law.MapsEqual[string, string]()(g, w)
+			})
+		}, "TargetAs requires non-nil want target"},
+		{"TargetAs[sliceTargetErr](nil, diff)", func() {
+			law.TargetAs[sliceTargetErr](nil, func(g, w sliceTargetErr) string {
+				return law.SlicesEqual[string]()(g, w)
+			})
+		}, "TargetAs requires non-nil want target"},
+		{"TargetAs[codedTargetErr](chanTargetErr(nil), diff)", func() {
+			law.TargetAs[codedTargetErr](chanTargetErr(nil), goodCodedTargetDiff)
+		}, "TargetAs requires non-nil want target"},
+		{"TargetAs[codedTargetErr](funcTargetErr(nil), diff)", func() {
+			law.TargetAs[codedTargetErr](funcTargetErr(nil), goodCodedTargetDiff)
+		}, "TargetAs requires non-nil want target"},
+		{"TargetAs[codedTargetErr](mapTargetErr(nil), diff)", func() {
+			law.TargetAs[codedTargetErr](mapTargetErr(nil), goodCodedTargetDiff)
+		}, "TargetAs requires non-nil want target"},
+		{"TargetAs[codedTargetErr](sliceTargetErr(nil), diff)", func() {
+			law.TargetAs[codedTargetErr](sliceTargetErr(nil), goodCodedTargetDiff)
+		}, "TargetAs requires non-nil want target"},
 		{"ErrAs(nil)", func() { law.ErrAs[*codedErr](nil) }, "ErrAs requires non-nil Diff"},
 		{"ErrClass(nil)", func() { law.ErrClass[int](nil) }, "ErrClass requires non-nil classify"},
 		{"Pure(nil)", func() { law.Pure[int, int](nil) }, "Pure requires non-nil fn callback"},
@@ -270,13 +325,57 @@ func TestLawConstructorNilPanicPreconditionMatrix(t *testing.T) {
 			law.SingleFault(intGen, goodEvalErr, nil, errDiff, []law.Fault[int, error]{goodFault, {Name: "missing-apply", Want: wantErr}})
 		}, "SingleFault requires non-nil Fault.Apply"},
 
-		// Baseline-distinctness panics when diff(f.Want, clean) == "" across R = error, []string, bool, and custom diff.
+		// Baseline-distinctness panics when diff(clean, f.Want) == "" across R = error, []string, bool, directional ErrTarget, and custom diff.
 		{"SingleFault nil error Want matches nil clean", func() {
 			law.SingleFault(intGen, goodEvalErr, nil, errDiff, []law.Fault[int, error]{goodFault, {Name: "nil-want", Apply: goodFault.Apply, Want: nil}})
 		}, "SingleFault Fault.Want matches clean baseline: nil-want"},
 		{"SingleFault non-nil error Want matches identical clean", func() {
 			law.SingleFault(intGen, goodEvalErr, wantErr, law.ErrIs(wantErr), []law.Fault[int, error]{{Name: "same-err-want", Apply: goodFault.Apply, Want: wantErr}})
 		}, "SingleFault Fault.Want matches clean baseline: same-err-want"},
+		{"SingleFault directional ErrTarget Want == clean panics", func() {
+			law.SingleFault(intGen, goodEvalErr, wantErr, law.ErrTarget(), []law.Fault[int, error]{{Name: "same-target-want", Apply: goodFault.Apply, Want: wantErr}})
+		}, "SingleFault Fault.Want matches clean baseline: same-target-want"},
+		{"SingleFault directional ErrTarget looser Want satisfied by joined clean panics", func() {
+			law.SingleFault(intGen, goodEvalErr, errors.Join(wantErr, errExtra), law.ErrTarget(), []law.Fault[int, error]{{Name: "looser-target-want", Apply: goodFault.Apply, Want: wantErr}})
+		}, "SingleFault Fault.Want matches clean baseline: looser-target-want"},
+		{"SingleFault directional ErrTarget TargetAs satisfied by clean panics", func() {
+			var baseCoord error = &testCoordErr{Kind: "base", Path: "/p", Offset: 1}
+			law.SingleFault(intGen, goodEvalErr, baseCoord, law.ErrTarget(), []law.Fault[int, error]{
+				{Name: "targetas-matches-clean", Apply: goodFault.Apply, Want: law.TargetAs(&testCoordErr{Kind: "base", Path: "/p", Offset: 1}, goodCoordDiff)},
+			})
+		}, "SingleFault Fault.Want matches clean baseline: targetas-matches-clean"},
+		{"SingleFault clean TargetAs satisfies matching TargetAs Want panics", func() {
+			cleanDesc := law.TargetAs(&testCoordErr{Kind: "base", Path: "/p", Offset: 1}, goodCoordDiff)
+			wantDesc := law.TargetAs(&testCoordErr{Kind: "base", Path: "/p", Offset: 1}, goodCoordDiff)
+			law.SingleFault(intGen, goodEvalErr, cleanDesc, law.ErrTarget(), []law.Fault[int, error]{
+				{Name: "clean-targetas-matches-targetas", Apply: goodFault.Apply, Want: wantDesc},
+			})
+		}, "SingleFault Fault.Want matches clean baseline: clean-targetas-matches-targetas"},
+		{"SingleFault clean TargetAs satisfies looser wrapped sentinel Want panics", func() {
+			cycTagEq := func(got, want *cyclicTargetErr) string {
+				return law.Equal[string]()(got.Tag, want.Tag)
+			}
+			cleanDesc := law.TargetAs(&cyclicTargetErr{Tag: "base", Next: wantErr}, cycTagEq)
+			law.SingleFault(intGen, goodEvalErr, cleanDesc, law.ErrTarget(), []law.Fault[int, error]{
+				{Name: "clean-targetas-looser-sentinel", Apply: goodFault.Apply, Want: wantErr},
+			})
+		}, "SingleFault Fault.Want matches clean baseline: clean-targetas-looser-sentinel"},
+		{"SingleFault joined clean TargetAs satisfies matching TargetAs Want panics", func() {
+			cleanJoin := errors.Join(errExtra, law.TargetAs(&testCoordErr{Kind: "base", Path: "/p", Offset: 1}, goodCoordDiff))
+			wantDesc := law.TargetAs(&testCoordErr{Kind: "base", Path: "/p", Offset: 1}, goodCoordDiff)
+			law.SingleFault(intGen, goodEvalErr, cleanJoin, law.ErrTarget(), []law.Fault[int, error]{
+				{Name: "joined-clean-targetas-matches-targetas", Apply: goodFault.Apply, Want: wantDesc},
+			})
+		}, "SingleFault Fault.Want matches clean baseline: joined-clean-targetas-matches-targetas"},
+		{"SingleFault joined clean TargetAs satisfies looser wrapped sentinel Want panics", func() {
+			cycTagEq := func(got, want *cyclicTargetErr) string {
+				return law.Equal[string]()(got.Tag, want.Tag)
+			}
+			cleanJoin := errors.Join(errExtra, law.TargetAs(&cyclicTargetErr{Tag: "base", Next: wantErr}, cycTagEq))
+			law.SingleFault(intGen, goodEvalErr, cleanJoin, law.ErrTarget(), []law.Fault[int, error]{
+				{Name: "joined-clean-targetas-looser-sentinel", Apply: goodFault.Apply, Want: wantErr},
+			})
+		}, "SingleFault Fault.Want matches clean baseline: joined-clean-targetas-looser-sentinel"},
 		{"SingleFault empty []string Want matches nil clean under SlicesEqual", func() {
 			law.SingleFault(intGen, law.Pure(func(int) []string { return nil }), nil, law.SlicesEqual[string](),
 				[]law.Fault[int, []string]{{Name: "empty-slice-want", Apply: goodFault.Apply, Want: []string{}}})
@@ -326,6 +425,20 @@ func TestLawConstructorNilPanicPreconditionMatrix(t *testing.T) {
 	})
 	if dynProp == nil {
 		t.Fatalf("SingleFault returned nil property for dynamic PureFaultFn arm")
+	}
+
+	// Paired positive construction controls: zero-value value-struct TargetAs and
+	// directional SingleFault with clean = wantErr and f.Want = errors.Join(wantErr, errExtra)
+	// succeed at construction without panicking.
+	if law.TargetAs(valCoordErr{}, law.Equal[valCoordErr]()) == nil ||
+		law.TargetAs[error](valCoordErr{}, errDiff) == nil {
+		t.Fatalf("TargetAs returned nil target descriptor for zero-value valCoordErr")
+	}
+	refinementProp := law.SingleFault(intGen, goodEvalErr, wantErr, law.ErrTarget(), []law.Fault[int, error]{
+		law.PureFault("stricter-joined-target", errors.Join(wantErr, errExtra), func(v int) int { return -v }),
+	})
+	if refinementProp == nil {
+		t.Fatalf("SingleFault returned nil property for directional target refinement")
 	}
 }
 

@@ -219,6 +219,101 @@ func ExampleMapDiff() {
 	// true true true
 }
 
+func ExampleAllDiff() {
+	nameDiff := func(got, want exampleSpan) string {
+		if got.name == want.name {
+			return ""
+		}
+		return fmt.Sprintf("name: got %q, want %q", got.name, want.name)
+	}
+	tagsDiff := func(got, want exampleSpan) string {
+		return law.SlicesEqual[string]()(got.tags, want.tags)
+	}
+	diff := law.AllDiff(nameDiff, tagsDiff)
+
+	okMatch := diff(
+		exampleSpan{name: "auth", tags: []string{"v1"}},
+		exampleSpan{name: "auth", tags: []string{"v1"}},
+	) == ""
+	firstMis := diff(
+		exampleSpan{name: "db", tags: []string{"ro"}},
+		exampleSpan{name: "auth", tags: []string{"rw"}},
+	)
+	secondMis := diff(
+		exampleSpan{name: "auth", tags: []string{"ro"}},
+		exampleSpan{name: "auth", tags: []string{"rw"}},
+	)
+
+	fmt.Println(okMatch, firstMis, secondMis != "")
+	// Output:
+	// true name: got "db", want "auth" true
+}
+
+func ExampleTargetAs() {
+	// In a real test, pass t (*testing.T).
+	tb := newExampleTB("ExampleTargetAs")
+	defer tb.close()
+
+	type endpoint struct {
+		Host string
+		Port int
+	}
+	errEmptyHost := errors.New("empty host")
+	errInvalidEndpoint := errors.New("invalid endpoint")
+	validate := func(ep endpoint) error {
+		if ep.Host == "" {
+			return errEmptyHost
+		}
+		if ep.Port < 1 || ep.Port > 65535 {
+			return fmt.Errorf("%w: %w", errInvalidEndpoint, &examplePortError{Host: ep.Host, Port: ep.Port})
+		}
+		return nil
+	}
+	epGen := assay.Custom(func(t *assay.T) endpoint {
+		return endpoint{
+			Host: assay.String(1, 10, assay.RuneRange('a', 'z')).Draw(t, "host"),
+			Port: assay.Range(1, 65535).Draw(t, "port"),
+		}
+	})
+	portDiff := func(got, want *examplePortError) string {
+		if *got == *want {
+			return ""
+		}
+		return fmt.Sprintf("got %+v, want %+v", *got, *want)
+	}
+
+	prop := law.SingleFault(
+		epGen,
+		law.Pure(validate),
+		nil,
+		law.ErrTarget(),
+		[]law.Fault[endpoint, error]{
+			law.PureFault("empty-host", errEmptyHost, func(ep endpoint) endpoint {
+				ep.Host = ""
+				return ep
+			}),
+			law.PureFaultFn(
+				"negated-port",
+				func(ep endpoint) endpoint {
+					ep.Port = -ep.Port
+					return ep
+				},
+				func(base, faulted endpoint) error {
+					return errors.Join(
+						errInvalidEndpoint,
+						law.TargetAs(&examplePortError{Host: base.Host, Port: faulted.Port}, portDiff),
+					)
+				},
+			),
+		},
+	)
+	stats := assay.Check(tb, prop, assay.WithChecks(20), assay.WithSeed(1), assay.WithEnv(nil))
+
+	fmt.Println("failed:", tb.Failed(), "checks:", stats.Checks)
+	// Output:
+	// failed: false checks: 20
+}
+
 func ExampleErrTarget() {
 	errSyntax := errors.New("syntax error")
 	errRange := errors.New("out of range")

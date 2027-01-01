@@ -117,6 +117,33 @@ func BenchmarkErrIsAndErrTarget(b *testing.B) {
 	runtime.KeepAlive(sink)
 }
 
+func BenchmarkErrTargetWithTargetAsAndAllDiff(b *testing.B) {
+	cat := errors.New("cat")
+	coordDiff := law.AllDiff(
+		func(got, want *testCoordErr) string {
+			if got.Kind != want.Kind {
+				return "kind"
+			}
+			return ""
+		},
+		func(got, want *testCoordErr) string {
+			if got.Path != want.Path || got.Offset != want.Offset {
+				return "loc"
+			}
+			return ""
+		},
+	)
+	got := fmt.Errorf("op: %w", errors.Join(cat, &testCoordErr{Kind: "range", Path: "/api/v1", Offset: 42}))
+	want := errors.Join(cat, law.TargetAs(&testCoordErr{Kind: "range", Path: "/api/v1", Offset: 42}, coordDiff))
+	targetDiff := law.ErrTarget()
+	b.ReportAllocs()
+	var sink int
+	for b.Loop() {
+		sink ^= len(targetDiff(got, want))
+	}
+	runtime.KeepAlive(sink)
+}
+
 func BenchmarkErrAsPointerAndValue(b *testing.B) {
 	ptrDiff := testCoordErrDiff()
 	valDiff := law.ErrAs(law.Equal[valCoordErr]())

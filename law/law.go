@@ -480,6 +480,33 @@ func MapDiff[K comparable, V any](elem Diff[V]) Diff[map[K]V] {
 	}
 }
 
+// AllDiff returns a [Diff] composing one or more [Diff] comparators (including
+// [ErrDiff]) in ascending index order. AllDiff clones diffs at construction,
+// returns diffs[0] directly when len(diffs) == 1, evaluates each element on
+// (got, want) returning the first non-empty diagnostic while short-circuiting
+// remaining elements, and returns "" when every element returns "". AllDiff
+// panics if len(diffs) == 0 or if any element of diffs is nil.
+func AllDiff[V any](diffs ...Diff[V]) Diff[V] {
+	if len(diffs) == 0 {
+		panic("law: AllDiff requires at least one Diff")
+	}
+	for _, d := range diffs {
+		requireDiff("AllDiff", d)
+	}
+	if len(diffs) == 1 {
+		return diffs[0]
+	}
+	ds := slices.Clone(diffs)
+	return func(got, want V) string {
+		for _, d := range ds {
+			if msg := d(got, want); msg != "" {
+				return msg
+			}
+		}
+		return ""
+	}
+}
+
 func errPresenceDiff(got, want error) string {
 	if (got == nil) == (want == nil) {
 		return ""
@@ -531,9 +558,44 @@ func ErrIs(sentinels ...error) ErrDiff {
 	}
 }
 
-func matchErrTarget(got, want error) (error, bool) {
-	if errors.Is(got, want) {
-		return nil, true
+type targetErrMatcher interface {
+	error
+	matchTargetErr(got error) string
+}
+
+type targetAsError[E error] struct {
+	want       E
+	diff       Diff[E]
+	targetType string
+	canBeNil   bool
+}
+
+func (e *targetAsError[E]) Error() string {
+	return fmt.Sprintf("TargetAs[%s](%v)", e.targetType, e.want)
+}
+
+func (e *targetAsError[E]) GoString() string {
+	return "TargetAs[" + e.targetType + "](" + assay.FormatValue(e.want) + ")"
+}
+
+func (e *targetAsError[E]) Unwrap() error {
+	return e.want
+}
+
+func (e *targetAsError[E]) matchTargetErr(got error) string {
+	gotE, diag := extractErrorTarget[E](got, "got", e.targetType, e.canBeNil)
+	if diag != "" {
+		return diag
+	}
+	return e.diff(gotE, e.want)
+}
+
+func matchErrTarget(got, want error) (string, bool) {
+	if tm, ok := want.(targetErrMatcher); ok {
+		if d := tm.matchTargetErr(got); d != "" {
+			return "error target mismatch: " + d, false
+		}
+		return "", true
 	}
 	if _, hasCustomIs := want.(interface{ Is(error) bool }); !hasCustomIs {
 		if multi, ok := want.(interface{ Unwrap() []error }); ok {
@@ -543,32 +605,38 @@ func matchErrTarget(got, want error) (error, bool) {
 					continue
 				}
 				hasChild = true
-				if missed, ok := matchErrTarget(got, child); !ok {
-					return missed, false
+				if diag, ok := matchErrTarget(got, child); !ok {
+					return diag, false
 				}
 			}
 			if hasChild {
-				return nil, true
+				return "", true
 			}
 		}
 	}
-	return want, false
+	if errors.Is(got, want) {
+		return "", true
+	}
+	return fmt.Sprintf("error target mismatch: got %v does not match target %v", got, want), false
 }
 
 // ErrTarget returns a directional [ErrDiff] checking that got satisfies target
 // want (designed for [SingleFault], [Differential], and [DifferentialErr], not
 // symmetric algebraic laws). ErrTarget enforces nilness agreement first,
-// matches when [errors.Is] reports got matches want, and when want has no
-// custom Is(error) bool method and implements Unwrap() []error with at least
-// one non-nil child (such as [errors.Join]) recursively requires got to match
-// every non-nil child target while skipping nil slice entries.
+// evaluates [TargetAs] target descriptors via [errors.As] and their typed
+// [Diff] before [errors.Is] so a wildcard got.Is method can never bypass
+// [TargetAs], decomposes any non-[TargetAs] want without a custom Is(error)
+// bool method that implements Unwrap() []error with at least one non-nil child
+// (such as [errors.Join]) as a conjunction requiring got to match every
+// non-nil child target recursively while skipping nil slice entries, and
+// otherwise checks [errors.Is].
 func ErrTarget() ErrDiff {
 	return func(got, want error) string {
 		if d := errPresenceDiff(got, want); d != "" || got == nil {
 			return d
 		}
-		if missed, ok := matchErrTarget(got, want); !ok {
-			return fmt.Sprintf("error target mismatch: got %v does not match target %v", got, missed)
+		if diag, ok := matchErrTarget(got, want); !ok {
+			return diag
 		}
 		return ""
 	}
@@ -595,6 +663,45 @@ func isNilErrorTarget(v any) bool {
 	}
 }
 
+func extractErrorTarget[E error](err error, label, targetType string, canBeNil bool) (E, string) {
+	var target E
+	if !errors.As(err, &target) {
+		return target, fmt.Sprintf("errors.As(%s) mismatch: %s %T (%v) does not match target type",
+			targetType, label, err, err)
+	}
+	if canBeNil && isNilErrorTarget(target) {
+		return target, fmt.Sprintf("errors.As(%s) nil target: %s %T resolved to nil %s",
+			targetType, label, err, targetType)
+	}
+	return target, ""
+}
+
+// TargetAs constructs a typed target-specification error for [ErrTarget]
+// (usable directly as a target want or inside [errors.Join] conjunctions).
+// The returned descriptor formats via Error() as TargetAs[<type>](<want>) and
+// via [fmt.GoStringer] as TargetAs[<type>](<FormatValue(want)>), and its
+// Unwrap() error method returns want so [errors.Unwrap], [errors.Is], and
+// [errors.As] inspect want whenever a descriptor appears on the got or clean
+// side. When [ErrTarget] evaluates a TargetAs descriptor in want against a
+// non-nil got error, it extracts target type E from got via [errors.As], fails
+// closed without invoking diff if got does not match E or resolves to a nil or
+// typed-nil E, and otherwise returns diff(gotE, want). TargetAs panics if diff
+// is nil or if want is a nil or typed-nil error value.
+func TargetAs[E error](want E, diff Diff[E]) error {
+	requireDiff("TargetAs", diff)
+	tType := reflect.TypeFor[E]()
+	canBeNil := isNilableErrorKind(tType.Kind())
+	if canBeNil && isNilErrorTarget(want) {
+		panic("law: TargetAs requires non-nil want target")
+	}
+	return &targetAsError[E]{
+		want:       want,
+		diff:       diff,
+		targetType: tType.String(),
+		canBeNil:   canBeNil,
+	}
+}
+
 // ErrAs returns an [ErrDiff] that enforces nilness agreement first without
 // invoking diff, extracts target error type E from both got and want via
 // [errors.As] when both are non-nil, fails closed with a non-empty diagnostic
@@ -604,33 +711,20 @@ func isNilErrorTarget(v any) bool {
 // ErrAs panics if diff is nil.
 func ErrAs[E error](diff Diff[E]) ErrDiff {
 	requireDiff("ErrAs", diff)
-	targetType := reflect.TypeFor[E]()
-	canBeNil := isNilableErrorKind(targetType.Kind())
+	tType := reflect.TypeFor[E]()
+	targetType := tType.String()
+	canBeNil := isNilableErrorKind(tType.Kind())
 	return func(got, want error) string {
 		if d := errPresenceDiff(got, want); d != "" || got == nil {
 			return d
 		}
-		var gotE E
-		gotOK := errors.As(got, &gotE)
-		var wantE E
-		wantOK := errors.As(want, &wantE)
-		if !wantOK {
-			return fmt.Sprintf("errors.As(%s) mismatch: want %T (%v) does not match target type",
-				targetType, want, want)
+		wantE, diag := extractErrorTarget[E](want, "want", targetType, canBeNil)
+		if diag != "" {
+			return diag
 		}
-		if !gotOK {
-			return fmt.Sprintf("errors.As(%s) mismatch: got %T (%v) does not match target type",
-				targetType, got, got)
-		}
-		if canBeNil {
-			if isNilErrorTarget(wantE) {
-				return fmt.Sprintf("errors.As(%s) nil target: want %T resolved to nil %s",
-					targetType, want, targetType)
-			}
-			if isNilErrorTarget(gotE) {
-				return fmt.Sprintf("errors.As(%s) nil target: got %T resolved to nil %s",
-					targetType, got, targetType)
-			}
+		gotE, diag := extractErrorTarget[E](got, "got", targetType, canBeNil)
+		if diag != "" {
+			return diag
 		}
 		return diff(gotE, wantE)
 	}
@@ -1454,10 +1548,11 @@ func (f Fault[V, R]) Check(post func(base, faulted V, got R) string) Fault[V, R]
 // never masks out unreached fault obligations, runs Fault.Apply outside
 // [assay.T.WithoutDraws] so fault mutations may draw parameters, records
 // [assay.T.Event] with the chosen fault Name, resolves the target outcome from Fault.Want or Fault.WantFn(v, faulted) inside
-// [assay.T.WithoutDraws] (failing immediately if a dynamic Fault.WantFn target
-// matches clean), evaluates got := eval(t, faulted) inside
+// [assay.T.WithoutDraws] (failing immediately if diff(clean, want) == "" on a
+// dynamic Fault.WantFn target), evaluates got := eval(t, faulted) inside
 // [assay.T.WithoutDraws], and checks with distinct failure verdicts that
-// diff(got, clean) != "", diff(got, want) == "", and optional
+// diff(got, want) == "" (reporting a clean-baseline match verdict whenever
+// diff(got, want) != "" and diff(got, clean) == "") and optional
 // Fault.Post(v, faulted, got) == "" inside [assay.T.WithoutDraws].
 //
 // Because each trial executes two eval calls (one clean baseline and one
@@ -1471,7 +1566,7 @@ func (f Fault[V, R]) Check(post func(base, faulted V, got R) string) Fault[V, R]
 // first (panicking on nil gen, nil eval, nil diff, empty faults, empty or
 // invalid UTF-8 Fault.Name, duplicate Fault.Name, or nil Fault.Apply), and then
 // panics if any static-target Fault (Fault.WantFn == nil) satisfies
-// diff(fault.Want, clean) == "".
+// diff(clean, fault.Want) == "".
 func SingleFault[V, R any](
 	gen *assay.Gen[V],
 	eval func(*assay.T, V) R,
@@ -1498,7 +1593,7 @@ func SingleFault[V, R any](
 		faultNames[i] = f.Name
 	}
 	for _, f := range fs {
-		if f.WantFn == nil && diff(f.Want, clean) == "" {
+		if f.WantFn == nil && diff(clean, f.Want) == "" {
 			panic("law: SingleFault Fault.Want matches clean baseline: " + f.Name)
 		}
 	}
@@ -1544,7 +1639,7 @@ func SingleFault[V, R any](
 			t.WithoutDraws(func(_ *assay.T) {
 				want = f.WantFn(v, faulted)
 			})
-			if diff(want, clean) == "" {
+			if diff(clean, want) == "" {
 				t.Fatalf("SingleFault (%s): WantFn(%s, %s) returned %s matching clean baseline %s",
 					f.Name, assay.FormatValue(v), assay.FormatValue(faulted),
 					assay.FormatValue(want), assay.FormatValue(clean))
@@ -1554,11 +1649,11 @@ func SingleFault[V, R any](
 		t.WithoutDraws(func(t *assay.T) {
 			got = eval(t, faulted)
 		})
-		if diff(got, clean) == "" {
-			t.Fatalf("SingleFault (%s): eval(%s) matched clean baseline %s, want %s",
-				f.Name, assay.FormatValue(faulted), assay.FormatValue(clean), assay.FormatValue(want))
-		}
 		if d := diff(got, want); d != "" {
+			if diff(got, clean) == "" {
+				t.Fatalf("SingleFault (%s): eval(%s) matched clean baseline %s, want %s",
+					f.Name, assay.FormatValue(faulted), assay.FormatValue(clean), assay.FormatValue(want))
+			}
 			t.Fatalf("SingleFault (%s): eval(%s) outcome mismatch: %s",
 				f.Name, assay.FormatValue(faulted), d)
 		}

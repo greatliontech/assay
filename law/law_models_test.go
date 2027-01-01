@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -459,6 +460,14 @@ func (e *panicOnNilIsErr) Is(target error) bool {
 	return target == e.cause
 }
 
+type wildcardIsErr struct {
+	cause error
+}
+
+func (e wildcardIsErr) Error() string        { return "wildcard-is" }
+func (e wildcardIsErr) Is(target error) bool { return target != nil || e.cause == nil }
+func (e wildcardIsErr) Unwrap() error        { return e.cause }
+
 type identFormatKey struct {
 	id int
 }
@@ -530,6 +539,14 @@ type silentTypedNilWrapErr struct {
 
 func (silentTypedNilWrapErr) Error() string   { return "silent-typed-nil-wrapper" }
 func (w silentTypedNilWrapErr) Unwrap() error { return w.cause }
+
+type cyclicTargetErr struct {
+	Tag  string
+	Next error
+}
+
+func (e *cyclicTargetErr) Error() string { return e.Tag }
+func (e *cyclicTargetErr) Unwrap() error { return e.Next }
 
 type (
 	chanTargetErr  chan string
@@ -1390,6 +1407,377 @@ func TestDiffAndErrDiffBuiltInConstructorsDuality(t *testing.T) {
 		[][2]error{{nil, nil}, {slErrA, sliceTargetErr{"x"}}},
 		[][2]error{{error(sliceTargetErr(nil)), slErrA}, {slErrA, error(sliceTargetErr(nil))}},
 	)
+
+	// 13. AllDiff[V any](diffs ...Diff[V]) composition, len == 1 pass-through, defensive slice
+	//     cloning, ascending short-circuiting, directional slot order, and ErrDiff composition.
+	singleCalls := 0
+	singleBase := law.Diff[int](func(got, want int) string {
+		singleCalls++
+		return law.Equal[int]()(got, want)
+	})
+	oneElemSlice := []law.Diff[int]{singleBase}
+	unwrappedSingle := law.AllDiff(oneElemSlice...)
+	if gotPtr, wantPtr := reflect.ValueOf(unwrappedSingle).Pointer(), reflect.ValueOf(singleBase).Pointer(); gotPtr != wantPtr {
+		t.Fatalf("AllDiff(len==1) closure pointer = %#x, want direct pass-through %#x", gotPtr, wantPtr)
+	}
+	if allocs := testing.AllocsPerRun(100, func() {
+		_ = law.AllDiff(oneElemSlice...)
+	}); allocs != 0 {
+		t.Fatalf("AllDiff(len==1) allocs = %.1f, want exact 0", allocs)
+	}
+	oneElemSlice[0] = nil
+	if unwrappedSingle(5, 5) != "" || unwrappedSingle(5, 6) == "" || singleCalls != 2 {
+		t.Fatalf("AllDiff(len==1) pass-through mismatch: calls=%d", singleCalls)
+	}
+
+	var callOrder []int
+	d0 := law.Diff[richDiag](func(got, want richDiag) string {
+		callOrder = append(callOrder, 0)
+		if got.code != want.code {
+			return fmt.Sprintf("code: got %q, want %q", got.code, want.code)
+		}
+		return ""
+	})
+	d1 := law.Diff[richDiag](func(got, want richDiag) string {
+		callOrder = append(callOrder, 1)
+		if !got.label.Equal(want.label) {
+			return fmt.Sprintf("label: got %q, want %q", got.label, want.label)
+		}
+		return ""
+	})
+	d2 := law.Diff[richDiag](func(got, want richDiag) string {
+		callOrder = append(callOrder, 2)
+		return law.SlicesEqual[string]()(got.tags, want.tags)
+	})
+	rawDiffSlice := []law.Diff[richDiag]{d0, d1, d2}
+	composedRich := law.AllDiff(rawDiffSlice...)
+	rawDiffSlice[0] = func(_, _ richDiag) string { return "mutated-after-ctor" }
+	rawDiffSlice[1] = nil
+	rawDiffSlice[2] = nil
+
+	auditDiffDuality(t, "AllDiff[richDiag]", composedRich,
+		[][2]richDiag{
+			{
+				{code: "E1", label: "Auth", tags: []string{"v1"}},
+				{code: "E1", label: "auth", tags: []string{"v1"}},
+			},
+		},
+		[][2]richDiag{
+			{
+				{code: "E1", label: "Auth", tags: []string{"v1"}},
+				{code: "E2", label: "Auth", tags: []string{"v1"}},
+			},
+			{
+				{code: "E1", label: "Auth", tags: []string{"v1"}},
+				{code: "E1", label: "DB", tags: []string{"v1"}},
+			},
+			{
+				{code: "E1", label: "Auth", tags: []string{"v1"}},
+				{code: "E1", label: "auth", tags: []string{"v2"}},
+			},
+		},
+	)
+
+	callOrder = nil
+	if msg := composedRich(
+		richDiag{code: "BAD", label: "wrong", tags: []string{"x"}},
+		richDiag{code: "OK", label: "ok", tags: []string{"y"}},
+	); msg != `code: got "BAD", want "OK"` || !slices.Equal(callOrder, []int{0}) {
+		t.Fatalf("AllDiff d0 short-circuit msg=%q calls=%v, want [0]", msg, callOrder)
+	}
+	callOrder = nil
+	if msg := composedRich(
+		richDiag{code: "OK", label: "wrong", tags: []string{"x"}},
+		richDiag{code: "OK", label: "ok", tags: []string{"y"}},
+	); msg != `label: got "wrong", want "ok"` || !slices.Equal(callOrder, []int{0, 1}) {
+		t.Fatalf("AllDiff d1 short-circuit msg=%q calls=%v, want [0 1]", msg, callOrder)
+	}
+	callOrder = nil
+	if msg := composedRich(
+		richDiag{code: "OK", label: "OK", tags: []string{"x"}},
+		richDiag{code: "OK", label: "ok", tags: []string{"x"}},
+	); msg != "" || !slices.Equal(callOrder, []int{0, 1, 2}) {
+		t.Fatalf("AllDiff full pass msg=%q calls=%v, want [0 1 2]", msg, callOrder)
+	}
+
+	// Short-circuiting never invokes later panicking Diff elements after an earlier mismatch,
+	// and preserves (got, want) directional argument order across all elements.
+	shortCircuitGuard := law.AllDiff(
+		law.Equaler[prefixText](),
+		func(got, want prefixText) string {
+			if len(got) > len(want)+3 {
+				return "too-long"
+			}
+			return ""
+		},
+		func(_, _ prefixText) string {
+			panic("unreachable after earlier mismatch")
+		},
+	)
+	if msg := shortCircuitGuard("bar", "foo"); msg == "" {
+		t.Fatalf("AllDiff directional prefix mismatch unexpectedly passed")
+	}
+	if msg := shortCircuitGuard("foobar_extra", "foo"); msg != "too-long" {
+		t.Fatalf("AllDiff second directional check = %q, want too-long", msg)
+	}
+
+	composedErrDiff := law.AllDiff(law.ErrIs(sentA, sentB), coordDiff)
+	auditDiffDuality(t, "AllDiff[error]", composedErrDiff,
+		[][2]error{
+			{nil, nil},
+			{errors.Join(sentA, cA), errors.Join(sentA, cACopy)},
+		},
+		[][2]error{
+			{nil, errors.Join(sentA, cA)},
+			{errors.Join(sentB, cA), errors.Join(sentA, cA)},
+			{errors.Join(sentA, cOffMis), errors.Join(sentA, cA)},
+		},
+	)
+
+	// 14. TargetAs[E error](want E, diff Diff[E]) composed with ErrTarget():
+	//     Error() and GoString() / FormatValue projection (including cyclic want struct pointers),
+	//     Unwrap() / errors.Is / errors.As / self-matching ErrTarget()(desc, desc),
+	//     root and recursive errors.Join matching, multiple TargetAs children,
+	//     wildcard got.Is immunity, typed-nil got fail-closed guard, and exact diff diagnostic propagation.
+	ptrCoordInnerDiff := func(got, want *testCoordErr) string {
+		if got == nil || want == nil {
+			panic("TargetAs must never invoke diff with nil pointer")
+		}
+		if got.Kind != want.Kind {
+			return fmt.Sprintf("Kind mismatch: got %q, want %q", got.Kind, want.Kind)
+		}
+		if got.Path != want.Path {
+			return fmt.Sprintf("Path mismatch: got %q, want %q", got.Path, want.Path)
+		}
+		if got.Offset != want.Offset {
+			return fmt.Sprintf("Offset mismatch: got %d, want %d", got.Offset, want.Offset)
+		}
+		return ""
+	}
+	codedIfaceInnerDiff := func(got, want codedTargetErr) string {
+		if got == nil || want == nil {
+			panic("TargetAs must never invoke diff with nil interface")
+		}
+		return law.Equal[int]()(got.code(), want.code())
+	}
+
+	tgtPtrDesc := law.TargetAs(cA, ptrCoordInnerDiff)
+	if gotStr, wantStr := tgtPtrDesc.Error(), "TargetAs[*law_test.testCoordErr](range: /api/v1:12)"; gotStr != wantStr {
+		t.Fatalf("TargetAs[*testCoordErr].Error() = %q, want %q", gotStr, wantStr)
+	}
+	tgtValDesc := law.TargetAs(vA, law.Equal[valCoordErr]())
+	if gotStr, wantStr := tgtValDesc.Error(), "TargetAs[law_test.valCoordErr](E_SPAN[4:18])"; gotStr != wantStr {
+		t.Fatalf("TargetAs[valCoordErr].Error() = %q, want %q", gotStr, wantStr)
+	}
+
+	tgtCodedDesc := law.TargetAs[codedTargetErr](valCodedTargetErr{c: 404, msg: "want"}, codedIfaceInnerDiff)
+
+	// Verify Unwrap(), errors.Is, and errors.As on TargetAs descriptors directly and inside errors.Join.
+	if gotUnwrap := errors.Unwrap(tgtPtrDesc); gotUnwrap != error(cA) {
+		t.Fatalf("errors.Unwrap(tgtPtrDesc) = %v, want cA (%v)", gotUnwrap, cA)
+	}
+	if gotUnwrap := errors.Unwrap(tgtValDesc); gotUnwrap != error(vA) {
+		t.Fatalf("errors.Unwrap(tgtValDesc) = %v, want vA (%v)", gotUnwrap, vA)
+	}
+	cycSentWrap := &cyclicTargetErr{Tag: "wrapped-sentinel", Next: sentA}
+	cycTagDiff := func(got, want *cyclicTargetErr) string {
+		return law.Equal[string]()(got.Tag, want.Tag)
+	}
+	tgtWrapDesc := law.TargetAs(cycSentWrap, cycTagDiff)
+	if errors.Unwrap(tgtWrapDesc) != error(cycSentWrap) {
+		t.Fatalf("errors.Unwrap(tgtWrapDesc) did not return want target")
+	}
+	if !errors.Is(tgtWrapDesc, cycSentWrap) || !errors.Is(tgtWrapDesc, sentA) || errors.Is(tgtWrapDesc, sentB) {
+		t.Fatalf("errors.Is on TargetAs mismatch: self=%t sentA=%t sentB=%t",
+			errors.Is(tgtWrapDesc, cycSentWrap), errors.Is(tgtWrapDesc, sentA), errors.Is(tgtWrapDesc, sentB))
+	}
+	if !errors.Is(errors.Join(sentB, tgtWrapDesc), sentA) {
+		t.Fatalf("errors.Is failed to unwrap TargetAs inside errors.Join")
+	}
+	var asPtrCoord *testCoordErr
+	if !errors.As(tgtPtrDesc, &asPtrCoord) || asPtrCoord != cA {
+		t.Fatalf("errors.As(tgtPtrDesc) = %v, want cA", asPtrCoord)
+	}
+	var asJoinedCoord *testCoordErr
+	if !errors.As(errors.Join(sentB, tgtPtrDesc), &asJoinedCoord) || asJoinedCoord != cA {
+		t.Fatalf("errors.As(Join(sentB, tgtPtrDesc)) = %v, want cA", asJoinedCoord)
+	}
+	var asValCoord valCoordErr
+	if !errors.As(tgtValDesc, &asValCoord) || asValCoord != vA {
+		t.Fatalf("errors.As(tgtValDesc) = %+v, want %+v", asValCoord, vA)
+	}
+	// TargetAs on value-struct E performs zero extra interface boxing or heap
+	// allocation on ErrTarget comparison (allocating strictly the single target
+	// box for errors.As).
+	if allocs := testing.AllocsPerRun(100, func() {
+		if d := et(boxedValGot, tgtValDesc); d != "" {
+			t.Fatal(d)
+		}
+	}); allocs != 1 {
+		t.Fatalf("ErrTarget(TargetAs[valCoordErr]) allocs = %.1f, want exact 1 (zero extra interface boxing or reflection)", allocs)
+	}
+
+	// Verify GoString() and assay.FormatValue(TargetAs(...)) across acyclic, joined, self-cyclic,
+	// and mutually cyclic descriptors with zero internal struct or reflection-type leakage.
+	selfCyclicWant := &cyclicTargetErr{Tag: "self-loop"}
+	selfCyclicWant.Next = selfCyclicWant
+	tgtSelfCyclicDesc := law.TargetAs(selfCyclicWant, cycTagDiff)
+
+	mutualCyclicWant := &cyclicTargetErr{Tag: "mutual-loop"}
+	tgtMutualCyclicDesc := law.TargetAs(mutualCyclicWant, cycTagDiff)
+	mutualCyclicWant.Next = tgtMutualCyclicDesc
+
+	for _, fmtTC := range []struct {
+		name      string
+		val       any
+		wantFmt   string
+		wantGoStr string
+	}{
+		{
+			name:      "pointer-target",
+			val:       tgtPtrDesc,
+			wantFmt:   `TargetAs[*law_test.testCoordErr](&law_test.testCoordErr{Kind: "range", Path: "/api/v1", Offset: 12})`,
+			wantGoStr: `TargetAs[*law_test.testCoordErr](&law_test.testCoordErr{Kind: "range", Path: "/api/v1", Offset: 12})`,
+		},
+		{
+			name:      "value-target",
+			val:       tgtValDesc,
+			wantFmt:   `TargetAs[law_test.valCoordErr](law_test.valCoordErr{Code: "E_SPAN", Span: [2]int{4, 18}})`,
+			wantGoStr: `TargetAs[law_test.valCoordErr](law_test.valCoordErr{Code: "E_SPAN", Span: [2]int{4, 18}})`,
+		},
+		{
+			name:      "interface-target",
+			val:       tgtCodedDesc,
+			wantFmt:   `TargetAs[law_test.codedTargetErr](law_test.valCodedTargetErr{c: 404, msg: "want"})`,
+			wantGoStr: `TargetAs[law_test.codedTargetErr](law_test.valCodedTargetErr{c: 404, msg: "want"})`,
+		},
+		{
+			name:      "self-cyclic-want-pointer",
+			val:       tgtSelfCyclicDesc,
+			wantFmt:   `TargetAs[*law_test.cyclicTargetErr](&law_test.cyclicTargetErr{Tag: "self-loop", Next: <cycle>})`,
+			wantGoStr: `TargetAs[*law_test.cyclicTargetErr](&law_test.cyclicTargetErr{Tag: "self-loop", Next: <cycle>})`,
+		},
+		{
+			name:      "mutual-cyclic-want-through-targetas",
+			val:       tgtMutualCyclicDesc,
+			wantFmt:   `TargetAs[*law_test.cyclicTargetErr](&law_test.cyclicTargetErr{Tag: "mutual-loop", Next: <cycle>})`,
+			wantGoStr: `TargetAs[*law_test.cyclicTargetErr](&law_test.cyclicTargetErr{Tag: "mutual-loop", Next: TargetAs[*law_test.cyclicTargetErr](<cycle>)})`,
+		},
+	} {
+		gotFmt := assay.FormatValue(fmtTC.val)
+		if gotFmt != fmtTC.wantFmt {
+			t.Fatalf("FormatValue(%s) = %q, want %q", fmtTC.name, gotFmt, fmtTC.wantFmt)
+		}
+		gotGoStr := fmt.Sprintf("%#v", fmtTC.val)
+		if gotGoStr != fmtTC.wantGoStr {
+			t.Fatalf("GoString(%s) = %q, want %q", fmtTC.name, gotGoStr, fmtTC.wantGoStr)
+		}
+		for _, leaked := range []string{"targetAsError", "reflect.rtype", "abi.Type"} {
+			if strings.Contains(gotFmt, leaked) || strings.Contains(gotGoStr, leaked) {
+				t.Fatalf("FormatValue/GoString(%s) leaked internal representation %q in fmt=%q goStr=%q",
+					fmtTC.name, leaked, gotFmt, gotGoStr)
+			}
+		}
+	}
+	gotJoinedFmt := assay.FormatValue(errors.Join(sentA, tgtPtrDesc))
+	for _, leaked := range []string{"reflect.rtype", "abi.Type"} {
+		if strings.Contains(gotJoinedFmt, leaked) {
+			t.Fatalf("FormatValue(Join(sentA, tgtPtrDesc)) leaked runtime reflection type %q in %q", leaked, gotJoinedFmt)
+		}
+	}
+
+	bothStructGot := errors.Join(sentA, cWrap, vWrap)
+	auditDiffDuality(t, "ErrTarget_WithTargetAs", et,
+		[][2]error{
+			{cA, tgtPtrDesc},
+			{tgtPtrDesc, tgtPtrDesc},
+			{tgtValDesc, tgtValDesc},
+			{tgtCodedDesc, tgtCodedDesc},
+			{tgtWrapDesc, sentA},
+			{errors.Join(sentA, tgtPtrDesc), errors.Join(sentA, tgtPtrDesc)},
+			{cWrap, tgtPtrDesc},
+			{cJoin, tgtPtrDesc},
+			{errors.Join(sentA, cWrap), errors.Join(sentA, tgtPtrDesc)},
+			{errors.Join(sentA, sentB, cWrap), errors.Join(sentA, errors.Join(sentB, tgtPtrDesc))},
+			{cWrap, &multiUnwrapErr{msg: "nil-padded", errs: []error{nil, tgtPtrDesc, nil}}},
+			{vWrap, tgtValDesc},
+			{&ptrCodedTargetErr{c: 404, msg: "ptr"}, tgtCodedDesc},
+			{valCodedTargetErr{c: 404, msg: "val"}, tgtCodedDesc},
+			{bothStructGot, errors.Join(sentA, tgtPtrDesc, tgtValDesc)},
+			{chErrA, law.TargetAs(chErrA, law.Equal[chanTargetErr]())},
+			{fnErrA, law.TargetAs(fnErrA, func(g, w funcTargetErr) string { return law.Equal[string]()(g(), w()) })},
+			{mpErrA, law.TargetAs(mapTargetErr{"k": "v"}, func(g, w mapTargetErr) string { return law.MapsEqual[string, string]()(g, w) })},
+			{slErrA, law.TargetAs(sliceTargetErr{"x"}, func(g, w sliceTargetErr) string { return law.SlicesEqual[string]()(g, w) })},
+		},
+		[][2]error{
+			{nil, tgtPtrDesc},
+			{tgtPtrDesc, nil},
+			{sentA, tgtPtrDesc},
+			{law.TargetAs(cOffMis, ptrCoordInnerDiff), tgtPtrDesc},
+			{cKindMis, tgtPtrDesc},
+			{cPathMis, tgtPtrDesc},
+			{cOffMis, tgtPtrDesc},
+			{cWrap, errors.Join(sentA, tgtPtrDesc)},
+			{sentA, errors.Join(sentA, tgtPtrDesc)},
+			{errors.Join(sentA, cOffMis), errors.Join(sentA, tgtPtrDesc)},
+			{bothStructGot, errors.Join(sentA, tgtPtrDesc, law.TargetAs(vMis, law.Equal[valCoordErr]()))},
+			{wildcardIsErr{cause: sentA}, tgtPtrDesc},
+			{wildcardIsErr{cause: sentA}, errors.Join(sentA, tgtPtrDesc)},
+			{wildcardIsErr{cause: sentA}, errors.Join(sentA, errors.Join(sentB, tgtPtrDesc))},
+			{typedNilCoord, tgtPtrDesc},
+			{wrappedTypedNilCoord, tgtPtrDesc},
+			{errors.Join(sentA, typedNilCoord), errors.Join(sentA, tgtPtrDesc)},
+			{typedNilCodedPtr, tgtCodedDesc},
+			{wrappedTypedNilCodedPtr, tgtCodedDesc},
+			{nilTargetAsErr{}, tgtCodedDesc},
+			{error(chanTargetErr(nil)), tgtCodedDesc},
+			{error(funcTargetErr(nil)), tgtCodedDesc},
+			{error(mapTargetErr(nil)), tgtCodedDesc},
+			{error(sliceTargetErr(nil)), tgtCodedDesc},
+		},
+	)
+
+	for _, ttc := range []struct {
+		name string
+		got  error
+		want error
+		diag string
+	}{
+		{
+			name: "root-field-diff-propagated-verbatim",
+			got:  cOffMis,
+			want: tgtPtrDesc,
+			diag: "error target mismatch: Offset mismatch: got 99, want 12",
+		},
+		{
+			name: "joined-field-diff-propagated-without-double-prefix",
+			got:  errors.Join(sentA, cPathMis),
+			want: errors.Join(sentA, tgtPtrDesc),
+			diag: `error target mismatch: Path mismatch: got "/api/v2", want "/api/v1"`,
+		},
+		{
+			name: "wildcard-is-rejected-at-root",
+			got:  wildcardIsErr{cause: sentA},
+			want: tgtPtrDesc,
+			diag: "error target mismatch: errors.As(*law_test.testCoordErr) mismatch: got law_test.wildcardIsErr (wildcard-is) does not match target type",
+		},
+		{
+			name: "wildcard-is-rejected-inside-join",
+			got:  wildcardIsErr{cause: sentA},
+			want: errors.Join(sentA, tgtPtrDesc),
+			diag: "error target mismatch: errors.As(*law_test.testCoordErr) mismatch: got law_test.wildcardIsErr (wildcard-is) does not match target type",
+		},
+		{
+			name: "typed-nil-pointer-rejected-closed",
+			got:  errors.Join(sentA, wrappedTypedNilCoord),
+			want: errors.Join(sentA, tgtPtrDesc),
+			diag: "error target mismatch: errors.As(*law_test.testCoordErr) nil target: got *errors.joinError resolved to nil *law_test.testCoordErr",
+		},
+	} {
+		if gotDiag := et(ttc.got, ttc.want); gotDiag != ttc.diag {
+			t.Fatalf("ErrTarget/TargetAs %s:\n got: %q\nwant: %q", ttc.name, gotDiag, ttc.diag)
+		}
+	}
 }
 
 func TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels(t *testing.T) {
@@ -2100,15 +2488,11 @@ func TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels(t *testing.T) {
 				"clean-ref",
 				func(got, want string) string {
 					switch {
-					case got == "want-arm" && want == "clean-ref":
-						return "distinct-at-construction"
 					case got == "clean-ref" && want == "want-arm":
+						return "distinct-at-construction"
+					case got == "want-arm" && want == "clean-ref":
 						return ""
 					case got == "eval-baseline" && want == "clean-ref":
-						return ""
-					case got == "eval-fault" && want == "clean-ref":
-						return "distinct-from-clean"
-					case got == "clean-ref" && want == "eval-fault":
 						return ""
 					case got == "eval-fault" && want == "want-arm":
 						return ""
@@ -2146,13 +2530,9 @@ func TestCodecAliasingEmptyEncodingMinIntAndDifferentialModels(t *testing.T) {
 						switch {
 						case got == "eval-baseline" && want == "clean-ref":
 							return ""
-						case got == "wantfn-arm" && want == "clean-ref":
-							return "wantfn-distinct-from-clean"
 						case got == "clean-ref" && want == "wantfn-arm":
-							return ""
-						case got == "eval-fault" && want == "clean-ref":
-							return "fault-distinct-from-clean"
-						case got == "clean-ref" && want == "eval-fault":
+							return "wantfn-distinct-from-clean"
+						case got == "wantfn-arm" && want == "clean-ref":
 							return ""
 						case got == "eval-fault" && want == "wantfn-arm":
 							return ""
@@ -2529,35 +2909,277 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 		)
 	}
 
-	// 5. Permissive custom Diff returning "" on both (got, clean) and (got, f.Want)
-	//    (while distinguishing f.Want from clean at construction) still fails the trial
-	//    because diff(got, clean) == "" is checked before diff(got, f.Want).
-	permissiveOutcomeDiff := law.Diff[string](func(got, want string) string {
-		if got == "want-distinct" && want == "clean" {
-			return "distinct"
+	// 5. Directional SingleFault diff(clean, want) slot ordering and target refinement under ErrTarget():
+	//    non-nil clean = errBase succeeds when f.Want = errors.Join(errBase, errExtra) and when
+	//    WantFn returns errors.Join(errBase, TargetAs(...)), fails with "matched clean baseline"
+	//    when faulted eval returns errBase, fails with "outcome mismatch" when faulted eval returns
+	//    an unrelated error, and fails at trial time when WantFn returns errBase (or a TargetAs
+	//    satisfied by clean).
+	{
+		errBase := errors.New("non-nil-clean-base")
+		errExtra := errors.New("fault-extra-detail")
+		errUnrelated := errors.New("unrelated-fault-err")
+		coordCheck := func(got, want *testCoordErr) string {
+			return law.Equal[testCoordErr]()(*got, *want)
 		}
-		return ""
-	})
-	expectCheckFail(
-		t,
-		baseTemp,
-		"SingleFault_PermissiveDiffStillRejectsCleanMatchingOutcome",
-		law.SingleFault(
-			assay.Just(1),
-			law.Pure(func(int) string { return "ambiguous-outcome" }),
-			"clean",
-			permissiveOutcomeDiff,
-			[]law.Fault[int, string]{
-				{
-					Name:  "accepted-fault",
-					Apply: func(_ *assay.T, _ int) int { return -1 },
-					Want:  "want-distinct",
+		refinementFaults := []law.Fault[int, error]{
+			law.PureFault("static-refinement", errors.Join(errBase, errExtra), func(v int) int {
+				return -100 - v
+			}),
+			law.PureFaultFn(
+				"dynamic-targetas-refinement",
+				func(v int) int { return -1 - v },
+				func(base, faulted int) error {
+					return errors.Join(
+						errBase,
+						law.TargetAs(&testCoordErr{Kind: "refined", Path: fmt.Sprintf("b=%d", base), Offset: faulted}, coordCheck),
+					)
 				},
-			},
-		),
-		[]assay.Option{assay.WithChecks(1)},
-		"matched clean baseline",
-	)
+			),
+		}
+		validRefinementEval := func(v int) error {
+			if v >= 0 {
+				return errBase
+			}
+			if v <= -100 {
+				return errors.Join(errBase, errExtra)
+			}
+			base := -v - 1
+			return fmt.Errorf("%w: %w", errBase, &testCoordErr{Kind: "refined", Path: fmt.Sprintf("b=%d", base), Offset: v})
+		}
+		stRef := expectCheckPass(
+			t,
+			baseTemp,
+			"SingleFault_DirectionalRefinementPass",
+			law.SingleFault(assay.Range(0, 20), law.Pure(validRefinementEval), errBase, law.ErrTarget(), refinementFaults),
+			assay.WithChecks(30),
+			assay.WithSeed(7),
+		)
+		if len(stRef.Labels) != 2 {
+			t.Fatalf("SingleFault directional refinement labels = %+v, want 2 arms", stRef.Labels)
+		}
+
+		expectCheckFail(
+			t,
+			baseTemp,
+			"SingleFault_DirectionalRefinementCleanMatchVerdict",
+			law.SingleFault(
+				assay.Just(4),
+				law.Pure(func(int) error { return errBase }),
+				errBase,
+				law.ErrTarget(),
+				[]law.Fault[int, error]{refinementFaults[0]},
+			),
+			[]assay.Option{assay.WithChecks(1)},
+			"matched clean baseline",
+		)
+		expectCheckFail(
+			t,
+			baseTemp,
+			"SingleFault_DirectionalRefinementOutcomeMismatchVerdict",
+			law.SingleFault(
+				assay.Just(4),
+				law.Pure(func(v int) error {
+					if v >= 0 {
+						return errBase
+					}
+					return errUnrelated
+				}),
+				errBase,
+				law.ErrTarget(),
+				[]law.Fault[int, error]{refinementFaults[0]},
+			),
+			[]assay.Option{assay.WithChecks(1)},
+			"outcome mismatch: error target mismatch:",
+		)
+		// Verify diff(got, clean) slot order inside the mismatch branch: when clean = Join(errBase, errExtra)
+		// and faulted got = errBase (strictly looser than clean), ErrTarget()(got, clean) != "" produces
+		// "outcome mismatch" rather than "matched clean baseline" (which reversed diff(clean, got) would emit).
+		expectCheckFail(
+			t,
+			baseTemp,
+			"SingleFault_DirectionalGotCleanSlotOrderOnPartialClean",
+			law.SingleFault(
+				assay.Just(4),
+				law.Pure(func(v int) error {
+					if v >= 0 {
+						return errors.Join(errBase, errExtra)
+					}
+					return errBase
+				}),
+				errors.Join(errBase, errExtra),
+				law.ErrTarget(),
+				[]law.Fault[int, error]{
+					law.PureFault("unrelated-target", errUnrelated, func(v int) int { return -v }),
+				},
+			),
+			[]assay.Option{assay.WithChecks(1)},
+			"outcome mismatch: error target mismatch:",
+		)
+
+		faultedEvalCalled := false
+		expectCheckFail(
+			t,
+			baseTemp,
+			"SingleFault_DirectionalWantFnReturningCleanBaseFailsBeforeEval",
+			law.SingleFault(
+				assay.Range(1, 5),
+				law.Pure(func(v int) error {
+					if v < 0 {
+						faultedEvalCalled = true
+						return errors.Join(errBase, errExtra)
+					}
+					return errBase
+				}),
+				errBase,
+				law.ErrTarget(),
+				[]law.Fault[int, error]{
+					law.PureFaultFn("wantfn-equals-clean-base", func(v int) int { return -v }, func(_, _ int) error {
+						return errBase
+					}),
+				},
+			),
+			[]assay.Option{assay.WithChecks(5), assay.WithShrinkTrials(0)},
+			"SingleFault (wantfn-equals-clean-base): WantFn(",
+		)
+		if faultedEvalCalled {
+			t.Fatalf("SingleFault invoked faulted eval after directional WantFn matched clean baseline")
+		}
+
+		// Converse directional slot check on WantFn: clean = errors.Join(errBase, errExtra)
+		// satisfies looser target errBase (diff(clean, want) == ""), whereas diff(want, clean) != "".
+		expectCheckFail(
+			t,
+			baseTemp,
+			"SingleFault_DirectionalWantFnLooserThanJoinedCleanFails",
+			law.SingleFault(
+				assay.Range(1, 5),
+				law.Pure(func(v int) error {
+					if v < 0 {
+						return errUnrelated
+					}
+					return errors.Join(errBase, errExtra)
+				}),
+				errors.Join(errBase, errExtra),
+				law.ErrTarget(),
+				[]law.Fault[int, error]{
+					law.PureFaultFn("wantfn-looser-than-clean", func(v int) int { return -v }, func(_, _ int) error {
+						return errBase
+					}),
+				},
+			),
+			[]assay.Option{assay.WithChecks(5), assay.WithShrinkTrials(0)},
+			"SingleFault (wantfn-looser-than-clean): WantFn(",
+		)
+
+		// Clean baseline specified as clean = TargetAs(...): unwraps want inside diff(clean, want)
+		// and formats clean cleanly via GoString() on dynamic WantFn refusal and no-op SUT clean-match verdicts.
+		cycTagEq := func(got, want *cyclicTargetErr) string {
+			return law.Equal[string]()(got.Tag, want.Tag)
+		}
+		cleanTargetAs := law.TargetAs(&cyclicTargetErr{Tag: "clean-op", Next: errBase}, cycTagEq)
+		expectCheckPass(
+			t,
+			baseTemp,
+			"SingleFault_CleanTargetAsRefinementPass",
+			law.SingleFault(
+				assay.Range(1, 10),
+				law.Pure(func(v int) error {
+					if v >= 0 {
+						return &cyclicTargetErr{Tag: "clean-op", Next: errBase}
+					}
+					return errors.Join(&cyclicTargetErr{Tag: "clean-op", Next: errBase}, errExtra)
+				}),
+				cleanTargetAs,
+				law.ErrTarget(),
+				[]law.Fault[int, error]{
+					law.PureFault("stricter-than-clean-targetas", errors.Join(cleanTargetAs, errExtra), func(v int) int {
+						return -v
+					}),
+				},
+			),
+			assay.WithChecks(10),
+			assay.WithSeed(7),
+		)
+
+		cleanTargetAsEvalCalled := false
+		expectCheckFail(
+			t,
+			baseTemp,
+			"SingleFault_CleanTargetAsWantFnMatchingTargetAsFails",
+			law.SingleFault(
+				assay.Range(1, 5),
+				law.Pure(func(v int) error {
+					if v < 0 {
+						cleanTargetAsEvalCalled = true
+						return errUnrelated
+					}
+					return &cyclicTargetErr{Tag: "clean-op", Next: errBase}
+				}),
+				cleanTargetAs,
+				law.ErrTarget(),
+				[]law.Fault[int, error]{
+					law.PureFaultFn("wantfn-matches-clean-targetas", func(v int) int { return -v }, func(_, _ int) error {
+						return law.TargetAs(&cyclicTargetErr{Tag: "clean-op", Next: errBase}, cycTagEq)
+					}),
+				},
+			),
+			[]assay.Option{assay.WithChecks(5), assay.WithShrinkTrials(0)},
+			`matching clean baseline TargetAs[*law_test.cyclicTargetErr](&law_test.cyclicTargetErr{Tag: "clean-op"`,
+		)
+		if cleanTargetAsEvalCalled {
+			t.Fatalf("SingleFault invoked faulted eval after WantFn matched clean TargetAs baseline")
+		}
+
+		expectCheckFail(
+			t,
+			baseTemp,
+			"SingleFault_CleanTargetAsWantFnLooserSentinelFails",
+			law.SingleFault(
+				assay.Range(1, 5),
+				law.Pure(func(v int) error {
+					if v < 0 {
+						cleanTargetAsEvalCalled = true
+						return errUnrelated
+					}
+					return &cyclicTargetErr{Tag: "clean-op", Next: errBase}
+				}),
+				cleanTargetAs,
+				law.ErrTarget(),
+				[]law.Fault[int, error]{
+					law.PureFaultFn("wantfn-looser-than-clean-targetas", func(v int) int { return -v }, func(_, _ int) error {
+						return errBase
+					}),
+				},
+			),
+			[]assay.Option{assay.WithChecks(5), assay.WithShrinkTrials(0)},
+			`matching clean baseline TargetAs[*law_test.cyclicTargetErr](&law_test.cyclicTargetErr{Tag: "clean-op"`,
+		)
+		if cleanTargetAsEvalCalled {
+			t.Fatalf("SingleFault invoked faulted eval after WantFn returned looser sentinel satisfied by clean TargetAs")
+		}
+
+		expectCheckFail(
+			t,
+			baseTemp,
+			"SingleFault_CleanTargetAsNoopSUTMatchedCleanVerdict",
+			law.SingleFault(
+				assay.Just(3),
+				law.Pure(func(int) error {
+					return &cyclicTargetErr{Tag: "clean-op", Next: errBase}
+				}),
+				cleanTargetAs,
+				law.ErrTarget(),
+				[]law.Fault[int, error]{
+					law.PureFault("stricter-than-clean-targetas", errors.Join(cleanTargetAs, errExtra), func(v int) int {
+						return -v
+					}),
+				},
+			),
+			[]assay.Option{assay.WithChecks(1)},
+			`matched clean baseline TargetAs[*law_test.cyclicTargetErr](&law_test.cyclicTargetErr{Tag: "clean-op"`,
+		)
+	}
 
 	// 6 & 7. Dynamic 1 -> 2 and 2 -> 1 eligibility shrinking preserving fixed full-slice arm indices:
 	for _, eligTC := range []struct {

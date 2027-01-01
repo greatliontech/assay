@@ -34,6 +34,22 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 	asPtrDiff := testCoordErrDiff()
 	asValDiff := law.ErrAs(law.Equal[valCoordErr]())
 	classDiff := law.ErrClass(func(err error) string { return err.Error() })
+	allValDiff := law.AllDiff(
+		func(got, want uint16) string {
+			if (got & 1) != (want & 1) {
+				return "parity mismatch"
+			}
+			return ""
+		},
+		eqDiff,
+	)
+	allErrDiff := law.AllDiff(isDiff, asPtrDiff)
+	sharedTargetAsDesc := errors.Join(
+		sentErr,
+		law.TargetAs(&testCoordErr{Kind: "underflow", Path: "/shared", Offset: -1}, func(got, want *testCoordErr) string {
+			return law.Equal[testCoordErr]()(*got, *want)
+		}),
+	)
 
 	u16Bij := law.Bijection[uint16, [2]byte]{
 		Forward: func(v uint16) ([2]byte, error) {
@@ -159,6 +175,24 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 				},
 			},
 		)},
+		{"SingleFaultTargetAsAndAllDiff", law.SingleFault(
+			assay.Range(0, 100),
+			law.Pure(func(v int) error {
+				if v == -1 {
+					return errors.Join(sentErr, &testCoordErr{Kind: "underflow", Path: "/shared", Offset: -1})
+				}
+				if v < -1 {
+					return sentCause
+				}
+				return nil
+			}),
+			nil,
+			targetDiff,
+			[]law.Fault[int, error]{
+				law.PureFault("fixed-coord", sharedTargetAsDesc, func(int) int { return -1 }),
+				law.PureFault("bare-cause", sentCause, func(v int) int { return -2 - v }),
+			},
+		)},
 	}
 
 	// 1. Concurrent -race sharing of every Diff, ErrDiff, and law property across workers.
@@ -222,6 +256,21 @@ func TestConcurrentSharingImmutabilityAndMinimizationContracts(t *testing.T) {
 			}
 			if classDiff(sentErr, sentErr) != "" || classDiff(sentErr, errors.New("other")) == "" {
 				errCh <- "ErrClass race mismatch"
+				return
+			}
+			if allValDiff(8, 8) != "" || allValDiff(8, 9) == "" || allValDiff(8, 10) == "" {
+				errCh <- "AllDiff value race mismatch"
+				return
+			}
+			sharedCoordGot := errors.Join(sentErr, &testCoordErr{Kind: "underflow", Path: "/shared", Offset: -1})
+			if allErrDiff(sharedCoordGot, sharedCoordGot) != "" ||
+				allErrDiff(sharedCoordGot, errors.Join(sentCause, &testCoordErr{Kind: "underflow", Path: "/shared", Offset: -1})) == "" {
+				errCh <- "AllDiff ErrDiff race mismatch"
+				return
+			}
+			if targetDiff(sharedCoordGot, sharedTargetAsDesc) != "" ||
+				targetDiff(sentErr, sharedTargetAsDesc) == "" {
+				errCh <- "ErrTarget+TargetAs race mismatch"
 				return
 			}
 			for _, sp := range sharedProps {

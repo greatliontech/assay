@@ -1726,6 +1726,220 @@ func TestDifferentialAndAlgebraicLawsPositiveAndSingleAxiomNegativeDuality(t *te
 		assay.WithSeed(19),
 	)
 
+	// 7a4. Heterogeneous SingleFault table under ErrTarget() + TargetAs + AllDiff:
+	//      mixes a bare sentinel arm, two distinct *Error struct types (*testCoordErr and *lawDomainErr),
+	//      errors.Join(errCategory, law.TargetAs(...)), PureFaultFn dynamic coordinates,
+	//      wildcard got.Is immunity, typed-nil got fail-closed guard, and exact diff mismatch text propagation.
+	errHeteroEmpty := errors.New("empty window limit")
+	heteroCoordDiff := law.AllDiff(
+		func(got, want *testCoordErr) string {
+			if got == nil || want == nil {
+				panic("TargetAs leaked nil *testCoordErr")
+			}
+			if got.Kind != want.Kind {
+				return fmt.Sprintf("coord.Kind: got %q, want %q", got.Kind, want.Kind)
+			}
+			return ""
+		},
+		func(got, want *testCoordErr) string {
+			if got.Path != want.Path || got.Offset != want.Offset {
+				return fmt.Sprintf("coord.Location: got %s@%d, want %s@%d", got.Path, got.Offset, want.Path, want.Offset)
+			}
+			return ""
+		},
+	)
+	heteroDomainDiff := func(got, want *lawDomainErr) string {
+		if got == nil || want == nil {
+			panic("TargetAs leaked nil *lawDomainErr")
+		}
+		if got.field != want.field || got.lo != want.lo || got.hi != want.hi {
+			return fmt.Sprintf("domain.Bounds: got %s[%d,%d], want %s[%d,%d]",
+				got.field, got.lo, got.hi, want.field, want.lo, want.hi)
+		}
+		return ""
+	}
+	evalHeteroWindow := law.Pure(func(w boundedWindow) error {
+		if w.Limit == 0 {
+			return errHeteroEmpty
+		}
+		if w.Lo < 0 {
+			return fmt.Errorf("window: %w: %w", errCategory, &testCoordErr{
+				Kind:   "negative-lo",
+				Path:   "window.lo",
+				Offset: w.Lo,
+			})
+		}
+		if w.Lo > w.Hi {
+			return &lawDomainErr{
+				field:    "window.bounds",
+				lo:       w.Lo,
+				hi:       w.Hi,
+				category: errCategory,
+				cause:    errWinInverted,
+			}
+		}
+		return nil
+	})
+	heteroFaults := []law.Fault[boundedWindow, error]{
+		law.PureFault("bare-sentinel-zero-limit", errHeteroEmpty, func(w boundedWindow) boundedWindow {
+			w.Limit = 0
+			return w
+		}),
+		law.PureFault(
+			"joined-coord-fixed-neg-lo",
+			errors.Join(
+				errCategory,
+				law.TargetAs(&testCoordErr{Kind: "negative-lo", Path: "window.lo", Offset: -42}, heteroCoordDiff),
+			),
+			func(w boundedWindow) boundedWindow {
+				w.Lo = -42
+				w.Hi = max(0, w.Hi)
+				return w
+			},
+		),
+		law.PureFaultFn(
+			"dynamic-domain-inverted-bounds",
+			func(w boundedWindow) boundedWindow {
+				w.Lo = w.Hi + 1
+				return w
+			},
+			func(base, faulted boundedWindow) error {
+				return errors.Join(
+					errCategory,
+					errWinInverted,
+					law.TargetAs(&lawDomainErr{
+						field: "window.bounds",
+						lo:    faulted.Lo,
+						hi:    base.Hi,
+					}, heteroDomainDiff),
+				)
+			},
+		).When(func(w boundedWindow) bool {
+			return w.Hi >= 0
+		}),
+	}
+	verifyLawDuality(t, "SingleFault_HeterogeneousErrTargetAndTargetAs",
+		law.SingleFault(winGen, evalHeteroWindow, nil, law.ErrTarget(), heteroFaults),
+		[]lawAxiomFault{
+			{
+				axiom: "bare-sentinel-arm-mismatch",
+				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) error {
+					if w.Limit == 0 {
+						return errWinWrong
+					}
+					return evalHeteroWindow(nil, w)
+				}), nil, law.ErrTarget(), heteroFaults),
+				wantSubstring: "does not match target empty window limit",
+			},
+			{
+				axiom: "coord-diff-field-text-propagated",
+				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) error {
+					if w.Lo < 0 {
+						return fmt.Errorf("window: %w: %w", errCategory, &testCoordErr{
+							Kind:   "negative-lo",
+							Path:   "window.lo",
+							Offset: -99,
+						})
+					}
+					return evalHeteroWindow(nil, w)
+				}), nil, law.ErrTarget(), heteroFaults),
+				wantSubstring: "error target mismatch: coord.Location: got window.lo@-99, want window.lo@-42",
+			},
+			{
+				axiom: "second-struct-dynamic-bounds-propagated",
+				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) error {
+					if w.Lo > w.Hi {
+						return &lawDomainErr{
+							field:    "window.bounds",
+							lo:       w.Hi,
+							hi:       w.Hi,
+							category: errCategory,
+							cause:    errWinInverted,
+						}
+					}
+					return evalHeteroWindow(nil, w)
+				}), nil, law.ErrTarget(), heteroFaults),
+				wantSubstring: "error target mismatch: domain.Bounds: got window.bounds[",
+			},
+			{
+				axiom: "missing-joined-category-rejected",
+				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) error {
+					if w.Lo < 0 {
+						return &testCoordErr{Kind: "negative-lo", Path: "window.lo", Offset: -42}
+					}
+					return evalHeteroWindow(nil, w)
+				}), nil, law.ErrTarget(), heteroFaults),
+				wantSubstring: "does not match target window validation error",
+			},
+			{
+				axiom: "wildcard-is-cannot-bypass-joined-targetas",
+				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) error {
+					if w.Lo < 0 {
+						return wildcardIsErr{cause: errCategory}
+					}
+					return evalHeteroWindow(nil, w)
+				}), nil, law.ErrTarget(), heteroFaults),
+				wantSubstring: "errors.As(*law_test.testCoordErr) mismatch: got law_test.wildcardIsErr",
+			},
+			{
+				axiom: "wildcard-is-cannot-bypass-root-targetas",
+				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) error {
+					if w.Lo < 0 {
+						return wildcardIsErr{cause: errCategory}
+					}
+					return evalHeteroWindow(nil, w)
+				}), nil, law.ErrTarget(), []law.Fault[boundedWindow, error]{
+					heteroFaults[0],
+					law.PureFault(
+						"root-targetas-neg-lo",
+						law.TargetAs(&testCoordErr{Kind: "negative-lo", Path: "window.lo", Offset: -42}, heteroCoordDiff),
+						func(w boundedWindow) boundedWindow {
+							w.Lo = -42
+							w.Hi = max(0, w.Hi)
+							return w
+						},
+					),
+					heteroFaults[2],
+				}),
+				wantSubstring: "errors.As(*law_test.testCoordErr) mismatch: got law_test.wildcardIsErr",
+			},
+			{
+				axiom: "typed-nil-struct-fails-closed",
+				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) error {
+					if w.Lo < 0 {
+						return errors.Join(errCategory, error((*testCoordErr)(nil)))
+					}
+					return evalHeteroWindow(nil, w)
+				}), nil, law.ErrTarget(), heteroFaults),
+				wantSubstring: "nil target: got *errors.joinError resolved to nil *law_test.testCoordErr",
+			},
+			{
+				axiom: "root-targetas-noop-sut-matched-clean-formats-targetas",
+				prop: law.SingleFault(winGen, law.Pure(func(w boundedWindow) error {
+					if w.Lo < 0 {
+						return nil
+					}
+					return evalHeteroWindow(nil, w)
+				}), nil, law.ErrTarget(), []law.Fault[boundedWindow, error]{
+					heteroFaults[0],
+					law.PureFault(
+						"root-targetas-neg-lo",
+						law.TargetAs(&testCoordErr{Kind: "negative-lo", Path: "window.lo", Offset: -42}, heteroCoordDiff),
+						func(w boundedWindow) boundedWindow {
+							w.Lo = -42
+							w.Hi = max(0, w.Hi)
+							return w
+						},
+					),
+					heteroFaults[2],
+				}),
+				wantSubstring: `matched clean baseline nil, want TargetAs[*law_test.testCoordErr](&law_test.testCoordErr{Kind: "negative-lo", Path: "window.lo", Offset: -42})`,
+			},
+		},
+		assay.WithChecks(50),
+		assay.WithSeed(19),
+	)
+
 	// 7b. SingleFault over non-comparable struct slices R = []richDiag using SliceDiff(Equaler[richDiag]()).
 	lintFindingsFn := func(w boundedWindow) []richDiag {
 		var out []richDiag

@@ -25,23 +25,27 @@
 //     implementing Equal(V) bool, [BytesEqual] for byte slices, [SlicesEqual]
 //     for slices of comparable elements, [SliceDiff] for element-by-element
 //     slice comparison under an element [Diff], [MapsEqual] for maps with
-//     comparable keys and values, and [MapDiff] for key-by-key map comparison
-//     under a value [Diff] with deterministic mismatch selection.
+//     comparable keys and values, [MapDiff] for key-by-key map comparison
+//     under a value [Diff] with deterministic mismatch selection, and
+//     [AllDiff] for short-circuiting sequential composition of one or more
+//     [Diff] (or [ErrDiff]) comparators.
 //   - Error comparisons: [ErrPresence] for symmetric nilness agreement, [ErrIs]
 //     for symmetric nilness plus fail-closed [errors.Is] agreement across
 //     non-nil target sentinels, [ErrTarget] for directional target matching
-//     including [errors.Join] multi-sentinel conjunctions, [ErrAs] for
-//     fail-closed structured target extraction via [errors.As] under a typed
-//     [Diff], and [ErrClass] for symmetric nilness plus equivalence under a
-//     classifier function.
+//     across sentinels, [TargetAs] typed structured-error descriptors, and
+//     [errors.Join] conjunctions, [ErrAs] for fail-closed structured target
+//     extraction from both got and want via [errors.As] under a typed [Diff],
+//     and [ErrClass] for symmetric nilness plus equivalence under a classifier
+//     function.
 //
 // Symmetric equivalence comparisons ([Equal], [BytesEqual], [SlicesEqual],
 // [MapsEqual], [ErrPresence], [ErrIs], [ErrClass], and symmetric [Equaler],
-// [SliceDiff], [MapDiff], or [ErrAs] instances) are suitable for all laws
-// including algebraic laws ([TotalOrder], [Commutative], [Associative], and
-// [JoinSemilattice]). Directional matchers such as [ErrTarget] (or [ErrAs]
-// wrapping a directional [Diff]) check got against target specification want
-// and are designed for [SingleFault], [Differential], and [DifferentialErr].
+// [SliceDiff], [MapDiff], [AllDiff], or [ErrAs] instances) are suitable for all
+// laws including algebraic laws ([TotalOrder], [Commutative], [Associative],
+// and [JoinSemilattice]). Directional matchers such as [ErrTarget] (including
+// [TargetAs] targets) or [ErrAs] and [AllDiff] wrapping a directional [Diff]
+// check got against target specification want and are designed for
+// [SingleFault], [Differential], and [DifferentialErr].
 //
 // # Codec and Bijection Laws
 //
@@ -117,10 +121,13 @@
 // omission via [assay.WeightedAlt.Pinned], runs the chosen fault mutation
 // (which may draw fault parameters), records its name via [assay.T.Event],
 // resolves the expected target outcome from static [Fault.Want] or dynamic
-// [Fault.WantFn] inside
-// [assay.T.WithoutDraws], and checks with distinct failure verdicts that the
-// faulted outcome differs from the clean baseline, matches the resolved target
-// outcome, and satisfies optional [Fault.Post] invariants. Because each trial
+// [Fault.WantFn] inside [assay.T.WithoutDraws] (failing immediately if
+// diff(clean, want) == "" on a dynamic [Fault.WantFn] target), evaluates
+// got := eval(t, faulted) inside [assay.T.WithoutDraws], and checks with
+// distinct failure verdicts that diff(got, want) == "" first (attributing
+// mismatches where diff(got, clean) == "" to the clean-baseline match verdict
+// and other mismatches to outcome mismatch) followed by optional [Fault.Post]
+// invariants inside [assay.T.WithoutDraws]. Because each trial
 // runs two eval calls (one clean baseline and one chosen fault) with 32:1
 // unreached-arm bias, expensive compiler or workspace evaluators can group all
 // fault arms of one eval into a single [SingleFault] table or pass
