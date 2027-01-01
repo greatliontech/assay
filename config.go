@@ -161,11 +161,62 @@ const (
 	deferredStackSepFunc       = "github.com/greatliontech/assay.runDeferredStackSep"
 	runWithTrialAnchorFunc     = "github.com/greatliontech/assay.runWithTrialAnchor"
 	runWithDeferredAnchorFunc  = "github.com/greatliontech/assay.runWithDeferredAnchor"
-	trialAnchorQ0Func          = "github.com/greatliontech/assay.runTrialAnchorQ0"
-	trialAnchorQ1Func          = "github.com/greatliontech/assay.runTrialAnchorQ1"
-	trialAnchorQ2Func          = "github.com/greatliontech/assay.runTrialAnchorQ2"
-	trialAnchorQ3Func          = "github.com/greatliontech/assay.runTrialAnchorQ3"
+	trialAnchorH0Func          = "github.com/greatliontech/assay.runTrialAnchorH0"
+	trialAnchorH1Func          = "github.com/greatliontech/assay.runTrialAnchorH1"
+	trialAnchorH2Func          = "github.com/greatliontech/assay.runTrialAnchorH2"
+	trialAnchorH3Func          = "github.com/greatliontech/assay.runTrialAnchorH3"
+	trialAnchorH4Func          = "github.com/greatliontech/assay.runTrialAnchorH4"
+	trialAnchorH5Func          = "github.com/greatliontech/assay.runTrialAnchorH5"
+	trialAnchorH6Func          = "github.com/greatliontech/assay.runTrialAnchorH6"
+	trialAnchorH7Func          = "github.com/greatliontech/assay.runTrialAnchorH7"
+	trialAnchorH8Func          = "github.com/greatliontech/assay.runTrialAnchorH8"
+	trialAnchorH9Func          = "github.com/greatliontech/assay.runTrialAnchorH9"
+	trialAnchorHAFunc          = "github.com/greatliontech/assay.runTrialAnchorHA"
+	trialAnchorHBFunc          = "github.com/greatliontech/assay.runTrialAnchorHB"
+	trialAnchorHCFunc          = "github.com/greatliontech/assay.runTrialAnchorHC"
+	trialAnchorHDFunc          = "github.com/greatliontech/assay.runTrialAnchorHD"
+	trialAnchorHEFunc          = "github.com/greatliontech/assay.runTrialAnchorHE"
+	trialAnchorHFFunc          = "github.com/greatliontech/assay.runTrialAnchorHF"
 )
+
+func decodeAnchorTowerDigit(fn string) (uint64, bool) {
+	switch fn {
+	case trialAnchorH0Func:
+		return 0, true
+	case trialAnchorH1Func:
+		return 1, true
+	case trialAnchorH2Func:
+		return 2, true
+	case trialAnchorH3Func:
+		return 3, true
+	case trialAnchorH4Func:
+		return 4, true
+	case trialAnchorH5Func:
+		return 5, true
+	case trialAnchorH6Func:
+		return 6, true
+	case trialAnchorH7Func:
+		return 7, true
+	case trialAnchorH8Func:
+		return 8, true
+	case trialAnchorH9Func:
+		return 9, true
+	case trialAnchorHAFunc:
+		return 10, true
+	case trialAnchorHBFunc:
+		return 11, true
+	case trialAnchorHCFunc:
+		return 12, true
+	case trialAnchorHDFunc:
+		return 13, true
+	case trialAnchorHEFunc:
+		return 14, true
+	case trialAnchorHFFunc:
+		return 15, true
+	default:
+		return 0, false
+	}
+}
 
 type layerOrigin struct {
 	ctorTrialAnchor uint64
@@ -226,19 +277,28 @@ func runDriverAttrSlot0(helperTB TB, fn func()) {
 	fn()
 }
 
-//go:noinline
-func runDriverAttrBoundary(helperTB TB, fn func()) {
-	if helperTB != nil {
-		helperTB.Helper()
+type noopTBHelper struct{}
+
+func (h noopTBHelper) Helper() {
+	_ = h
+}
+
+func resolveTBHelper(h TB) tbHelper {
+	if h != nil {
+		return h
 	}
+	return noopTBHelper{}
+}
+
+//go:noinline
+func runDriverAttrBoundary(h tbHelper, fn func()) {
+	h.Helper()
 	fn()
 }
 
 //go:noinline
 func runDriverAttrStart(tw *trialAnchorTower) {
-	if tw.helperTB != nil {
-		tw.helperTB.Helper()
-	}
+	tw.helper.Helper()
 	tw.step(0)
 }
 
@@ -251,28 +311,26 @@ const (
 	towerDriverAttr
 )
 
-const trialAnchorSepDigit uint8 = 4
+const trialAnchorSepDigit uint8 = 16
 
 type trialAnchorTower struct {
-	fn       func()
-	helperTB TB
-	n        int
-	kind     anchorTowerKind
-	digits   [72]uint8
+	fn     func()
+	helper tbHelper
+	n      int
+	kind   anchorTowerKind
+	digits [40]uint8
 }
 
-func (tw *trialAnchorTower) pushQuads(val uint64) {
+func (tw *trialAnchorTower) pushHex(val uint64) {
 	for val != 0 {
-		tw.digits[tw.n] = uint8(val & 3)
+		tw.digits[tw.n] = uint8(val & 0xf)
 		tw.n++
-		val >>= 2
+		val >>= 4
 	}
 }
 
 func (tw *trialAnchorTower) step(i int) {
-	if tw.helperTB != nil {
-		tw.helperTB.Helper()
-	}
+	tw.helper.Helper()
 	if i == tw.n {
 		switch tw.kind {
 		case towerTrial:
@@ -280,7 +338,7 @@ func (tw *trialAnchorTower) step(i int) {
 		case towerGoString:
 			runGoStringDigestBoundary(tw.fn)
 		case towerDriverAttr:
-			runDriverAttrBoundary(tw.helperTB, tw.fn)
+			runDriverAttrBoundary(tw.helper, tw.fn)
 		default:
 			runDeferredAnchorBoundary(tw.fn)
 		}
@@ -288,13 +346,37 @@ func (tw *trialAnchorTower) step(i int) {
 	}
 	switch tw.digits[i] {
 	case 0:
-		runTrialAnchorQ0(i+1, tw)
+		runTrialAnchorH0(i+1, tw)
 	case 1:
-		runTrialAnchorQ1(i+1, tw)
+		runTrialAnchorH1(i+1, tw)
 	case 2:
-		runTrialAnchorQ2(i+1, tw)
+		runTrialAnchorH2(i+1, tw)
 	case 3:
-		runTrialAnchorQ3(i+1, tw)
+		runTrialAnchorH3(i+1, tw)
+	case 4:
+		runTrialAnchorH4(i+1, tw)
+	case 5:
+		runTrialAnchorH5(i+1, tw)
+	case 6:
+		runTrialAnchorH6(i+1, tw)
+	case 7:
+		runTrialAnchorH7(i+1, tw)
+	case 8:
+		runTrialAnchorH8(i+1, tw)
+	case 9:
+		runTrialAnchorH9(i+1, tw)
+	case 10:
+		runTrialAnchorHA(i+1, tw)
+	case 11:
+		runTrialAnchorHB(i+1, tw)
+	case 12:
+		runTrialAnchorHC(i+1, tw)
+	case 13:
+		runTrialAnchorHD(i+1, tw)
+	case 14:
+		runTrialAnchorHE(i+1, tw)
+	case 15:
+		runTrialAnchorHF(i+1, tw)
 	default:
 		runDeferredStackSep(i+1, tw)
 	}
@@ -306,61 +388,123 @@ func runDeferredStackSep(i int, tw *trialAnchorTower) {
 }
 
 //go:noinline
-func runTrialAnchorQ0(i int, tw *trialAnchorTower) {
-	if tw.helperTB != nil {
-		tw.helperTB.Helper()
-	}
+func runTrialAnchorH0(i int, tw *trialAnchorTower) {
+	tw.helper.Helper()
 	tw.step(i)
 }
 
 //go:noinline
-func runTrialAnchorQ1(i int, tw *trialAnchorTower) {
-	if tw.helperTB != nil {
-		tw.helperTB.Helper()
-	}
+func runTrialAnchorH1(i int, tw *trialAnchorTower) {
+	tw.helper.Helper()
 	tw.step(i)
 }
 
 //go:noinline
-func runTrialAnchorQ2(i int, tw *trialAnchorTower) {
-	if tw.helperTB != nil {
-		tw.helperTB.Helper()
-	}
+func runTrialAnchorH2(i int, tw *trialAnchorTower) {
+	tw.helper.Helper()
 	tw.step(i)
 }
 
 //go:noinline
-func runTrialAnchorQ3(i int, tw *trialAnchorTower) {
-	if tw.helperTB != nil {
-		tw.helperTB.Helper()
-	}
+func runTrialAnchorH3(i int, tw *trialAnchorTower) {
+	tw.helper.Helper()
+	tw.step(i)
+}
+
+//go:noinline
+func runTrialAnchorH4(i int, tw *trialAnchorTower) {
+	tw.helper.Helper()
+	tw.step(i)
+}
+
+//go:noinline
+func runTrialAnchorH5(i int, tw *trialAnchorTower) {
+	tw.helper.Helper()
+	tw.step(i)
+}
+
+//go:noinline
+func runTrialAnchorH6(i int, tw *trialAnchorTower) {
+	tw.helper.Helper()
+	tw.step(i)
+}
+
+//go:noinline
+func runTrialAnchorH7(i int, tw *trialAnchorTower) {
+	tw.helper.Helper()
+	tw.step(i)
+}
+
+//go:noinline
+func runTrialAnchorH8(i int, tw *trialAnchorTower) {
+	tw.helper.Helper()
+	tw.step(i)
+}
+
+//go:noinline
+func runTrialAnchorH9(i int, tw *trialAnchorTower) {
+	tw.helper.Helper()
+	tw.step(i)
+}
+
+//go:noinline
+func runTrialAnchorHA(i int, tw *trialAnchorTower) {
+	tw.helper.Helper()
+	tw.step(i)
+}
+
+//go:noinline
+func runTrialAnchorHB(i int, tw *trialAnchorTower) {
+	tw.helper.Helper()
+	tw.step(i)
+}
+
+//go:noinline
+func runTrialAnchorHC(i int, tw *trialAnchorTower) {
+	tw.helper.Helper()
+	tw.step(i)
+}
+
+//go:noinline
+func runTrialAnchorHD(i int, tw *trialAnchorTower) {
+	tw.helper.Helper()
+	tw.step(i)
+}
+
+//go:noinline
+func runTrialAnchorHE(i int, tw *trialAnchorTower) {
+	tw.helper.Helper()
+	tw.step(i)
+}
+
+//go:noinline
+func runTrialAnchorHF(i int, tw *trialAnchorTower) {
+	tw.helper.Helper()
 	tw.step(i)
 }
 
 func runWithDriverAttrSlot(slot uint64, helperTB TB, fn func()) {
-	if helperTB != nil {
-		helperTB.Helper()
-	}
+	h := resolveTBHelper(helperTB)
+	h.Helper()
 	tw := trialAnchorTower{
-		fn:       fn,
-		helperTB: helperTB,
-		kind:     towerDriverAttr,
+		fn:     fn,
+		helper: h,
+		kind:   towerDriverAttr,
 	}
-	tw.pushQuads(slot)
+	tw.pushHex(slot)
 	runDriverAttrStart(&tw)
 }
 
 func runWithTrialAnchor(anchor uint64, fn func()) {
 	tw := trialAnchorTower{
-		fn:   fn,
-		kind: towerTrial,
+		fn:     fn,
+		helper: noopTBHelper{},
+		kind:   towerTrial,
 	}
-	tw.pushQuads(anchor)
+	tw.pushHex(anchor)
 	tw.digits[tw.n] = 0
-	tw.digits[tw.n+1] = 1
-	tw.digits[tw.n+2] = 2
-	tw.digits[tw.n+3] = 3
-	tw.n += 4
+	tw.digits[tw.n+1] = 15
+	tw.n += 2
 	tw.step(0)
 }
 
@@ -370,12 +514,13 @@ func runWithDeferredAnchor(anchor, stackHash uint64, fn func()) {
 		return
 	}
 	tw := trialAnchorTower{
-		fn: fn,
+		fn:     fn,
+		helper: noopTBHelper{},
 	}
-	tw.pushQuads(anchor)
+	tw.pushHex(anchor)
 	tw.digits[tw.n] = trialAnchorSepDigit
 	tw.n++
-	tw.pushQuads(stackHash)
+	tw.pushHex(stackHash)
 	tw.step(0)
 }
 
@@ -412,16 +557,29 @@ func walkStackFramesFrom(skip int, visit func(runtime.Frame) bool) {
 	}
 }
 
-func isOnTrialGoroutine() bool {
-	found := false
-	walkStackFramesFrom(2, func(fr runtime.Frame) bool {
-		if fr.Function == trialGoroutineEntryFunc {
-			found = true
-			return false
+func pcsContainFunc(pcs []uintptr, target string) bool {
+	for i := len(pcs) - 1; i >= 0; i-- {
+		if funcNameForPC(pcs[i]) == target {
+			return true
 		}
+	}
+	return false
+}
+
+func hasCallerFuncOnStack(skip int, target string) bool {
+	var stackBuf [64]uintptr
+	n := runtime.Callers(skip+1, stackBuf[:])
+	if pcsContainFunc(stackBuf[:n], target) {
 		return true
-	})
-	return found
+	}
+	if n < len(stackBuf) {
+		return false
+	}
+	return pcsContainFunc(collectOverflowCallerPCs(skip+2, len(stackBuf)*2), target)
+}
+
+func isOnTrialGoroutine() bool {
+	return hasCallerFuncOnStack(2, trialGoroutineEntryFunc)
 }
 
 func hashTrialLocalPCs(pcs []uintptr) uint64 {
@@ -476,20 +634,11 @@ func findStackDriverAttrSlot() (slotIdx int, found, onRootG bool) {
 	var curVal uint64
 	walkStackFramesFrom(2, func(fr runtime.Frame) bool {
 		if reading {
-			switch fr.Function {
-			case trialAnchorQ0Func:
-				curVal = (curVal << 2) | 0
+			if d, ok := decodeAnchorTowerDigit(fr.Function); ok {
+				curVal = (curVal << 4) | d
 				return true
-			case trialAnchorQ1Func:
-				curVal = (curVal << 2) | 1
-				return true
-			case trialAnchorQ2Func:
-				curVal = (curVal << 2) | 2
-				return true
-			case trialAnchorQ3Func:
-				curVal = (curVal << 2) | 3
-				return true
-			case driverAttrStartFunc:
+			}
+			if fr.Function == driverAttrStartFunc {
 				slotIdx = int(curVal)
 				found = true
 				return false
@@ -519,33 +668,22 @@ func captureLayerOrigin(discardKind string) (disc discardOrigin, origin layerOri
 	var firstFrame runtime.Frame
 	haveFirst := false
 	boundary := ""
-	readingQuads := false
+	readingDigits := false
 	skipPrologue := 0
 	var curVal uint64
 	var deferredStackHash uint64
 	var anchor uint64
-	appendQuad := func(d uint64) {
-		if skipPrologue > 0 {
-			skipPrologue--
-			return
-		}
-		curVal = (curVal << 2) | d
-	}
 	walkStackFramesFrom(2, func(fr runtime.Frame) bool {
-		if readingQuads {
+		if readingDigits {
+			if d, ok := decodeAnchorTowerDigit(fr.Function); ok {
+				if skipPrologue > 0 {
+					skipPrologue--
+				} else {
+					curVal = (curVal << 4) | d
+				}
+				return true
+			}
 			switch fr.Function {
-			case trialAnchorQ0Func:
-				appendQuad(0)
-				return true
-			case trialAnchorQ1Func:
-				appendQuad(1)
-				return true
-			case trialAnchorQ2Func:
-				appendQuad(2)
-				return true
-			case trialAnchorQ3Func:
-				appendQuad(3)
-				return true
 			case deferredStackSepFunc:
 				deferredStackHash = curVal
 				curVal = 0
@@ -560,12 +698,12 @@ func captureLayerOrigin(discardKind string) (disc discardOrigin, origin layerOri
 		switch fr.Function {
 		case trialAnchorBoundaryFunc:
 			boundary = fr.Function
-			readingQuads = true
-			skipPrologue = 4
+			readingDigits = true
+			skipPrologue = 2
 			return true
 		case deferredAnchorBoundaryFunc:
 			boundary = fr.Function
-			readingQuads = true
+			readingDigits = true
 			return true
 		}
 		if !strings.HasPrefix(fr.Function, "runtime.") && !isAssayProdFrame(fr) {

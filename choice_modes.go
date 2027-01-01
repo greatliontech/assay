@@ -498,7 +498,8 @@ func (t *T) filterRetry(origin discardOrigin, tryOnce func() bool) {
 
 func (t *T) drawSwarmMask(weights []uint32) []bool {
 	mask := make([]bool, len(weights))
-	var posIdxs []int
+	var posBuf [16]int
+	posIdxs := posBuf[:0]
 	enabled := 0
 	for i, w := range weights {
 		if w > 0 {
@@ -519,26 +520,20 @@ func (t *T) getOrDrawSwarmMaskFor(inst *swarmInst, weights []uint32, forceSwarm 
 	if t.mode != modeAuto || t.standalone || (!t.swarmEnabled && !forceSwarm) || inst == nil {
 		return nil
 	}
+	key := swarmMaskKey{arity: len(weights)}
 	if inst.trialCtorHash != 0 {
-		key := swarmSiteKey{ctorHash: inst.trialCtorHash, arity: len(weights)}
-		if m, ok := t.swarmSiteMasks[key]; ok {
-			return m
-		}
-		mask := t.drawSwarmMask(weights)
-		if t.swarmSiteMasks == nil {
-			t.swarmSiteMasks = make(map[swarmSiteKey][]bool, 4)
-		}
-		t.swarmSiteMasks[key] = mask
-		return mask
+		key.ctorHash = inst.trialCtorHash
+	} else {
+		key.inst = inst
 	}
-	if m, ok := t.swarmMasks[inst]; ok && len(m) == len(weights) {
+	if m, ok := t.swarmMasks[key]; ok {
 		return m
 	}
 	mask := t.drawSwarmMask(weights)
 	if t.swarmMasks == nil {
-		t.swarmMasks = make(map[*swarmInst][]bool, 4)
+		t.swarmMasks = make(map[swarmMaskKey][]bool, 4)
 	}
-	t.swarmMasks[inst] = mask
+	t.swarmMasks[key] = mask
 	return mask
 }
 

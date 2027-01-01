@@ -41,10 +41,11 @@ func BenchmarkCheckMustExhaust(b *testing.B) {
 
 func BenchmarkCheckShrinkCounterexample(b *testing.B) {
 	slG := Slice(Range(0, 100), 0, 20)
+	spy := newSpyTB(b, "BenchShrink")
 	b.ReportAllocs()
 	var sink int
 	for b.Loop() {
-		spy := newSpyTB(b, "BenchShrink")
+		spy.resetForBench()
 		st := Check(spy, func(at *T) {
 			xs := slG.Draw(at, "xs")
 			sum := 0
@@ -341,4 +342,373 @@ func BenchmarkDriverWithRequireOpsReached(b *testing.B) {
 		sink ^= st.Checks ^ len(st.Driver.Executed)
 	}
 	runtime.KeepAlive(sink)
+}
+
+func BenchmarkBytesAndUTF8Crossover(b *testing.B) {
+	const checks = 20
+	for _, size := range []struct {
+		label string
+		bytes int
+		runes int
+	}{
+		{"64B", 64, 16},
+		{"512B", 512, 132},
+		{"4KiB", 4096, 1050},
+	} {
+		b.Run("Bytes/"+size.label, func(b *testing.B) {
+			gen := Bytes(size.bytes, size.bytes)
+			spy := newSpyTB(b, "BenchBytes_"+size.label)
+			b.ReportAllocs()
+			b.SetBytes(int64(checks * size.bytes))
+			var sink int
+			for b.Loop() {
+				st := Check(spy, func(at *T) {
+					buf := gen.Draw(at, "buf")
+					sink ^= len(buf) ^ int(buf[0])
+				}, WithChecks(checks), WithSeed(13), WithEnv(nil))
+				sink ^= st.Checks
+			}
+			runtime.KeepAlive(sink)
+		})
+		b.Run("UTF8/"+size.label, func(b *testing.B) {
+			gen := String(size.runes, size.runes)
+			setupSpy := newSpyTB(b, "BenchUTF8_"+size.label)
+			var totalBytes int64
+			Check(setupSpy, func(at *T) {
+				s := gen.Draw(at, "s")
+				totalBytes += int64(len(s))
+			}, WithChecks(checks), WithSeed(13), WithEnv(nil))
+			spy := newSpyTB(b, "BenchUTF8_"+size.label)
+			b.ReportAllocs()
+			b.SetBytes(totalBytes)
+			var sink int
+			for b.Loop() {
+				st := Check(spy, func(at *T) {
+					s := gen.Draw(at, "s")
+					sink ^= len(s) ^ int(s[0])
+				}, WithChecks(checks), WithSeed(13), WithEnv(nil))
+				sink ^= st.Checks
+			}
+			runtime.KeepAlive(sink)
+		})
+	}
+}
+
+func BenchmarkCheckTargetedSearch(b *testing.B) {
+	xsGen := Slice(Range(-500, 500), 2, 12)
+	yGen := Range(0, 1000)
+	spy := newSpyTB(b, "BenchTargetedSearch")
+	b.ReportAllocs()
+	var sink int
+	for b.Loop() {
+		st := Check(spy, func(at *T) {
+			xs := xsGen.Draw(at, "xs")
+			y := yGen.Draw(at, "y")
+			sum := 0
+			for _, v := range xs {
+				sum += v
+			}
+			at.Target("sum", float64(sum))
+			at.Target("spread", float64(len(xs)*y))
+			sink ^= sum ^ y
+		}, WithChecks(60), WithSeed(23), WithEnv(nil))
+		sink ^= st.Checks ^ len(st.Targets)
+	}
+	runtime.KeepAlive(sink)
+}
+
+func BenchmarkShrinkWorkloads(b *testing.B) {
+	b.Run("Slice64", func(b *testing.B) {
+		slG := Slice(Range(0, 1000), 0, 64)
+		spy := newSpyTB(b, "BenchShrinkSlice64")
+		b.ReportAllocs()
+		var sink int
+		for b.Loop() {
+			spy.resetForBench()
+			st := Check(spy, func(at *T) {
+				xs := slG.Draw(at, "xs")
+				sum := 0
+				for _, v := range xs {
+					sum += v
+				}
+				if len(xs) >= 4 && sum >= 200 {
+					at.FailNow()
+				}
+			}, WithChecks(60), WithSeed(77), WithShrinkTrials(250), WithEnv(nil))
+			sink ^= st.ShrinkTrials
+		}
+		runtime.KeepAlive(sink)
+	})
+
+	b.Run("RecursiveAST", func(b *testing.B) {
+		type shrinkTree struct {
+			val   int
+			left  *shrinkTree
+			right *shrinkTree
+		}
+		var evalTree func(*shrinkTree) (sum, internals int)
+		evalTree = func(n *shrinkTree) (int, int) {
+			if n == nil {
+				return 0, 0
+			}
+			if n.left == nil && n.right == nil {
+				return n.val, 0
+			}
+			ls, li := evalTree(n.left)
+			rs, ri := evalTree(n.right)
+			return ls + rs, 1 + li + ri
+		}
+		treeGen := Recursive(
+			Map(Range(0, 50), func(v int) *shrinkTree { return &shrinkTree{val: v} }),
+			func(self *Gen[*shrinkTree]) *Gen[*shrinkTree] {
+				return Custom(func(at *T) *shrinkTree {
+					return &shrinkTree{
+						left:  self.Draw(at, "l"),
+						right: self.Draw(at, "r"),
+					}
+				})
+			},
+			WithMaxDepth(5),
+		)
+		spy := newSpyTB(b, "BenchShrinkRecursiveAST")
+		b.ReportAllocs()
+		var sink int
+		for b.Loop() {
+			spy.resetForBench()
+			st := Check(spy, func(at *T) {
+				tr := treeGen.Draw(at, "tree")
+				sum, internals := evalTree(tr)
+				if internals >= 1 && sum >= 35 {
+					at.FailNow()
+				}
+			}, WithChecks(60), WithSeed(19), WithShrinkTrials(250), WithEnv(nil))
+			sink ^= st.ShrinkTrials
+		}
+		runtime.KeepAlive(sink)
+	})
+
+	b.Run("Driver30Steps", func(b *testing.B) {
+		fix := buildKVParityFixture(WithSteps(10, 30))
+		spy := newSpyTB(b, "BenchShrinkDriver30Steps")
+		b.ReportAllocs()
+		var sink int
+		for b.Loop() {
+			spy.resetForBench()
+			st := Check(spy, func(at *T) {
+				m := newKVParityModel()
+				s := newKVParitySUT()
+				fix.drv.Run(at, &m, s)
+				if len(s.store) >= 2 {
+					total := 0
+					for _, v := range s.store {
+						total += v
+					}
+					if total >= 25 {
+						at.FailNow()
+					}
+				}
+			}, WithChecks(40), WithSeed(29), WithShrinkTrials(250), WithEnv(nil))
+			sink ^= st.ShrinkTrials
+		}
+		runtime.KeepAlive(sink)
+	})
+}
+
+func BenchmarkCheckAssayReplay(b *testing.B) {
+	intG := Range(0, 1000)
+	strG := String(2, 12, RuneRange('a', 'z'))
+	slG := Slice(Range(-50, 50), 1, 8)
+	prop := func(at *T) {
+		x := intG.Draw(at, "x")
+		s := strG.Draw(at, "s")
+		xs := slG.Draw(at, "xs")
+		if x >= 40 && len(s) >= 2 && len(xs) >= 1 {
+			at.FailNow()
+		}
+	}
+	const benchName = "BenchCheckAssayReplay"
+	setupSpy := newSpyTB(b, benchName)
+	Check(setupSpy, prop, WithChecks(50), WithSeed(7), WithShrinkTrials(100), WithEnv(nil))
+	replayTok, ok := extractReplayToken(setupSpy.joinedErrors())
+	if !ok {
+		b.Fatalf("failed to capture setup replay token from %q", setupSpy.joinedErrors())
+	}
+	replayEnv := mapEnv(map[string]string{"ASSAY_REPLAY": replayTok})
+	spy := newSpyTB(b, benchName)
+	b.ReportAllocs()
+	var sink int
+	for b.Loop() {
+		spy.resetForBench()
+		st := Check(spy, prop, replayEnv)
+		sink ^= st.Checks
+	}
+	runtime.KeepAlive(sink)
+}
+
+func BenchmarkCollectionCombinatorsScaling(b *testing.B) {
+	pool32 := make([]int, 32)
+	for i := range pool32 {
+		pool32[i] = i
+	}
+	pool128 := make([]int, 128)
+	for i := range pool128 {
+		pool128[i] = i
+	}
+	pool256 := make([]int, 256)
+	for i := range pool256 {
+		pool256[i] = i
+	}
+
+	b.Run("Perm", func(b *testing.B) {
+		gen := Perm(pool32)
+		spy := newSpyTB(b, "BenchColPerm")
+		b.ReportAllocs()
+		var sink int
+		for b.Loop() {
+			st := Check(spy, func(at *T) {
+				xs := gen.Draw(at, "p")
+				sink ^= len(xs) ^ xs[0]
+			}, WithChecks(25), WithSeed(11), WithEnv(nil))
+			sink ^= st.Checks
+		}
+		runtime.KeepAlive(sink)
+	})
+
+	b.Run("PermSlice", func(b *testing.B) {
+		gen := PermSlice(pool256, 8, 24)
+		spy := newSpyTB(b, "BenchColPermSlice")
+		b.ReportAllocs()
+		var sink int
+		for b.Loop() {
+			st := Check(spy, func(at *T) {
+				xs := gen.Draw(at, "ps")
+				sink ^= len(xs) ^ xs[0]
+			}, WithChecks(25), WithSeed(11), WithEnv(nil))
+			sink ^= st.Checks
+		}
+		runtime.KeepAlive(sink)
+	})
+
+	b.Run("Subslice", func(b *testing.B) {
+		gen := Subslice(pool128, 8, 32)
+		spy := newSpyTB(b, "BenchColSubslice")
+		b.ReportAllocs()
+		var sink int
+		for b.Loop() {
+			st := Check(spy, func(at *T) {
+				xs := gen.Draw(at, "sub")
+				sink ^= len(xs) ^ xs[0]
+			}, WithChecks(25), WithSeed(11), WithEnv(nil))
+			sink ^= st.Checks
+		}
+		runtime.KeepAlive(sink)
+	})
+
+	b.Run("UniqueSlice", func(b *testing.B) {
+		gen := UniqueSlice(Range(0, 255), 16, 32)
+		spy := newSpyTB(b, "BenchColUniqueSlice")
+		b.ReportAllocs()
+		var sink int
+		for b.Loop() {
+			st := Check(spy, func(at *T) {
+				xs := gen.Draw(at, "uniq")
+				sink ^= len(xs) ^ xs[0]
+			}, WithChecks(25), WithSeed(11), WithEnv(nil))
+			sink ^= st.Checks
+		}
+		runtime.KeepAlive(sink)
+	})
+}
+
+type benchNestedGoStringer struct {
+	Label string
+	Child any
+}
+
+func (n *benchNestedGoStringer) GoString() string {
+	return "benchGS(" + FormatValue(n.Label) + ", " + FormatValue(n.Child) + ")"
+}
+
+func BenchmarkFormatValue(b *testing.B) {
+	b.Run("DeepAST", BenchmarkFormatValueDeepAST)
+
+	b.Run("WideMap", func(b *testing.B) {
+		wide := make(map[string]int, 64)
+		for i := range 64 {
+			wide["key_"+itoaArm(uint64(i))] = i * 7
+		}
+		sample := FormatValue(wide)
+		b.ReportAllocs()
+		b.SetBytes(int64(len(sample)))
+		var sink int
+		for b.Loop() {
+			sink ^= len(FormatValue(wide))
+		}
+		runtime.KeepAlive(sink)
+	})
+
+	b.Run("NestedGoStringer", func(b *testing.B) {
+		leaf := &benchNestedGoStringer{Label: "leaf", Child: []int{1, 2, 3}}
+		mid := &benchNestedGoStringer{Label: "mid", Child: leaf}
+		root := &benchNestedGoStringer{Label: "root", Child: mid}
+		sample := FormatValue(root)
+		b.ReportAllocs()
+		b.SetBytes(int64(len(sample)))
+		var sink int
+		for b.Loop() {
+			sink ^= len(FormatValue(root))
+		}
+		runtime.KeepAlive(sink)
+	})
+
+	b.Run("LargePayloadTruncation", func(b *testing.B) {
+		huge := make([]string, 1500)
+		for i := range huge {
+			huge[i] = "truncation_bench_segment_0123456789abcdef"
+		}
+		sample := FormatValue(huge)
+		b.ReportAllocs()
+		b.SetBytes(int64(len(sample)))
+		var sink int
+		for b.Loop() {
+			sink ^= len(FormatValue(huge))
+		}
+		runtime.KeepAlive(sink)
+	})
+}
+
+func BenchmarkMakeFuzzEndToEnd(b *testing.B) {
+	for _, tc := range []struct {
+		name string
+		size int
+	}{
+		{"32B", 32},
+		{"512B", 512},
+		{"4KiB", 4096},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			half := max(4, tc.size/2)
+			bytesGen := Bytes(half, tc.size-tc.size/4)
+			strGen := String(2, max(8, tc.size/16))
+			intsGen := Slice(Range(-1000, 1000), 1, max(4, tc.size/64))
+			var sink int
+			prop := func(at *T) {
+				raw := bytesGen.Draw(at, "raw")
+				s := strGen.Draw(at, "str")
+				xs := intsGen.Draw(at, "xs")
+				sink ^= len(raw) ^ len(s) ^ len(xs)
+			}
+			seed := make([]byte, tc.size)
+			for i := range seed {
+				seed[i] = byte(i*37 + 13)
+			}
+			spy := newSpyTB(b, "BenchMakeFuzz_"+tc.name)
+			b.ReportAllocs()
+			b.SetBytes(int64(len(seed)))
+			for b.Loop() {
+				runMakeFuzzTarget(spy, prop, seed)
+			}
+			runtime.KeepAlive(sink)
+		})
+	}
 }

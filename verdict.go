@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
-	"io"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -147,9 +146,13 @@ const (
 //   - sawUnexpectedGoexit: whether any runtime.Goexit frame inside the caller's
 //     scope was invoked by a frame other than (*T).exitIntentional.
 func inspectScopeUnwind(unwoundDepths *[]int, scopeFunc string) (topIsPanic, sawUnexpectedGoexit bool) {
-	funcs := make([]string, 0, 32)
+	var funcBuf [48]string
+	funcs := funcBuf[:0]
 	walkStackFramesFrom(3, func(fr runtime.Frame) bool {
 		funcs = append(funcs, fr.Function)
+		if unwoundDepths == nil && fr.Function == scopeFunc {
+			return false
+		}
 		return true
 	})
 	seenUnwinder := false
@@ -169,8 +172,8 @@ func inspectScopeUnwind(unwoundDepths *[]int, scopeFunc string) (topIsPanic, saw
 			continue
 		}
 		if fn == scopeFunc {
-			depth := len(funcs) - i
 			if unwoundDepths != nil {
+				depth := len(funcs) - i
 				if slices.Contains(*unwoundDepths, depth) {
 					continue
 				}
@@ -191,7 +194,8 @@ func panicStackSigFromPCs(pcs []uintptr) ([32]byte, bool) {
 		return [32]byte{}, false
 	}
 	frames := runtime.CallersFrames(pcs)
-	h := sha256.New()
+	var rawBuf [512]byte
+	raw := rawBuf[:0]
 	var pcBuf [9]byte
 	hashing := false
 	hashedFrames := 0
@@ -208,10 +212,10 @@ func panicStackSigFromPCs(pcs []uintptr) ([32]byte, bool) {
 			if fr.Function == observeStepFunc {
 				break
 			}
-			_, _ = io.WriteString(h, fr.Function)
+			raw = append(raw, fr.Function...)
 			pcBuf[0] = 0
 			binary.LittleEndian.PutUint64(pcBuf[1:], uint64(fr.PC))
-			_, _ = h.Write(pcBuf[:])
+			raw = append(raw, pcBuf[:]...)
 			hashedFrames++
 		}
 		if !more {
@@ -221,9 +225,7 @@ func panicStackSigFromPCs(pcs []uintptr) ([32]byte, bool) {
 	if !hashing || hashedFrames == 0 {
 		return [32]byte{}, false
 	}
-	var out [32]byte
-	h.Sum(out[:0])
-	return out, true
+	return sha256.Sum256(raw), true
 }
 
 // observeStep executes fn and records normal completion, any recovered panic

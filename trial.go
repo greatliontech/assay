@@ -116,7 +116,8 @@ type swarmInst struct {
 	trialCtorHash uint64
 }
 
-type swarmSiteKey struct {
+type swarmMaskKey struct {
+	inst     *swarmInst
 	ctorHash uint64
 	arity    int
 }
@@ -157,8 +158,7 @@ type T struct {
 	tape           shrink.Tape
 	recordMeta     bool
 	swarmEnabled   bool
-	swarmMasks     map[*swarmInst][]bool
-	swarmSiteMasks map[swarmSiteKey][]bool
+	swarmMasks     map[swarmMaskKey][]bool
 	permGroupSeq   uint32
 	drawDepth      int
 	drawCalls      int
@@ -241,11 +241,24 @@ const (
 
 var _ TB = (*T)(nil)
 
-func (t *T) requireActive(op string) {
+func (t *T) panicIfNil(op string) {
 	if t == nil {
 		panic("assay: " + op + " called on nil *T")
 	}
+}
+
+func (t *T) requireActive(op string) {
+	t.panicIfNil(op)
 	if !t.active.Load() {
+		panic("assay: " + op + " called on inactive *T")
+	}
+}
+
+func (t *T) lockActive(op string) {
+	t.panicIfNil(op)
+	t.mu.Lock()
+	if !t.active.Load() {
+		t.mu.Unlock()
 		panic("assay: " + op + " called on inactive *T")
 	}
 }
@@ -648,11 +661,11 @@ func (t *T) Verdict(class string) {
 	if class == "" {
 		panic("assay: Verdict class must not be empty")
 	}
-	t.requireActive("Verdict")
+	t.lockActive("Verdict")
 	if t.mode == modeMakeFuzz || t.standalone {
+		t.mu.Unlock()
 		return
 	}
-	t.mu.Lock()
 	t.explicitVerdict = class
 	t.hasExplicitVerdict = true
 	t.mu.Unlock()
@@ -704,11 +717,11 @@ func (t *T) Classify(label string, hit bool) {
 	if label == "" {
 		panic("assay: Classify label must not be empty")
 	}
-	t.requireActive("Classify")
+	t.lockActive("Classify")
 	if !hit || !t.trackTelemetry() {
+		t.mu.Unlock()
 		return
 	}
-	t.mu.Lock()
 	if _, exists := t.trialLabels[label]; !exists {
 		if t.trialLabels == nil {
 			t.trialLabels = make(map[string]struct{}, 4)
@@ -774,8 +787,7 @@ func (t *T) RequireReached(labels ...string) {
 			panic("assay: RequireReached label must not be empty")
 		}
 	}
-	t.requireActive("RequireReached")
-	t.mu.Lock()
+	t.lockActive("RequireReached")
 	closed := !t.checkDrawAllowed() || t.prologueClosed.Load() || t.inCleanup
 	if closed {
 		t.mu.Unlock()
@@ -830,8 +842,7 @@ func (t *T) OnFailure(fn func() string) {
 	if fn == nil {
 		panic("assay: OnFailure requires non-nil callback")
 	}
-	t.requireActive("OnFailure")
-	t.mu.Lock()
+	t.lockActive("OnFailure")
 	t.onFailure = append(t.onFailure, fn)
 	t.mu.Unlock()
 }
@@ -842,15 +853,16 @@ func (t *T) OnFailure(fn func() string) {
 // a no-op during shrinking, flaky-replay verification, [MakeFuzz], and
 // standalone [TB] execution). Panics if t is inactive.
 func (t *T) FlushRepro() {
-	t.requireActive("FlushRepro")
+	t.lockActive("FlushRepro")
 	if t.standalone || t.mode == modeAdaptiveReplay || t.mode == modeMakeFuzz {
+		t.mu.Unlock()
 		return
 	}
 	if t.mode == modeStrictReplay && t.strict != nil && t.strict.isFlakyCheck {
+		t.mu.Unlock()
 		return
 	}
 	// Snapshot current recorded events safely under t.mu.
-	t.mu.Lock()
 	evs := ir.CloneEvents(t.tape.Events)
 	t.mu.Unlock()
 	t.env.writeFlushRepro(evs)
@@ -1374,10 +1386,7 @@ func (env *runnerEnv) runOneTrial(spec trialSpec, prop func(*T)) trialResult {
 	}
 	var initTape shrink.Tape
 	if spec.mode != modeMakeFuzz {
-		initTape.Events = make([]ir.Event, 0, 16)
-		if spec.recordMeta {
-			initTape.Meta = make([]shrink.EventMeta, 0, 16)
-		}
+		initTape = env.takeScratchTape(spec.recordMeta)
 	}
 	at := &T{
 		env:           env,
@@ -1402,7 +1411,6 @@ func (env *runnerEnv) runOneTrial(spec trialSpec, prop func(*T)) trialResult {
 	at.spanKindStack = at.spanKindBuf[:0]
 	at.choiceScratch = at.choiceBuf[:0]
 	at.active.Store(true)
-	defer at.active.Store(false)
 
 	done := make(chan struct{})
 	go at.runTrialGoroutine(prop, done)
@@ -1421,6 +1429,7 @@ func (t *T) runTrialLifecycle(prop func(*T)) {
 	})
 }
 
+//go:noinline
 func (t *T) runTrialGoroutine(prop func(*T), done chan<- struct{}) {
 	defer close(done)
 	if t.trialAnchor != 0 {
@@ -1437,6 +1446,9 @@ func (t *T) runTrialGoroutine(prop func(*T), done chan<- struct{}) {
 func (t *T) finalizeTrial(completedNormally bool) trialResult {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.active.Store(false)
+	resTape := t.tape
+	t.tape = shrink.Tape{}
 
 	var outcome trialOutcome
 	switch {
@@ -1513,7 +1525,7 @@ func (t *T) finalizeTrial(completedNormally bool) trialResult {
 		logs:                  t.logBuf.String(),
 		onFailure:             slices.Clone(t.onFailure),
 		capturedDraws:         slices.Clone(t.capturedDraws),
-		tape:                  t.tape,
+		tape:                  resTape,
 		drawCalls:             t.drawCalls,
 		wasDiscarded:          t.discarded,
 		discardReason:         t.discardReason,

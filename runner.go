@@ -27,6 +27,8 @@ func computeDiscardCap(checks int) int {
 	return max(100, 10*checks)
 }
 
+const maxRetainedScratchTapeCap = 4096
+
 type runnerEnv struct {
 	outerTB      TB
 	parentCtx    context.Context
@@ -45,6 +47,44 @@ type runnerEnv struct {
 	stackMu          sync.Mutex
 	invokeStackCache map[[32]byte]string
 	boundaryReturnPC atomic.Uintptr
+	scratchMu        sync.Mutex
+	scratchEvents    []ir.Event
+	scratchMeta      []shrink.EventMeta
+}
+
+func (env *runnerEnv) takeScratchTape(recordMeta bool) shrink.Tape {
+	env.scratchMu.Lock()
+	evs := env.scratchEvents
+	env.scratchEvents = nil
+	var meta []shrink.EventMeta
+	if recordMeta {
+		meta = env.scratchMeta
+		env.scratchMeta = nil
+	}
+	env.scratchMu.Unlock()
+	if evs == nil {
+		evs = make([]ir.Event, 0, 16)
+	}
+	if recordMeta && meta == nil {
+		meta = make([]shrink.EventMeta, 0, 16)
+	}
+	return shrink.Tape{Events: evs, Meta: meta}
+}
+
+func (env *runnerEnv) putScratchTape(t *shrink.Tape) {
+	evs := t.Events
+	meta := t.Meta
+	*t = shrink.Tape{}
+	clear(evs)
+	clear(meta)
+	env.scratchMu.Lock()
+	if evs != nil && cap(evs) <= maxRetainedScratchTapeCap {
+		env.scratchEvents = evs[:0]
+	}
+	if meta != nil && cap(meta) <= maxRetainedScratchTapeCap {
+		env.scratchMeta = meta[:0]
+	}
+	env.scratchMu.Unlock()
 }
 
 func (env *runnerEnv) hasCommittedLabel(label string) bool {
@@ -900,6 +940,7 @@ func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 	var seenTrialReached map[string]struct{}
 	passingDrawCalls := 0
 	passingDriverPhases := 0
+	var sharedHintCur shrink.ReplayCursor
 
 	defer func() {
 		if sess.mode == modeAuto {
@@ -921,7 +962,8 @@ func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 		var hintCur *shrink.ReplayCursor
 		if sess.mode == modeAuto && targetSched.HasTargets() {
 			if cand, _, ok := targetSched.NextCandidate(targetRNG); ok {
-				hintCur = shrink.NewReplayCursor(cand.Events)
+				sharedHintCur.Reset(cand.Events)
+				hintCur = &sharedHintCur
 			}
 		}
 
@@ -952,6 +994,7 @@ func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 			if sess.mode == modeAuto && len(tr.targets) > 0 {
 				targetSched.RecordTrial(targetRNG, stats.Checks-1, env.cfg.checks, tr.tape, tr.targets)
 			}
+			env.putScratchTape(&tr.tape)
 			if env.cfg.verbose {
 				env.outerTB.Logf("assay: trial #%d passed (checks=%d discards=%d)", trialNum, stats.Checks, stats.Discards)
 			}
@@ -966,6 +1009,7 @@ func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 			if tr.discardUniqueCollided {
 				sawUniqueCollision = true
 			}
+			env.putScratchTape(&tr.tape)
 			if sess.tree.Exhausted() {
 				stats.Exhausted = true
 				break
@@ -1104,12 +1148,18 @@ func (env *runnerEnv) reportFinalFailure(tr trialResult, checkNum, shrinkTrials 
 }
 
 func (env *runnerEnv) runAdaptiveShrink(initial shrink.Tape, cfg shrink.Config, wantVerdict verdictKey, prop func(*T)) shrink.Result {
+	var adaptiveCur shrink.ReplayCursor
+	var prevTape shrink.Tape
+	defer env.putScratchTape(&prevTape)
 	return shrink.Shrink(initial, cfg, func(cand shrink.Tape) shrink.EvalResult {
+		env.putScratchTape(&prevTape)
+		adaptiveCur.Reset(cand.Events)
 		sr := env.runOneTrial(trialSpec{
 			mode:       modeAdaptiveReplay,
-			adaptive:   shrink.NewReplayCursor(cand.Events),
+			adaptive:   &adaptiveCur,
 			recordMeta: true,
 		}, prop)
+		prevTape = sr.tape
 		if sr.shrinkRejected || sr.contractErr != "" {
 			return shrink.EvalResult{}
 		}
@@ -1252,6 +1302,7 @@ func AssertShrinks[V any](t TB, gen *Gen[V], fault func(V) bool, minimal func(V)
 		}
 		switch tr.outcome {
 		case outcomePass, outcomeDiscard:
+			env.putScratchTape(&tr.tape)
 			if tr.outcome == outcomePass || trialSawMinimal {
 				checks++
 				if trialSawMinimal {

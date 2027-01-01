@@ -498,10 +498,12 @@ type activeRef struct {
 type valueFormatter struct {
 	buf              strings.Builder
 	truncated        bool
+	checkedStack     bool
 	goStringDepth    int
 	inheritedDigests []uint64
+	stackDepth       int
 	stackBuf         [16]activeRef
-	stack            []activeRef
+	stackExtra       []activeRef
 }
 
 // FormatValue formats v deterministically in Go 1.25 syntax without raw heap
@@ -516,36 +518,27 @@ func FormatValue(v any) string {
 		return "nil"
 	}
 	var f valueFormatter
-	f.stack = f.stackBuf[:0]
-	f.collectInheritedGoStringDigests()
 	f.formatValue(reflect.ValueOf(v))
 	return f.buf.String()
 }
 
-func (f *valueFormatter) collectInheritedGoStringDigests() {
-	var pcs [34]uintptr
-	n := runtime.Callers(2, pcs[:])
-	if n < len(pcs) {
+func (f *valueFormatter) ensureInheritedGoStringContext() {
+	if f.checkedStack {
+		return
+	}
+	f.checkedStack = true
+	if !hasCallerFuncOnStack(2, safeInvokeGoStringFunc) {
 		return
 	}
 	reading := false
 	var curVal uint64
-	walkStackFramesFrom(3, func(fr runtime.Frame) bool {
+	walkStackFramesFrom(2, func(fr runtime.Frame) bool {
 		if reading {
-			switch fr.Function {
-			case trialAnchorQ0Func:
-				curVal = (curVal << 2) | 0
+			if d, ok := decodeAnchorTowerDigit(fr.Function); ok {
+				curVal = (curVal << 4) | d
 				return true
-			case trialAnchorQ1Func:
-				curVal = (curVal << 2) | 1
-				return true
-			case trialAnchorQ2Func:
-				curVal = (curVal << 2) | 2
-				return true
-			case trialAnchorQ3Func:
-				curVal = (curVal << 2) | 3
-				return true
-			case goStringDigestStartFunc:
+			}
+			if fr.Function == goStringDigestStartFunc {
 				f.inheritedDigests = append(f.inheritedDigests, curVal)
 				reading = false
 				return true
@@ -564,15 +557,13 @@ func (f *valueFormatter) collectInheritedGoStringDigests() {
 }
 
 func hashActiveRef(r activeRef) uint64 {
-	var buf [24]byte
-	buf[0] = byte(r.kind)
-	binary.LittleEndian.PutUint64(buf[8:16], uint64(r.ptr))
-	binary.LittleEndian.PutUint64(buf[16:24], uint64(r.len))
-	h := sha256.New()
-	_, _ = h.Write(buf[:])
-	_, _ = h.Write([]byte(formatReflectType(r.typ)))
-	var sum [32]byte
-	_ = h.Sum(sum[:0])
+	var rawBuf [160]byte
+	raw := rawBuf[:24]
+	raw[0] = byte(r.kind)
+	binary.LittleEndian.PutUint64(raw[8:16], uint64(r.ptr))
+	binary.LittleEndian.PutUint64(raw[16:24], uint64(r.len))
+	raw = append(raw, formatReflectType(r.typ)...)
+	sum := sha256.Sum256(raw)
 	return binary.LittleEndian.Uint64(sum[:8]) | (uint64(1) << 63)
 }
 
@@ -589,10 +580,11 @@ func runGoStringDigestChain(digests []uint64, fn func()) {
 		}
 	}
 	tw := trialAnchorTower{
-		kind: towerGoString,
-		fn:   nextFn,
+		kind:   towerGoString,
+		helper: noopTBHelper{},
+		fn:     nextFn,
 	}
-	tw.pushQuads(digests[0])
+	tw.pushHex(digests[0])
 	runGoStringDigestStart(&tw)
 }
 
@@ -629,12 +621,20 @@ func (f *valueFormatter) writeStr(s string) {
 	f.truncated = true
 }
 
+func (f *valueFormatter) refAt(i int) activeRef {
+	if i < len(f.stackBuf) {
+		return f.stackBuf[i]
+	}
+	return f.stackExtra[i-len(f.stackBuf)]
+}
+
 func (f *valueFormatter) hasActiveRef(r activeRef) bool {
-	for i := len(f.stack) - 1; i >= 0; i-- {
-		if f.stack[i] == r {
+	for i := f.stackDepth - 1; i >= 0; i-- {
+		if f.refAt(i) == r {
 			return true
 		}
 	}
+	f.ensureInheritedGoStringContext()
 	if len(f.inheritedDigests) > 0 {
 		return slices.Contains(f.inheritedDigests, hashActiveRef(r))
 	}
@@ -642,15 +642,23 @@ func (f *valueFormatter) hasActiveRef(r activeRef) bool {
 }
 
 func (f *valueFormatter) pushRef(r activeRef) {
-	f.stack = append(f.stack, r)
+	if f.stackDepth < len(f.stackBuf) {
+		f.stackBuf[f.stackDepth] = r
+	} else {
+		f.stackExtra = append(f.stackExtra, r)
+	}
+	f.stackDepth++
 }
 
 func (f *valueFormatter) popRef() {
-	f.stack = f.stack[:len(f.stack)-1]
+	f.stackDepth--
+	if f.stackDepth >= len(f.stackBuf) {
+		f.stackExtra = f.stackExtra[:f.stackDepth-len(f.stackBuf)]
+	}
 }
 
 func (f *valueFormatter) tryGoString(rv reflect.Value) (string, bool) {
-	if !rv.CanInterface() || f.goStringDepth >= maxGoStringReentryDepth {
+	if !rv.CanInterface() {
 		return "", false
 	}
 	gsType := reflect.TypeFor[fmt.GoStringer]()
@@ -660,18 +668,21 @@ func (f *valueFormatter) tryGoString(rv reflect.Value) (string, bool) {
 	if rv.Kind() == reflect.Pointer && rv.IsNil() && rv.Type().Elem().Implements(gsType) {
 		return "", false
 	}
+	f.ensureInheritedGoStringContext()
+	if f.goStringDepth >= maxGoStringReentryDepth {
+		return "", false
+	}
 	var digestBuf [16]uint64
 	digests := digestBuf[:0]
-	for _, ref := range f.stack {
-		digests = append(digests, hashActiveRef(ref))
+	for i := range f.stackDepth {
+		digests = append(digests, hashActiveRef(f.refAt(i)))
 	}
 	return safeInvokeGoString(digests, rv.Interface().(fmt.GoStringer))
 }
 
 const goFieldSep = "\x3b "
 
-func formatReflectFuncSig(t reflect.Type) string {
-	var b strings.Builder
+func writeReflectFuncSig(b *strings.Builder, t reflect.Type) {
 	b.WriteByte('(')
 	numIn := t.NumIn()
 	isVar := t.IsVariadic()
@@ -681,9 +692,9 @@ func formatReflectFuncSig(t reflect.Type) string {
 		}
 		if isVar && i == numIn-1 {
 			b.WriteString("...")
-			b.WriteString(formatReflectType(t.In(i).Elem()))
+			writeReflectType(b, t.In(i).Elem())
 		} else {
-			b.WriteString(formatReflectType(t.In(i)))
+			writeReflectType(b, t.In(i))
 		}
 	}
 	b.WriteByte(')')
@@ -691,26 +702,25 @@ func formatReflectFuncSig(t reflect.Type) string {
 	case 0:
 	case 1:
 		b.WriteByte(' ')
-		b.WriteString(formatReflectType(t.Out(0)))
+		writeReflectType(b, t.Out(0))
 	default:
 		b.WriteString(" (")
 		for i := range numOut {
 			if i > 0 {
 				b.WriteString(", ")
 			}
-			b.WriteString(formatReflectType(t.Out(i)))
+			writeReflectType(b, t.Out(i))
 		}
 		b.WriteByte(')')
 	}
-	return b.String()
 }
 
-func formatReflectStructType(t reflect.Type) string {
+func writeReflectStructType(b *strings.Builder, t reflect.Type) {
 	numField := t.NumField()
 	if numField == 0 {
-		return "struct {}"
+		b.WriteString("struct {}")
+		return
 	}
-	var b strings.Builder
 	b.WriteString("struct { ")
 	for i := range numField {
 		if i > 0 {
@@ -721,22 +731,21 @@ func formatReflectStructType(t reflect.Type) string {
 			b.WriteString(sf.Name)
 			b.WriteByte(' ')
 		}
-		b.WriteString(formatReflectType(sf.Type))
+		writeReflectType(b, sf.Type)
 		if sf.Tag != "" {
 			b.WriteByte(' ')
 			b.WriteString(strconv.Quote(string(sf.Tag)))
 		}
 	}
 	b.WriteString(" }")
-	return b.String()
 }
 
-func formatReflectInterfaceType(t reflect.Type) string {
+func writeReflectInterfaceType(b *strings.Builder, t reflect.Type) {
 	numMethod := t.NumMethod()
 	if numMethod == 0 {
-		return "any"
+		b.WriteString("any")
+		return
 	}
-	var b strings.Builder
 	b.WriteString("interface { ")
 	for i := range numMethod {
 		if i > 0 {
@@ -744,50 +753,75 @@ func formatReflectInterfaceType(t reflect.Type) string {
 		}
 		m := t.Method(i)
 		b.WriteString(m.Name)
-		b.WriteString(formatReflectFuncSig(m.Type))
+		writeReflectFuncSig(b, m.Type)
 	}
 	b.WriteString(" }")
-	return b.String()
+}
+
+func writeReflectType(b *strings.Builder, t reflect.Type) {
+	if t.Name() != "" {
+		b.WriteString(t.String())
+		return
+	}
+	switch t.Kind() {
+	case reflect.Interface:
+		writeReflectInterfaceType(b, t)
+	case reflect.Slice:
+		if t.Elem().PkgPath() == "" && t.Elem().Name() == "uint8" {
+			b.WriteString("[]byte")
+			return
+		}
+		b.WriteString("[]")
+		writeReflectType(b, t.Elem())
+	case reflect.Array:
+		b.WriteByte('[')
+		b.WriteString(strconv.Itoa(t.Len()))
+		b.WriteByte(']')
+		writeReflectType(b, t.Elem())
+	case reflect.Pointer:
+		b.WriteByte('*')
+		writeReflectType(b, t.Elem())
+	case reflect.Map:
+		b.WriteString("map[")
+		writeReflectType(b, t.Key())
+		b.WriteByte(']')
+		writeReflectType(b, t.Elem())
+	case reflect.Chan:
+		switch t.ChanDir() {
+		case reflect.RecvDir:
+			b.WriteString("<-chan ")
+			writeReflectType(b, t.Elem())
+		case reflect.SendDir:
+			b.WriteString("chan<- ")
+			writeReflectType(b, t.Elem())
+		default:
+			if t.Elem().Name() == "" && t.Elem().Kind() == reflect.Chan && t.Elem().ChanDir() == reflect.RecvDir {
+				b.WriteString("chan (")
+				writeReflectType(b, t.Elem())
+				b.WriteByte(')')
+				return
+			}
+			b.WriteString("chan ")
+			writeReflectType(b, t.Elem())
+		}
+	case reflect.Func:
+		b.WriteString("func")
+		writeReflectFuncSig(b, t)
+	default:
+		// All named types returned above, leaving reflect.Struct as the
+		// remaining unnamed composite kind.
+		writeReflectStructType(b, t)
+	}
 }
 
 func formatReflectType(t reflect.Type) string {
 	if t.Name() != "" {
 		return t.String()
 	}
-	switch t.Kind() {
-	case reflect.Interface:
-		return formatReflectInterfaceType(t)
-	case reflect.Slice:
-		if t.Elem().PkgPath() == "" && t.Elem().Name() == "uint8" {
-			return "[]byte"
-		}
-		return "[]" + formatReflectType(t.Elem())
-	case reflect.Array:
-		return "[" + strconv.Itoa(t.Len()) + "]" + formatReflectType(t.Elem())
-	case reflect.Pointer:
-		return "*" + formatReflectType(t.Elem())
-	case reflect.Map:
-		return "map[" + formatReflectType(t.Key()) + "]" + formatReflectType(t.Elem())
-	case reflect.Chan:
-		elemStr := formatReflectType(t.Elem())
-		switch t.ChanDir() {
-		case reflect.RecvDir:
-			return "<-chan " + elemStr
-		case reflect.SendDir:
-			return "chan<- " + elemStr
-		default:
-			if t.Elem().Name() == "" && t.Elem().Kind() == reflect.Chan && t.Elem().ChanDir() == reflect.RecvDir {
-				return "chan (" + elemStr + ")"
-			}
-			return "chan " + elemStr
-		}
-	case reflect.Func:
-		return "func" + formatReflectFuncSig(t)
-	default:
-		// All named types returned above, leaving reflect.Struct as the
-		// remaining unnamed composite kind.
-		return formatReflectStructType(t)
-	}
+	var b strings.Builder
+	b.Grow(24)
+	writeReflectType(&b, t)
+	return b.String()
 }
 
 func typeEndsWithResultlessFunc(t reflect.Type) bool {

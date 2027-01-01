@@ -8526,9 +8526,6 @@ func TestRecursiveWithSwarmSuspendedAndEnclosingBranchCeilingModel(t *testing.T)
 		}
 		return n
 	}
-	hasVal := func(xs []string, target string) bool {
-		return slices.Contains(xs, target)
-	}
 	allEqual := func(xs []string, target string) bool {
 		for _, x := range xs {
 			if x != target {
@@ -8583,10 +8580,10 @@ func TestRecursiveWithSwarmSuspendedAndEnclosingBranchCeilingModel(t *testing.T)
 			if obs.choicesEmitted != 24 {
 				at.Fatalf("below effMaxDepth emitted %d Choice events, want 24", obs.choicesEmitted)
 			}
-			if !hasVal(topOne, "A0") && hasVal(obs.onePicks, "A0") && (hasVal(obs.onePicks, "A1") || hasVal(obs.onePicks, "A2")) {
+			if !slices.Contains(topOne, "A0") && slices.Contains(obs.onePicks, "A0") && (slices.Contains(obs.onePicks, "A1") || slices.Contains(obs.onePicks, "A2")) {
 				sawOneArm0RestoredBelowCeil++
 			}
-			if !hasVal(topWt, "W0") && hasVal(obs.wtPicks, "W0") && (hasVal(obs.wtPicks, "W1") || hasVal(obs.wtPicks, "W2")) {
+			if !slices.Contains(topWt, "W0") && slices.Contains(obs.wtPicks, "W0") && (slices.Contains(obs.wtPicks, "W1") || slices.Contains(obs.wtPicks, "W2")) {
 				sawWtArm0RestoredBelowCeil++
 			}
 		case 2:
@@ -8594,7 +8591,7 @@ func TestRecursiveWithSwarmSuspendedAndEnclosingBranchCeilingModel(t *testing.T)
 				at.Fatalf("at enclosing Deferred effMaxDepth=4 failed to lift Swarm mask: one=%v wt=%v choices=%d",
 					obs.onePicks, obs.wtPicks, obs.choicesEmitted)
 			}
-			if !hasVal(topOne, "A0") || !hasVal(topWt, "W0") {
+			if !slices.Contains(topOne, "A0") || !slices.Contains(topWt, "W0") {
 				sawLiftedAtCeilWhileMasked++
 			}
 		}

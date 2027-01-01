@@ -457,13 +457,26 @@ func MapDiff[K comparable, V any](elem Diff[V]) Diff[map[K]V] {
 		hasMismatch := false
 		var bestKey, bestDiag string
 		for k, gv := range got {
-			var kFmt, diag string
+			var kFmt string
+			haveKFmt := false
+			if hasMismatch {
+				kFmt = assay.FormatValue(k)
+				if kFmt > bestKey {
+					continue
+				}
+				haveKFmt = true
+			}
+			var diag string
 			if wv, ok := want[k]; !ok {
-				kFmt = assay.FormatValue(k)
-				diag = fmt.Sprintf("key %s missing in want (got %s)", kFmt, assay.FormatValue(gv))
+				if !haveKFmt {
+					kFmt = assay.FormatValue(k)
+				}
+				diag = "key " + kFmt + " missing in want (got " + assay.FormatValue(gv) + ")"
 			} else if ed := elem(gv, wv); ed != "" {
-				kFmt = assay.FormatValue(k)
-				diag = fmt.Sprintf("key %s mismatch: %s", kFmt, ed)
+				if !haveKFmt {
+					kFmt = assay.FormatValue(k)
+				}
+				diag = "key " + kFmt + " mismatch: " + ed
 			} else {
 				continue
 			}
@@ -838,14 +851,14 @@ func concatTight(a, b []byte) []byte {
 }
 
 func newProbeDrawer() func(*assay.T, []byte) []byte {
-	raw64 := assay.Map(assay.Bytes(0, 64), cloneTight)
+	raw64 := assay.Bytes(0, 64)
 	emptyProbe := assay.Just([]byte(nil))
 	insBytesGen := assay.Bytes(1, 4)
 	flipDeltaGen := assay.Range[byte](1, 255)
 	return func(t *assay.T, refEnc []byte) []byte {
 		rawGen := raw64
 		if maxRaw := len(refEnc) + 16; maxRaw > 64 {
-			rawGen = assay.Map(assay.Bytes(0, maxRaw), cloneTight)
+			rawGen = assay.Bytes(0, maxRaw)
 		}
 		var alts [4]assay.WeightedAlt[[]byte]
 		alts[0] = assay.Alt(1, rawGen)
@@ -1609,7 +1622,13 @@ func SingleFault[V, R any](
 		if bd := diff(baseOut, clean); bd != "" {
 			t.Fatalf("SingleFault: baseline eval(%s) mismatch: %s", assay.FormatValue(v), bd)
 		}
-		alts := make([]assay.WeightedAlt[V], len(fs))
+		var altsBuf [16]assay.WeightedAlt[V]
+		var alts []assay.WeightedAlt[V]
+		if len(fs) <= len(altsBuf) {
+			alts = altsBuf[:len(fs)]
+		} else {
+			alts = make([]assay.WeightedAlt[V], len(fs))
+		}
 		anyEligible := false
 		var chosenIdx int
 		for i := range fs {

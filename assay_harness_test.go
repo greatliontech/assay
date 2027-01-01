@@ -76,6 +76,8 @@ type spyTB struct {
 	mu          sync.Mutex
 	failed      bool
 	skipped     bool
+	helperPCBuf [16]uintptr
+	helperPCs   []uintptr
 	helperFuncs map[string]struct{}
 	events      []spyEvent
 	logs        []string
@@ -112,27 +114,44 @@ func (w spyOutputWriter) Write(p []byte) (int, error) {
 }
 
 func (s *spyTB) Helper() {
-	var pcs [8]uintptr
+	var pcs [1]uintptr
 	n := runtime.Callers(2, pcs[:])
 	if n == 0 {
 		return
 	}
-	frames := runtime.CallersFrames(pcs[:n])
-	fr, _ := frames.Next()
-	if fr.Function == "" {
+	pc := pcs[0]
+	s.mu.Lock()
+	if s.helperPCs == nil {
+		s.helperPCs = s.helperPCBuf[:0]
+	}
+	if !slices.Contains(s.helperPCs, pc) {
+		s.helperPCs = append(s.helperPCs, pc)
+	}
+	s.mu.Unlock()
+}
+
+func (s *spyTB) flushHelperPCsLocked() {
+	if len(s.helperPCs) == 0 {
 		return
 	}
-	s.mu.Lock()
 	if s.helperFuncs == nil {
 		s.helperFuncs = make(map[string]struct{}, 8)
 	}
-	s.helperFuncs[fr.Function] = struct{}{}
-	s.mu.Unlock()
+	var onePC [1]uintptr
+	for _, pc := range s.helperPCs {
+		onePC[0] = pc
+		fr, _ := runtime.CallersFrames(onePC[:]).Next()
+		if fr.Function != "" {
+			s.helperFuncs[fr.Function] = struct{}{}
+		}
+	}
+	s.helperPCs = s.helperPCs[:0]
 }
 
 // resolveOuterCallerLocked reproduces testing.TB's Helper()-skipping frame
 // walk (caller must hold s.mu).
 func (s *spyTB) resolveOuterCallerLocked() (site string, inAssayProd bool) {
+	s.flushHelperPCsLocked()
 	var pcs [48]uintptr
 	n := runtime.Callers(3, pcs[:])
 	if n == 0 {
@@ -293,6 +312,18 @@ func (s *spyTB) Skipped() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.skipped
+}
+
+func (s *spyTB) resetForBench() {
+	s.failed = false
+	s.skipped = false
+	s.events = s.events[:0]
+	s.logs = s.logs[:0]
+	s.errors = s.errors[:0]
+	s.cleanups = s.cleanups[:0]
+	s.outBuf.Reset()
+	s.helperPCs = s.helperPCs[:0]
+	clear(s.helperFuncs)
 }
 
 func (s *spyTB) joinedErrors() string {

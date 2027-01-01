@@ -91,8 +91,17 @@ func BenchmarkMapDiffEqual(b *testing.B) {
 
 func BenchmarkMapDiffMismatch(b *testing.B) {
 	diff := law.MapDiff[string](law.Equal[int]())
-	gm := map[string]int{"zeta": 9, "mu": 5, "alpha": 1, "delta": 4}
-	wm := map[string]int{"zeta": 90, "mu": 50, "alpha": 10, "delta": 4}
+	gm := make(map[string]int, 32)
+	wm := make(map[string]int, 32)
+	for i := range 32 {
+		k := fmt.Sprintf("key-%02d", i)
+		gm[k] = i
+		if i%4 == 0 {
+			wm[k] = i
+		} else {
+			wm[k] = i + 1000
+		}
+	}
 	b.ReportAllocs()
 	var sink int
 	for b.Loop() {
@@ -162,13 +171,14 @@ func BenchmarkErrAsPointerAndValue(b *testing.B) {
 func BenchmarkSingleFault60Arms(b *testing.B) {
 	const numArms = 60
 	errCat := errors.New("cat")
-	sents := make([]error, numArms)
+	joinedErrs := make([]error, numArms)
 	faults := make([]law.Fault[int, error], numArms)
 	for i := range numArms {
 		idx := i
 		s := fmt.Errorf("err-%02d", idx)
-		sents[idx] = s
-		faults[idx] = law.PureFault(fmt.Sprintf("arm-%02d", idx), errors.Join(errCat, s), func(v int) int {
+		joined := errors.Join(errCat, s)
+		joinedErrs[idx] = joined
+		faults[idx] = law.PureFault(fmt.Sprintf("arm-%02d", idx), joined, func(v int) int {
 			return -(10000 + idx*100 + v)
 		})
 	}
@@ -179,17 +189,17 @@ func BenchmarkSingleFault60Arms(b *testing.B) {
 				return nil
 			}
 			arm := (-v - 10000) / 100
-			return errors.Join(errCat, sents[arm])
+			return joinedErrs[arm]
 		}),
 		nil,
 		law.ErrTarget(),
 		faults,
 	)
-	baseTemp := b.TempDir()
+	spy := newLawSpyTB(b.TempDir(), "BenchSingleFault60")
 	b.ReportAllocs()
 	var sink int
 	for b.Loop() {
-		spy := newLawSpyTB(baseTemp, "BenchSingleFault60")
+		spy.resetForBench()
 		st := assay.Check(spy, prop, assay.WithChecks(75), assay.WithSeed(1), assay.WithEnv(nil))
 		sink ^= st.Checks
 	}
@@ -209,11 +219,11 @@ func BenchmarkCanonical4ArmProbe(b *testing.B) {
 		},
 	}
 	prop := law.Canonical(assay.Int[uint32](), u32Codec)
-	baseTemp := b.TempDir()
+	spy := newLawSpyTB(b.TempDir(), "BenchCanonical4Arm")
 	b.ReportAllocs()
 	var sink int
 	for b.Loop() {
-		spy := newLawSpyTB(baseTemp, "BenchCanonical4Arm")
+		spy.resetForBench()
 		st := assay.Check(spy, prop, assay.WithChecks(50), assay.WithSeed(1), assay.WithEnv(nil))
 		sink ^= st.Checks
 	}
@@ -227,11 +237,135 @@ func BenchmarkDifferentialPure(b *testing.B) {
 		law.Pure(func(n int) int { return n / 2 }),
 		law.Equal[int](),
 	)
-	baseTemp := b.TempDir()
+	spy := newLawSpyTB(b.TempDir(), "BenchDifferentialPure")
 	b.ReportAllocs()
 	var sink int
 	for b.Loop() {
-		spy := newLawSpyTB(baseTemp, "BenchDifferentialPure")
+		spy.resetForBench()
+		st := assay.Check(spy, prop, assay.WithChecks(50), assay.WithSeed(1), assay.WithEnv(nil))
+		sink ^= st.Checks
+	}
+	runtime.KeepAlive(sink)
+}
+
+func BenchmarkBijectionCanonical(b *testing.B) {
+	bij := law.Bijection[uint32, [5]byte]{
+		Forward: func(v uint32) ([5]byte, error) {
+			var out [5]byte
+			out[0] = 0xA5
+			binary.BigEndian.PutUint32(out[1:], v)
+			return out, nil
+		},
+		Reverse: func(raw [5]byte) (uint32, error) {
+			if raw[0] != 0xA5 {
+				return 0, errTestDecode
+			}
+			return binary.BigEndian.Uint32(raw[1:]), nil
+		},
+	}
+	probeGen := assay.Custom(func(at *assay.T) [5]byte {
+		var out [5]byte
+		bs := assay.Bytes(5, 5).Draw(at, "raw")
+		copy(out[:], bs)
+		return out
+	})
+	prop := law.BijectionCanonical(
+		assay.Int[uint32](),
+		probeGen,
+		bij,
+		law.Equal[uint32](),
+		law.Equal[[5]byte](),
+	)
+	spy := newLawSpyTB(b.TempDir(), "BenchBijectionCanonical")
+	b.ReportAllocs()
+	var sink int
+	for b.Loop() {
+		spy.resetForBench()
+		st := assay.Check(spy, prop, assay.WithChecks(50), assay.WithSeed(1), assay.WithEnv(nil))
+		sink ^= st.Checks
+	}
+	runtime.KeepAlive(sink)
+}
+
+func BenchmarkDifferentialErr(b *testing.B) {
+	errNeg := errors.New("negative-divisor")
+	prop := law.DifferentialErr(
+		assay.Range(-50, 200),
+		law.PureErr(func(n int) (int, error) {
+			if n < 0 {
+				return 0, errNeg
+			}
+			return n >> 2, nil
+		}),
+		law.PureErr(func(n int) (int, error) {
+			if n < 0 {
+				return 0, errNeg
+			}
+			return n / 4, nil
+		}),
+		law.Equal[int](),
+		law.ErrTarget(),
+	)
+	spy := newLawSpyTB(b.TempDir(), "BenchDifferentialErr")
+	b.ReportAllocs()
+	var sink int
+	for b.Loop() {
+		spy.resetForBench()
+		st := assay.Check(spy, prop, assay.WithChecks(50), assay.WithSeed(1), assay.WithEnv(nil))
+		sink ^= st.Checks
+	}
+	runtime.KeepAlive(sink)
+}
+
+func BenchmarkTotalOrder(b *testing.B) {
+	type pairKey struct {
+		hi int
+		lo int
+	}
+	gen := assay.Custom(func(at *assay.T) pairKey {
+		return pairKey{
+			hi: assay.Range(-32, 32).Draw(at, "hi"),
+			lo: assay.Range(-32, 32).Draw(at, "lo"),
+		}
+	})
+	cmpFn := func(a, b pairKey) int {
+		if a.hi != b.hi {
+			if a.hi < b.hi {
+				return -1
+			}
+			return 1
+		}
+		if a.lo < b.lo {
+			return -1
+		}
+		if a.lo > b.lo {
+			return 1
+		}
+		return 0
+	}
+	prop := law.TotalOrder(gen, cmpFn, law.Equal[pairKey]())
+	spy := newLawSpyTB(b.TempDir(), "BenchTotalOrder")
+	b.ReportAllocs()
+	var sink int
+	for b.Loop() {
+		spy.resetForBench()
+		st := assay.Check(spy, prop, assay.WithChecks(50), assay.WithSeed(1), assay.WithEnv(nil))
+		sink ^= st.Checks
+	}
+	runtime.KeepAlive(sink)
+}
+
+func BenchmarkJoinSemilattice(b *testing.B) {
+	prop := law.JoinSemilattice(
+		assay.Int[uint64](),
+		law.Pure2(func(a, b uint64) uint64 { return a | b }),
+		law.Equal[uint64](),
+	)
+	spy := newLawSpyTB(b.TempDir(), "BenchJoinSemilattice")
+	b.ReportAllocs()
+	var sink int
+	for b.Loop() {
+		spy.resetForBench()
 		st := assay.Check(spy, prop, assay.WithChecks(50), assay.WithSeed(1), assay.WithEnv(nil))
 		sink ^= st.Checks
 	}

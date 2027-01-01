@@ -73,6 +73,15 @@ func newLawSpyTB(baseTemp, name string) *lawSpyTB {
 	}
 }
 
+func (s *lawSpyTB) resetForBench() {
+	s.failed = false
+	s.helpers = 0
+	s.logs = s.logs[:0]
+	s.errors = s.errors[:0]
+	s.cleanups = s.cleanups[:0]
+	s.outBuf.Reset()
+}
+
 type lawSpyWriter struct {
 	s *lawSpyTB
 }

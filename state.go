@@ -886,12 +886,44 @@ func (drv *Driver[M, S]) evalEligibility(t *T, m *M, phaseIdx int, eligWeights [
 	return eligCount, firstIdx
 }
 
+func (drv *Driver[M, S]) allocEligWeights(buf *[16]uint32) []uint32 {
+	if len(drv.ops) <= len(buf) {
+		return buf[:len(drv.ops)]
+	}
+	return make([]uint32, len(drv.ops))
+}
+
+const maxPlanPreallocSteps = 64
+
+func allocPlanInvChunk[F any](wantSlots, invLen int) []F {
+	steps := min(max(1, wantSlots), max(1, 256/invLen), maxPlanPreallocSteps+1)
+	return make([]F, steps*invLen)
+}
+
+func (drv *Driver[M, S]) initPlanStorage(plan *Plan[M, S], initSnap []func(*T, S), n int) []func(*T, S) {
+	if plan == nil {
+		return nil
+	}
+	if n > 0 {
+		plan.steps = make([]Step[M, S], 0, min(n, maxPlanPreallocSteps))
+	}
+	invLen := len(initSnap)
+	if invLen == 0 {
+		return nil
+	}
+	slab := allocPlanInvChunk[func(*T, S)](1+min(n, maxPlanPreallocSteps), invLen)
+	copy(slab[:invLen], initSnap)
+	plan.initChecks = slab[:invLen:invLen]
+	return slab[invLen:]
+}
+
 func (drv *Driver[M, S]) finishChosenStep(
 	t *T,
 	m *M,
 	s S,
-	phaseIdx, stepIdx, opIdx int,
+	phaseIdx, stepIdx, opIdx, targetSteps int,
 	plan *Plan[M, S],
+	planInvSlab *[]func(*T, S),
 	checkScratch []func(*T, S),
 	onChosenStep func(capturedReplayStep),
 ) {
@@ -905,7 +937,18 @@ func (drv *Driver[M, S]) finishChosenStep(
 		idx := len(plan.steps)
 		stepStr, stepGoStr := drawn.snapshotPlanStrings()
 		bound := drawn.bindModel(m)
-		postChecks := drv.snapshotInvariantsInto(nil, m)
+		var postChecks []func(*T, S)
+		if invLen := len(drv.invariants); invLen > 0 {
+			if len(*planInvSlab) < invLen {
+				*planInvSlab = allocPlanInvChunk[func(*T, S)](targetSteps-idx, invLen)
+			}
+			rem := *planInvSlab
+			postChecks = rem[:invLen:invLen]
+			*planInvSlab = rem[invLen:]
+			for i, inv := range drv.invariants {
+				postChecks[i] = inv(m)
+			}
+		}
 		t.noteDriverStepExecuted(phaseIdx, op.opName())
 		plan.steps = append(plan.steps, Step[M, S]{
 			index:      idx,
@@ -944,9 +987,11 @@ func (drv *Driver[M, S]) executeAdaptiveSteps(
 	s S,
 	phaseIdx, minSteps, maxSteps int,
 	plan *Plan[M, S],
+	initChecks []func(*T, S),
 	onChosenStep func(capturedReplayStep),
 ) {
-	eligWeights := make([]uint32, len(drv.ops))
+	var eligBuf [16]uint32
+	eligWeights := drv.allocEligWeights(&eligBuf)
 	var checkScratch [4]func(*T, S)
 	lenEventIdx := -1
 	n := minSteps
@@ -958,6 +1003,7 @@ func (drv *Driver[M, S]) executeAdaptiveSteps(
 		t.recordEvent(ir.IntEvent(int64(n)), shrink.IntMeta(int64(minSteps), int64(maxSteps), tgt))
 		lenEventIdx = t.tapeLen() - 1
 	}
+	planInvSlab := drv.initPlanStorage(plan, initChecks, n)
 
 	activeAdaptive := t.adaptive.IsActive()
 	executed := t.runAdaptiveStepLoop(minSteps, func(executed *int) {
@@ -974,7 +1020,7 @@ func (drv *Driver[M, S]) executeAdaptiveSteps(
 				if eligCount > 1 {
 					t.recordChoiceEvent(uint64(firstIdx), eligWeights)
 				}
-				drv.finishChosenStep(t, m, s, phaseIdx, *executed, firstIdx, plan, checkScratch[:], onChosenStep)
+				drv.finishChosenStep(t, m, s, phaseIdx, *executed, firstIdx, minSteps, plan, &planInvSlab, checkScratch[:], onChosenStep)
 				(*executed)++
 			}
 			return
@@ -1002,7 +1048,7 @@ func (drv *Driver[M, S]) executeAdaptiveSteps(
 			if eligCount > 1 {
 				t.recordChoiceEvent(recOpIdx, eligWeights)
 			}
-			drv.finishChosenStep(t, m, s, phaseIdx, *executed, int(recOpIdx), plan, checkScratch[:], onChosenStep)
+			drv.finishChosenStep(t, m, s, phaseIdx, *executed, int(recOpIdx), n, plan, &planInvSlab, checkScratch[:], onChosenStep)
 			(*executed)++
 			haveElig = false
 		}
@@ -1032,10 +1078,8 @@ func (drv *Driver[M, S]) executeSequence(
 	}
 	var checkBuf [4]func(*T, S)
 	phaseIdx := t.noteDriverPhaseWithOps("", layers, drv.cfg.maxSteps, drv.cfg.requireOpsReached, drv.opSpecs)
-	if plan != nil {
-		plan.initChecks = drv.snapshotInvariantsInto(nil, m)
-	} else {
-		initChecks := drv.snapshotInvariantsInto(checkBuf[:0], m)
+	initChecks := drv.snapshotInvariantsInto(checkBuf[:0], m)
+	if plan == nil {
 		runWithExecutorTB(t, func(et *T) {
 			et.withDriverAttr(driverAttrFrame{isInit: true}, func() {
 				for _, chk := range initChecks {
@@ -1045,6 +1089,7 @@ func (drv *Driver[M, S]) executeSequence(
 		})
 	}
 	if drv.cfg.maxSteps == 0 {
+		drv.initPlanStorage(plan, initChecks, 0)
 		return
 	}
 
@@ -1053,18 +1098,13 @@ func (drv *Driver[M, S]) executeSequence(
 	t.pushSpan(ir.SpanCollection, "", shrink.EventMeta{})
 
 	if t.mode == modeAdaptiveReplay {
-		drv.executeAdaptiveSteps(t, m, s, phaseIdx, minSteps, maxSteps, plan, onChosenStep)
+		drv.executeAdaptiveSteps(t, m, s, phaseIdx, minSteps, maxSteps, plan, initChecks, onChosenStep)
 		t.popSpan()
 		return
 	}
 
 	var eligBuf [16]uint32
-	var eligWeights []uint32
-	if len(drv.ops) <= len(eligBuf) {
-		eligWeights = eligBuf[:len(drv.ops)]
-	} else {
-		eligWeights = make([]uint32, len(drv.ops))
-	}
+	eligWeights := drv.allocEligWeights(&eligBuf)
 
 	var unreachedBuf [32]bool
 	var unreachedOps []bool
@@ -1104,6 +1144,7 @@ func (drv *Driver[M, S]) executeSequence(
 			lenEventIdx = t.tapeLen() - 1
 		}
 	}
+	planInvSlab := drv.initPlanStorage(plan, initChecks, n)
 
 	for k := 0; k < n; k++ {
 		eligCount, _ := drv.evalEligibility(t, m, phaseIdx, eligWeights)
@@ -1134,7 +1175,7 @@ func (drv *Driver[M, S]) executeSequence(
 		}
 		t.pushSpan(ir.SpanAction, "", shrink.EventMeta{})
 		opIdx := int(t.chooseChoiceWithBiasAndSwarm(eligWeights, walkWeights, drv.staticWeights, stepPinned, drv.swarmID, drv.cfg.swarm, false))
-		drv.finishChosenStep(t, m, s, phaseIdx, k, opIdx, plan, checkBuf[:], onChosenStep)
+		drv.finishChosenStep(t, m, s, phaseIdx, k, opIdx, n, plan, &planInvSlab, checkBuf[:], onChosenStep)
 	}
 
 	t.popSpan()

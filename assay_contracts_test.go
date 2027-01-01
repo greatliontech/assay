@@ -1,6 +1,7 @@
 package assay
 
 import (
+	"bytes"
 	"fmt"
 	"go/ast"
 	"go/doc"
@@ -21,6 +22,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"unicode"
 	"unicode/utf8"
@@ -8161,8 +8164,8 @@ func TestFormatValueAndDriverOpsReachedTotalityContracts(t *testing.T) {
 		t.Fatalf("WithRequireOpsReached did not set requireOpsReached=true")
 	}
 
-	// 2. Deep non-GoString call stack (>= 40 frames) exercises collectInheritedGoStringDigests
-	//    without false cycle detection.
+	// 2. Deep non-GoString call stack (>= 70 frames) exercises ensureInheritedGoStringContext
+	//    overflow PC scanning without false cycle detection or CallersFrames symbolization.
 	var callDeepFormat func(depth int, v any) string
 	callDeepFormat = func(depth int, v any) string {
 		if depth <= 0 {
@@ -8173,8 +8176,132 @@ func TestFormatValueAndDriverOpsReachedTotalityContracts(t *testing.T) {
 		return res
 	}
 	val42 := 42
-	if got := callDeepFormat(45, &val42); got != "&[]int{42}[0]" {
+	if got := callDeepFormat(70, &val42); got != "&[]int{42}[0]" {
 		t.Fatalf("deep non-GoString FormatValue(&42) = %q, want &[]int{42}[0]", got)
+	}
+	if allocs := testing.AllocsPerRun(50, func() {
+		if FormatValue(42) != "42" {
+			t.Fatal("FormatValue(42) mismatch")
+		}
+	}); allocs > 1 {
+		t.Fatalf("FormatValue(42) allocs = %.2f, want <= 1 (zero stack-walk allocs)", allocs)
+	}
+
+	// Base-16 trialAnchorTower and decodeAnchorTowerDigit exact round-trip across all 16 hex digits.
+	const allHexAnchor uint64 = 0x1023456789abcdef
+	var gotAllHexOrigin layerOrigin
+	runWithTrialAnchor(allHexAnchor, func() {
+		_, gotAllHexOrigin = captureLayerOrigin("")
+	})
+	if gotAllHexOrigin.ctorTrialAnchor != allHexAnchor {
+		t.Fatalf("base-16 anchor round-trip = 0x%x, want 0x%x", gotAllHexOrigin.ctorTrialAnchor, allHexAnchor)
+	}
+	if d, ok := decodeAnchorTowerDigit("unknown.frame"); ok || d != 0 {
+		t.Fatalf("decodeAnchorTowerDigit(unknown) = (%d, %v), want (0, false)", d, ok)
+	}
+
+	// Deep (> 64 frames) non-trial goroutine stack check for isOnTrialGoroutine overflow path.
+	var callDeepTrialGoroutineCheck func(depth int) bool
+	callDeepTrialGoroutineCheck = func(depth int) bool {
+		if depth <= 0 {
+			return isOnTrialGoroutine()
+		}
+		res := callDeepTrialGoroutineCheck(depth - 1)
+		runtime.KeepAlive(depth)
+		return res
+	}
+	if callDeepTrialGoroutineCheck(70) {
+		t.Fatalf("deep non-trial goroutine isOnTrialGoroutine() = true, want false")
+	}
+
+	// Scratch Tape recycling retention cap: arrays up to exact maxRetainedScratchTapeCap (4096)
+	// capacity are cleared and retained, whereas arrays at maxRetainedScratchTapeCap+1 (4097)
+	// and above are cleared and dropped to prevent memory pinning.
+	envScratch := newRunnerEnv(newSpyTB(t, "ScratchTapeCap"), resolvedConfig{})
+	smallTape := envScratch.takeScratchTape(true)
+	smallTape.Record(ir.Event{Kind: ir.EvRunes, StrVal: "hello"}, shrink.RunesMeta(0, 8, nil))
+	savedSmallEvs := smallTape.Events[:1]
+	envScratch.putScratchTape(&smallTape)
+	if smallTape.Events != nil || smallTape.Meta != nil || savedSmallEvs[0].StrVal != "" {
+		t.Fatalf("putScratchTape did not zero and clear small tape: %+v elem0=%+v", smallTape, savedSmallEvs[0])
+	}
+	reusedTape := envScratch.takeScratchTape(true)
+	if cap(reusedTape.Events) == 0 || cap(reusedTape.Meta) == 0 {
+		t.Fatalf("takeScratchTape did not reuse retained small backing arrays")
+	}
+
+	exactCapTape := shrink.Tape{
+		Events: make([]ir.Event, 1, maxRetainedScratchTapeCap),
+		Meta:   make([]shrink.EventMeta, 1, maxRetainedScratchTapeCap),
+	}
+	exactCapTape.Events[0] = ir.Event{Kind: ir.EvRunes, StrVal: "exact-cap"}
+	exactCapTape.Meta[0] = shrink.RecursiveMeta(0xdeadbeef)
+	savedExactEvs := exactCapTape.Events[:1]
+	savedExactMeta := exactCapTape.Meta[:1]
+	envScratch.putScratchTape(&exactCapTape)
+	if exactCapTape.Events != nil || exactCapTape.Meta != nil ||
+		savedExactEvs[0].StrVal != "" || savedExactMeta[0].GenID() != 0 ||
+		cap(envScratch.scratchEvents) != maxRetainedScratchTapeCap ||
+		cap(envScratch.scratchMeta) != maxRetainedScratchTapeCap {
+		t.Fatalf("putScratchTape failed to clear and retain exact %d-cap arrays: evCap=%d metaCap=%d",
+			maxRetainedScratchTapeCap, cap(envScratch.scratchEvents), cap(envScratch.scratchMeta))
+	}
+	reusedExact := envScratch.takeScratchTape(true)
+	if cap(reusedExact.Events) != maxRetainedScratchTapeCap || cap(reusedExact.Meta) != maxRetainedScratchTapeCap {
+		t.Fatalf("takeScratchTape failed to return retained %d-cap arrays: evCap=%d metaCap=%d",
+			maxRetainedScratchTapeCap, cap(reusedExact.Events), cap(reusedExact.Meta))
+	}
+
+	overCapTape := shrink.Tape{
+		Events: make([]ir.Event, 1, maxRetainedScratchTapeCap+1),
+		Meta:   make([]shrink.EventMeta, 1, maxRetainedScratchTapeCap+1),
+	}
+	overCapTape.Events[0] = ir.Event{Kind: ir.EvRunes, StrVal: "over-cap"}
+	overCapTape.Meta[0] = shrink.RecursiveMeta(0xdeadbeef)
+	savedOverEvs := overCapTape.Events[:1]
+	savedOverMeta := overCapTape.Meta[:1]
+	envScratch.putScratchTape(&overCapTape)
+	if savedOverEvs[0].StrVal != "" || savedOverMeta[0].GenID() != 0 ||
+		envScratch.scratchEvents != nil || envScratch.scratchMeta != nil {
+		t.Fatalf("putScratchTape retained oversized (%d > %d) backing arrays: evCap=%d metaCap=%d",
+			maxRetainedScratchTapeCap+1, maxRetainedScratchTapeCap,
+			cap(envScratch.scratchEvents), cap(envScratch.scratchMeta))
+	}
+
+	// Verify valueFormatter active-reference stack crossover across the 16-slot inline stackBuf
+	// and heap stackExtra (17 -> <16 -> 17): unwinding depth 17 back through 16 must truncate
+	// stackExtra[:0] so a second deep branch neither triggers false <cycle> on a shared acyclic
+	// leaf nor shifts true depth-17 cycles by a stale slot.
+	type crossoverNode struct {
+		ID   int
+		Next *crossoverNode
+	}
+	type crossoverPair struct {
+		First  *crossoverNode
+		Second *crossoverNode
+	}
+	buildChainTo := func(baseID, count int, tail *crossoverNode) *crossoverNode {
+		cur := tail
+		for i := count - 1; i >= 0; i-- {
+			cur = &crossoverNode{ID: baseID + i, Next: cur}
+		}
+		return cur
+	}
+	sharedLeaf := &crossoverNode{ID: 999}
+	first17 := buildChainTo(100, 16, sharedLeaf)
+	second18 := buildChainTo(200, 17, sharedLeaf)
+	gotCrossoverDAG := FormatValue(crossoverPair{First: first17, Second: second18})
+	if strings.Contains(gotCrossoverDAG, "<cycle>") || strings.Count(gotCrossoverDAG, "ID: 999") != 2 {
+		t.Fatalf("17->0->18 stackBuf/stackExtra crossover falsely reported cycle or omitted shared leaf:\n%s", gotCrossoverDAG)
+	}
+	cyc17 := &crossoverNode{ID: 777}
+	cyc17.Next = cyc17
+	secondCyc17 := buildChainTo(300, 16, cyc17)
+	gotCrossoverCyc := FormatValue(crossoverPair{First: first17, Second: secondCyc17})
+	if strings.Count(gotCrossoverCyc, "ID: 999") != 1 ||
+		strings.Count(gotCrossoverCyc, "ID: 777") != 1 ||
+		strings.Count(gotCrossoverCyc, "<cycle>") != 1 {
+		t.Fatalf("17->0->17 stackBuf/stackExtra crossover missed exact depth-17 cycle:\n%s", gotCrossoverCyc)
 	}
 
 	// 3. Worst-case bounded truncation on wide slices, wide maps, and multi-byte UTF-8 boundary cut.
@@ -8316,4 +8443,412 @@ func invokeCaptureTrialStackAtDepth(env *runnerEnv, depth int) string {
 		return out
 	}
 	return invokeCaptureTrialStackLeaf(env)
+}
+
+func TestFlushReproConcurrentTeardownAndTapeDetachmentContract(t *testing.T) {
+	var nilT *T
+	assertPanics(t, "nil *T FlushRepro", func() { nilT.FlushRepro() }, "assay: FlushRepro called on nil *T")
+	assertPanics(t, "nil *T OnFailure", func() { nilT.OnFailure(func() string { return "" }) }, "assay: OnFailure called on nil *T")
+	assertPanics(t, "nil *T Verdict", func() { nilT.Verdict("v") }, "assay: Verdict called on nil *T")
+	assertPanics(t, "nil *T Classify", func() { nilT.Classify("c", true) }, "assay: Classify called on nil *T")
+	assertPanics(t, "nil *T RequireReached", func() { nilT.RequireReached("r") }, "assay: RequireReached called on nil *T")
+
+	itemsGen := Slice(String(4, 12), 2, 6)
+	codeGen := Range(100, 999)
+
+	var (
+		buf        bytes.Buffer
+		wg         sync.WaitGroup
+		badPanicMu sync.Mutex
+		badPanics  []string
+		inactiveCt atomic.Int64
+		flushedCt  atomic.Int64
+		lastTrialT *T
+	)
+
+	recordUnexpected := func(where string, rec any) {
+		badPanicMu.Lock()
+		badPanics = append(badPanics, fmt.Sprintf("%s: %v", where, rec))
+		badPanicMu.Unlock()
+	}
+
+	const trials = 64
+	spy := newSpyTB(t, "TestFlushReproTeardownRace")
+	st := Check(spy, func(at *T) {
+		lastTrialT = at
+		items := itemsGen.Draw(at, "items")
+		code := codeGen.Draw(at, "code")
+		if len(items) < 2 || code < 100 {
+			at.Fatalf("unexpected draw: items=%d code=%d", len(items), code)
+		}
+		if code%2 == 0 {
+			at.Cleanup(func() {
+				runtime.Gosched()
+			})
+		}
+		ctx := at.Context()
+		wg.Add(2)
+		go func(trialT *T) {
+			defer wg.Done()
+			defer func() {
+				if rec := recover(); rec != nil {
+					if msg := fmt.Sprint(rec); msg == "assay: FlushRepro called on inactive *T" {
+						inactiveCt.Add(1)
+					} else {
+						recordUnexpected("childA", rec)
+					}
+				}
+			}()
+			<-ctx.Done()
+			trialT.FlushRepro()
+			flushedCt.Add(1)
+		}(at)
+		go func(trialT *T) {
+			defer wg.Done()
+			defer func() {
+				if rec := recover(); rec != nil {
+					msg := fmt.Sprint(rec)
+					if msg == "assay: FlushRepro called on inactive *T" ||
+						msg == "assay: OnFailure called on inactive *T" {
+						inactiveCt.Add(1)
+					} else {
+						recordUnexpected("childB", rec)
+					}
+				}
+			}()
+			<-ctx.Done()
+			runtime.Gosched()
+			trialT.OnFailure(func() string { return "late-diag" })
+			trialT.FlushRepro()
+			flushedCt.Add(1)
+		}(at)
+	}, WithChecks(trials), WithSeed(2027), WithEagerOutput(&buf), WithEnv(nil))
+	spy.requirePass(t)
+	wg.Wait()
+
+	if st.Checks != trials {
+		t.Fatalf("Check trials = %d, want %d", st.Checks, trials)
+	}
+	if len(badPanics) > 0 {
+		t.Fatalf("unexpected child panics during teardown FlushRepro: %v", badPanics)
+	}
+	if flushedCt.Load()+inactiveCt.Load() != 2*trials {
+		t.Fatalf("child outcomes flushed=%d + inactive=%d != %d",
+			flushedCt.Load(), inactiveCt.Load(), 2*trials)
+	}
+
+	// Verify repeated late calls on finalized *T panic cleanly without leaving t.mu locked.
+	assertPanics(t, "finalized *T FlushRepro #1", func() { lastTrialT.FlushRepro() }, "assay: FlushRepro called on inactive *T")
+	assertPanics(t, "finalized *T FlushRepro #2", func() { lastTrialT.FlushRepro() }, "assay: FlushRepro called on inactive *T")
+	assertPanics(t, "finalized *T OnFailure", func() { lastTrialT.OnFailure(func() string { return "" }) }, "assay: OnFailure called on inactive *T")
+	if lastTrialT.Failed() {
+		t.Fatalf("finalized passing *T reported Failed() = true")
+	}
+
+	// Every flushed ASSAY_REPLAY prefix token in buf must decode cleanly without torn events
+	// and replay deterministically against the exact property draws.
+	const marker = "ASSAY_REPLAY=\""
+	out := buf.String()
+	verifiedTokens := 0
+	for rest := out; ; {
+		idx := strings.Index(rest, marker)
+		if idx < 0 {
+			break
+		}
+		rest = rest[idx+len(marker):]
+		end := strings.IndexByte(rest, '"')
+		if end < 0 {
+			t.Fatalf("unterminated ASSAY_REPLAY quote in eager output:\n%s", out)
+		}
+		rawTok := rest[:end]
+		rest = rest[end+1:]
+		decoded, err := ir.DecodeToken(rawTok)
+		if err != nil {
+			t.Fatalf("flushed token #%d failed ir.DecodeToken: %v\ntoken=%q", verifiedTokens, err, rawTok)
+		}
+		if !decoded.IsPrefix || decoded.Target.TestName != "TestFlushReproTeardownRace" {
+			t.Fatalf("flushed token #%d metadata mismatch: isPrefix=%v target=%+v",
+				verifiedTokens, decoded.IsPrefix, decoded.Target)
+		}
+		for ei, ev := range decoded.Events {
+			if ev.Kind == ir.EvRunes && (len(ev.StrVal) < 4 || !utf8.ValidString(ev.StrVal)) {
+				t.Fatalf("flushed token #%d event[%d] torn EvRunes payload %q", verifiedTokens, ei, ev.StrVal)
+			}
+		}
+		repSpy := newSpyTB(t, "TestFlushReproTeardownRace")
+		Check(repSpy, func(at *T) {
+			items := itemsGen.Draw(at, "items")
+			code := codeGen.Draw(at, "code")
+			if len(items) < 2 || code < 100 {
+				at.Fatalf("replay draw mismatch: items=%d code=%d", len(items), code)
+			}
+		}, mapEnv(map[string]string{"ASSAY_REPLAY": rawTok}))
+		repSpy.requirePass(t)
+		verifiedTokens++
+	}
+}
+
+func TestGenPlanBoundedPreallocEarlyStopParityAndSlabRefillContract(t *testing.T) {
+	// 1. Standalone chunk-sizing and overflow-prevention preconditions on allocPlanInvChunk.
+	if got := len(allocPlanInvChunk[int](0, 2)); got != 2 {
+		t.Fatalf("allocPlanInvChunk(0, 2) len = %d, want 2", got)
+	}
+	if got := len(allocPlanInvChunk[int](65, 16)); got != 256 {
+		t.Fatalf("allocPlanInvChunk(65, 16) len = %d, want 256", got)
+	}
+	if got := len(allocPlanInvChunk[int](65, 300)); got != 300 {
+		t.Fatalf("allocPlanInvChunk(65, 300) len = %d, want 300", got)
+	}
+	if got := len(allocPlanInvChunk[int](70, 2)); got != 130 {
+		t.Fatalf("allocPlanInvChunk(70, 2) len = %d, want 130", got)
+	}
+
+	// 2. High-maxSteps (100,000,000) early-stopping Driver with BoundaryLen() and 2 invariants:
+	//    GenPlan must avoid upfront O(maxSteps) OOM or 32-bit int overflow, stop at 3 steps,
+	//    and produce the exact same trial-by-trial trajectory as Driver.Run.
+	const hugeMaxSteps = 100_000_000
+	stepOp3 := OpIn("Add",
+		func(*int) *Gen[int] { return Range(1, 9) },
+		func(m *int, v int) { *m += v * 1000; *m++ },
+		func(_ *T, s *int, v int) { *s += v * 1000; *s++ },
+	).Pre(func(m *int) bool { return (*m % 1000) < 3 })
+
+	buildEarlyDrv := func() *Driver[int, *int] {
+		d := NewDriver([]Operation[int, *int]{stepOp3}, WithSteps(0, hugeMaxSteps), BoundaryLen())
+		d = WithInvariant(d,
+			func(m *int) int { return *m },
+			func(et *T, s *int, snap int) {
+				if *s != snap {
+					et.Fatalf("inv1 mismatch: sut=%d snap=%d", *s, snap)
+				}
+			},
+		)
+		d = WithInvariant(d,
+			func(m *int) int { return *m % 1000 },
+			func(et *T, s *int, stepSnap int) {
+				if (*s % 1000) != stepSnap {
+					et.Fatalf("inv2 step count mismatch: sut=%d stepSnap=%d", *s%1000, stepSnap)
+				}
+			},
+		)
+		return d
+	}
+
+	runDrv := buildEarlyDrv()
+	planDrv := buildEarlyDrv()
+	planGen := planDrv.GenPlan(func() int { return 0 })
+
+	var runTrajectory, planTrajectory []int
+	var sawThreeSteps bool
+	spyRun := newSpyTB(t, "TestGenPlanHugeMaxEarlyStopParity")
+	Check(spyRun, func(at *T) {
+		m, s := 0, 0
+		runDrv.Run(at, &m, &s)
+		runTrajectory = append(runTrajectory, s)
+	}, WithChecks(25), WithSeed(41), WithEnv(nil))
+	spyRun.requirePass(t)
+
+	spyPlan := newSpyTB(t, "TestGenPlanHugeMaxEarlyStopParity")
+	Check(spyPlan, func(at *T) {
+		p := planGen.Draw(at, "p")
+		if len(p.Steps()) > 3 {
+			at.Fatalf("early-stop plan steps = %d, want <= 3", len(p.Steps()))
+		}
+		if len(p.Steps()) == 3 {
+			sawThreeSteps = true
+		}
+		s := 0
+		p.Run(at, &s)
+		planTrajectory = append(planTrajectory, s)
+	}, WithChecks(25), WithSeed(41), WithEnv(nil))
+	spyPlan.requirePass(t)
+
+	if !sawThreeSteps || !slices.Equal(runTrajectory, planTrajectory) {
+		t.Fatalf("huge-maxSteps Run vs GenPlan parity mismatch: saw3=%v run=%v plan=%v",
+			sawThreeSteps, runTrajectory, planTrajectory)
+	}
+
+	// Also verify > 256 invariants (invLen = 300) with WithSteps(0, 100_000_000) on 32-bit and 64-bit targets.
+	manyInvDrv := NewDriver([]Operation[int, *int]{stepOp3}, WithSteps(0, hugeMaxSteps), BoundaryLen())
+	for i := range 300 {
+		offset := i + 1
+		manyInvDrv = WithInvariant(manyInvDrv,
+			func(m *int) int { return *m + offset },
+			func(et *T, s *int, snap int) {
+				if *s+offset != snap {
+					et.Fatalf("many-inv #%d mismatch: got %d want %d", offset, *s+offset, snap)
+				}
+			},
+		)
+	}
+	manyInvPlanG := manyInvDrv.GenPlan(func() int { return 0 })
+	spyManyInv := newSpyTB(t, "TestGenPlan300InvariantsHugeMax")
+	Check(spyManyInv, func(at *T) {
+		p := manyInvPlanG.Draw(at, "p")
+		s := 0
+		p.Run(at, &s)
+	}, WithChecks(8), WithSeed(17), WithEnv(nil))
+	spyManyInv.requirePass(t)
+
+	// 3. Multi-chunk (> maxPlanPreallocSteps) 70-step GenPlan slab refill, non-aliasing,
+	//    shrinking across > 64 steps, and exact 64->65 & MaxInt allocation boundaries.
+	type counterSUT struct {
+		step     int
+		invHitsA []int
+		invHitsB []int
+	}
+	buildFixedCounterDrv := func(minS, maxS int, extraOpts ...DriverOption) *Driver[int, *counterSUT] {
+		incOp := Op("Inc",
+			func(m *int) { *m++ },
+			func(_ *T, s *counterSUT) { s.step++ },
+		).Pre(func(m *int) bool { return *m < 70 })
+		opts := append([]DriverOption{WithSteps(minS, maxS)}, extraOpts...)
+		d := NewDriver([]Operation[int, *counterSUT]{incOp}, opts...)
+		d = WithInvariant(d,
+			func(m *int) int { return *m*10 + 1 },
+			func(et *T, s *counterSUT, snap int) {
+				if want := s.step*10 + 1; snap != want {
+					et.Fatalf("invA step %d snapshot aliasing: got %d, want %d", s.step, snap, want)
+				}
+				s.invHitsA = append(s.invHitsA, snap)
+			},
+		)
+		d = WithInvariant(d,
+			func(m *int) int { return *m*100 + 2 },
+			func(et *T, s *counterSUT, snap int) {
+				if want := s.step*100 + 2; snap != want {
+					et.Fatalf("invB step %d snapshot aliasing: got %d, want %d", s.step, snap, want)
+				}
+				s.invHitsB = append(s.invHitsB, snap)
+			},
+		)
+		return d
+	}
+
+	drv70 := buildFixedCounterDrv(70, 70)
+	plan70G := drv70.GenPlan(func() int { return 0 })
+	spy70 := newSpyTB(t, "TestGenPlan70StepSlabRefill")
+	Check(spy70, func(at *T) {
+		p := plan70G.Draw(at, "p70")
+		if len(p.Steps()) != 70 {
+			at.Fatalf("len(p.Steps()) = %d, want 70", len(p.Steps()))
+		}
+		var sut counterSUT
+		p.Run(at, &sut)
+		if sut.step != 70 || len(sut.invHitsA) != 71 || len(sut.invHitsB) != 71 {
+			at.Fatalf("70-step execution mismatch: step=%d hitsA=%d hitsB=%d",
+				sut.step, len(sut.invHitsA), len(sut.invHitsB))
+		}
+		for k := range 71 {
+			if sut.invHitsA[k] != k*10+1 || sut.invHitsB[k] != k*100+2 {
+				at.Fatalf("step %d snapshot mismatch: A=%d B=%d", k, sut.invHitsA[k], sut.invHitsB[k])
+			}
+		}
+	}, WithChecks(3), WithSeed(5), WithEnv(nil))
+	spy70.requirePass(t)
+
+	// Shrinking across > 64 steps exercises executeAdaptiveSteps slab refill cleanly.
+	drvShrink70 := buildFixedCounterDrv(0, 70, BoundaryLen())
+	planShrink70G := drvShrink70.GenPlan(func() int { return 0 })
+	spyShrink70 := newSpyTB(t, "TestGenPlan70StepAdaptiveShrinkRefill")
+	var minFailingLen int
+	Check(spyShrink70, func(at *T) {
+		p := planShrink70G.Draw(at, "ps")
+		var sut counterSUT
+		p.Run(at, &sut)
+		if sut.step >= 66 {
+			minFailingLen = len(p.Steps())
+			at.Fatalf("reached-%d", sut.step)
+		}
+	}, WithChecks(20), WithSeed(9), WithEnv(nil))
+	spyShrink70.requireFail(t, spyFailProperty, "reached-66")
+	if minFailingLen != 66 {
+		t.Fatalf("shrunk failing plan len = %d, want 66", minFailingLen)
+	}
+
+	// Exact slab-refill allocation crossover inside a warmed public Check trial (eliminating
+	// per-trial goroutine and telemetry setup noise):
+	// - 0 -> 1 -> 2 steps grows linearly by perStep with 0 wasted refill slabs (whereas <= wastes +1 refill slab on step 1)
+	// - 63 -> 64 steps adds strictly perStep (fitting in the 1+64 initial slab), while 64 -> 65 adds perStep + 2.
+	planBySteps := map[int]*Gen[Plan[int, *counterSUT]]{
+		0:  buildFixedCounterDrv(0, 0).GenPlan(func() int { return 0 }),
+		1:  buildFixedCounterDrv(1, 1).GenPlan(func() int { return 0 }),
+		2:  buildFixedCounterDrv(2, 2).GenPlan(func() int { return 0 }),
+		63: buildFixedCounterDrv(63, 63).GenPlan(func() int { return 0 }),
+		64: buildFixedCounterDrv(64, 64).GenPlan(func() int { return 0 }),
+		65: buildFixedCounterDrv(65, 65).GenPlan(func() int { return 0 }),
+	}
+	inTrialAllocs := make(map[int]float64, len(planBySteps))
+	spyInTrial := newSpyTB(t, "AllocPlanCrossoverInTrial")
+	Check(spyInTrial, func(at *T) {
+		for range 32 {
+			_ = planBySteps[65].Draw(at, "warm")
+		}
+		for _, steps := range []int{0, 1, 2, 63, 64, 65} {
+			g := planBySteps[steps]
+			inTrialAllocs[steps] = testing.AllocsPerRun(10, func() {
+				p := g.Draw(at, "p")
+				runtime.KeepAlive(p)
+			})
+		}
+	}, WithChecks(1), WithSeed(1), WithEnv(nil))
+	spyInTrial.requirePass(t)
+
+	perStep := inTrialAllocs[2] - inTrialAllocs[1]
+	if firstStepOverhead := (inTrialAllocs[1] - inTrialAllocs[0]) - perStep; firstStepOverhead != 0 {
+		t.Fatalf("0/1/2-step initial slab fit allocs = (%.1f, %.1f, %.1f), overhead=%.1f want 0.0",
+			inTrialAllocs[0], inTrialAllocs[1], inTrialAllocs[2], firstStepOverhead)
+	}
+	if d64, d65 := inTrialAllocs[64]-inTrialAllocs[63], inTrialAllocs[65]-inTrialAllocs[64]; d64 != perStep || d65 != perStep+2 {
+		t.Fatalf("63/64/65-step slab crossover allocs = (%.1f, %.1f, %.1f), want d64==%.1f and d65==%.1f",
+			inTrialAllocs[63], inTrialAllocs[64], inTrialAllocs[65], perStep, perStep+2)
+	}
+
+	// Verify n = math.MaxInt early-stopping at 70 steps performs the exact same 1 chunked refill
+	// as n = 70 via public ASSAY_REPLAY prefix tokens (preventing targetSteps+idx overflow into
+	// 1-step allocations across steps 64..69 on both 32-bit and 64-bit targets).
+	maxInt70G := buildFixedCounterDrv(0, math.MaxInt, BoundaryLen()).GenPlan(func() int { return 0 })
+	var flushSeedBuf bytes.Buffer
+	spySeedID := newSpyTB(t, "TestGenPlanMaxInt70PrefixReplay")
+	Check(spySeedID, func(at *T) {
+		at.FlushRepro()
+		_ = maxInt70G.Draw(at, "p")
+	}, WithChecks(1), WithSeed(1), WithEagerOutput(&flushSeedBuf), WithEnv(nil))
+	spySeedID.requirePass(t)
+	seedTokRaw, ok := extractReplayToken(flushSeedBuf.String())
+	if !ok {
+		t.Fatalf("missing FlushRepro seed token: %s", flushSeedBuf.String())
+	}
+	seedDecoded, err := ir.DecodeToken(seedTokRaw)
+	if err != nil {
+		t.Fatalf("DecodeToken failed: %v", err)
+	}
+	measurePrefixReplayAllocs := func(drawnLen int) float64 {
+		tok := ir.EncodeToken(ir.Token{
+			IsPrefix: true,
+			Target:   seedDecoded.Target,
+			Events: []ir.Event{
+				ir.PushSpanEvent(ir.SpanDraw, "p"),
+				ir.PushSpanEvent(ir.SpanCollection, ""),
+				ir.IntEvent(int64(drawnLen)),
+			},
+		})
+		envOpt := mapEnv(map[string]string{"ASSAY_REPLAY": tok})
+		spy := newSpyTB(t, "TestGenPlanMaxInt70PrefixReplay")
+		return testing.AllocsPerRun(10, func() {
+			Check(spy, func(at *T) {
+				p := maxInt70G.Draw(at, "p")
+				if len(p.Steps()) != 70 {
+					at.Fatalf("len(p.Steps()) = %d, want 70", len(p.Steps()))
+				}
+			}, envOpt)
+			spy.requirePass(t)
+		})
+	}
+	allocsReplay1B := measurePrefixReplayAllocs(1_000_000_000)
+	allocsReplayMaxInt := measurePrefixReplayAllocs(math.MaxInt)
+	if allocsReplayMaxInt != allocsReplay1B {
+		t.Fatalf("MaxInt vs 1B-step early-stop prefix replay allocs = (%.1f vs %.1f), want equal single-chunk refill",
+			allocsReplayMaxInt, allocsReplay1B)
+	}
 }

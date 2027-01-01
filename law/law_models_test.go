@@ -1157,8 +1157,26 @@ func TestDiffAndErrDiffBuiltInConstructorsDuality(t *testing.T) {
 	neverElemFloatMapDiff := law.MapDiff[float64](func(_, _ int) string {
 		panic("MapDiff must not invoke elem on NaN key lookup miss")
 	})
-	if msg := neverElemFloatMapDiff(map[float64]int{nanA: 10, nanB: 20}, map[float64]int{nanA: 10, nanB: 20}); msg != "key math.NaN() missing in want (got 10)" {
-		t.Fatalf("MapDiff NaN tie-breaking = %q, want exact %q", msg, "key math.NaN() missing in want (got 10)")
+	for range 16 {
+		if msg := neverElemFloatMapDiff(map[float64]int{nanA: 10, nanB: 20}, map[float64]int{nanA: 10, nanB: 20}); msg != "key math.NaN() missing in want (got 10)" {
+			t.Fatalf("MapDiff NaN tie-breaking = %q, want exact %q", msg, "key math.NaN() missing in want (got 10)")
+		}
+	}
+
+	pruneElemCalls := 0
+	pruningMapDiff := law.MapDiff[string](func(got, want int) string {
+		pruneElemCalls++
+		return law.Equal[int]()(got, want)
+	})
+	for range 32 {
+		gotPrune := map[string]int{"a": 1, "m": 2, "z": 3}
+		wantPrune := map[string]int{"a": 10, "m": 20, "z": 30}
+		if d := pruningMapDiff(gotPrune, wantPrune); d != `key "a" mismatch: got 1, want 10` {
+			t.Fatalf("MapDiff pruned result = %q, want key \"a\"", d)
+		}
+	}
+	if pruneElemCalls >= 32*3 {
+		t.Fatalf("MapDiff failed to prune elem calls on keys strictly greater than bestKey: calls=%d", pruneElemCalls)
 	}
 
 	dirMapDiff := law.MapDiff[string](law.Equaler[prefixText]())
@@ -2657,6 +2675,8 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 	//    - v == 2: 3 eligible arms (fault-a: 2 leaves, fault-b: 1 leaf, fault-c: 2 leaves) -> 5 passing leaves.
 	multiValidator := func(v int) error {
 		switch {
+		case v <= -400:
+			return errFaultD
 		case v <= -300:
 			return errFaultC
 		case v <= -200:
@@ -2719,20 +2739,7 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 	// 4. Multi-fault SingleFault under WithSwarm() masking eligible arms while never selecting 0-weight arms.
 	swarmProp := law.SingleFault(
 		assay.Range(0, 20),
-		law.Pure(func(v int) error {
-			switch {
-			case v <= -400:
-				return errFaultD
-			case v <= -300:
-				return errFaultC
-			case v <= -200:
-				return errFaultB
-			case v <= -100:
-				return errFaultA
-			default:
-				return nil
-			}
-		}),
+		law.Pure(multiValidator),
 		nil,
 		fullErrDiff,
 		[]law.Fault[int, error]{
@@ -3383,16 +3390,7 @@ func TestSingleFaultEligibilityExhaustionSwarmAndShrinkingModels(t *testing.T) {
 		fuzzArmHits := map[string]int{}
 		validSingleFaultProp := law.SingleFault(
 			assay.Range(0, 2),
-			law.Pure(func(v int) error {
-				switch {
-				case v <= -200:
-					return errFaultB
-				case v <= -100:
-					return errFaultA
-				default:
-					return nil
-				}
-			}),
+			law.Pure(multiValidator),
 			nil,
 			fullErrDiff,
 			[]law.Fault[int, error]{
