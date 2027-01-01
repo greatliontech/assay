@@ -120,13 +120,13 @@
 // [assay.T.HasReached] while exempting unreached arms from [assay.WithSwarm]
 // omission via [assay.WeightedAlt.Pinned], runs the chosen fault mutation
 // (which may draw fault parameters), records its name via [assay.T.Event],
-// resolves the expected target outcome from static [Fault.Want] or dynamic
-// [Fault.WantFn] inside [assay.T.WithoutDraws] (failing immediately if
-// diff(clean, want) == "" on a dynamic [Fault.WantFn] target), evaluates
+// resolves the expected target outcome from static Fault.Want or dynamic
+// Fault.WantFn inside [assay.T.WithoutDraws] (failing immediately if
+// diff(clean, want) == "" on a dynamic Fault.WantFn target), evaluates
 // got := eval(t, faulted) inside [assay.T.WithoutDraws], and checks with
 // distinct failure verdicts that diff(got, want) == "" first (attributing
 // mismatches where diff(got, clean) == "" to the clean-baseline match verdict
-// and other mismatches to outcome mismatch) followed by optional [Fault.Post]
+// and other mismatches to outcome mismatch) followed by optional Fault.Post
 // invariants inside [assay.T.WithoutDraws]. Because each trial
 // runs two eval calls (one clean baseline and one chosen fault) with 32:1
 // unreached-arm bias, expensive compiler or workspace evaluators can group all

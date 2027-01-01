@@ -6177,24 +6177,60 @@ func hasCanonicalSpecReqHeader(line string) bool {
 }
 
 func typeHasExportedDocMember(t types.Type, member string) bool {
-	var checkSets []*types.MethodSet
-	if types.IsInterface(t) {
-		checkSets = []*types.MethodSet{types.NewMethodSet(t)}
-	} else {
-		checkSets = []*types.MethodSet{types.NewMethodSet(t), types.NewMethodSet(types.NewPointer(t))}
+	named, ok := t.(*types.Named)
+	if !ok || named.Obj() == nil || !named.Obj().Exported() {
+		return false
 	}
-	for _, mset := range checkSets {
-		for i := 0; i < mset.Len(); i++ {
-			if m := mset.At(i).Obj(); m.Exported() && m.Name() == member {
-				return true
-			}
+	recvPkg := named.Obj().Pkg()
+	if recvPkg == nil || types.IsInterface(named) {
+		return false
+	}
+	if _, isPtr := named.Underlying().(*types.Pointer); isPtr {
+		return false
+	}
+	mset := types.NewMethodSet(types.NewPointer(named))
+	for i := 0; i < mset.Len(); i++ {
+		sel := mset.At(i)
+		fn, ok := sel.Obj().(*types.Func)
+		if !ok || !fn.Exported() || fn.Name() != member || fn.Pkg() != recvPkg {
+			continue
 		}
-	}
-	if st, ok := t.Underlying().(*types.Struct); ok {
-		for i := 0; i < st.NumFields(); i++ {
-			if f := st.Field(i); f.Exported() && f.Name() == member {
-				return true
+		sig, ok := fn.Type().(*types.Signature)
+		if !ok || sig.Recv() == nil || types.IsInterface(sig.Recv().Type()) {
+			continue
+		}
+		idx := sel.Index()
+		lastStep := len(idx) - 2
+		curNamed := named
+		validPath := true
+		for step := 0; step <= lastStep; step++ {
+			curStruct, ok := curNamed.Underlying().(*types.Struct)
+			if !ok || idx[step] < 0 || idx[step] >= curStruct.NumFields() {
+				validPath = false
+				break
 			}
+			ft := curStruct.Field(idx[step]).Type()
+			if ptr, isP := ft.(*types.Pointer); isP {
+				ft = ptr.Elem()
+			}
+			emb, ok := ft.(*types.Named)
+			if !ok || emb.Obj() == nil || emb.Obj().Pkg() != recvPkg || types.IsInterface(emb) {
+				validPath = false
+				break
+			}
+			if step < lastStep {
+				if !emb.Obj().Exported() {
+					validPath = false
+					break
+				}
+			} else if emb.Obj().Exported() {
+				validPath = false
+				break
+			}
+			curNamed = emb
+		}
+		if validPath {
+			return true
 		}
 	}
 	return false
@@ -6968,7 +7004,7 @@ func TestModuleArchitecturePurityScopeAndStratificationAnalyzers(t *testing.T) {
 		t.Fatalf("minimal valid control corpus failed auditModuleCorpus: %v", err)
 	}
 
-	seenFaultNames := make(map[string]bool, 187)
+	seenFaultNames := make(map[string]bool, 199)
 	recordFaultName := func(name string) {
 		t.Helper()
 		if seenFaultNames[name] {
@@ -7030,6 +7066,283 @@ func TestModuleArchitecturePurityScopeAndStratificationAnalyzers(t *testing.T) {
 		}
 		if !typeReferencesTypeParam(instTPAlias, tp, make(map[types.Type]bool)) {
 			t.Fatalf("typeReferencesTypeParam missed phantom generic Alias type argument")
+		}
+
+		const diffPkgPath = "example.com/docdiff"
+		const diffSrc = `package docdiff
+
+import "sync"
+
+type hiddenBase struct{}
+
+func (hiddenBase) HiddenVal()     {}
+func (*hiddenBase) HiddenPtr()    {}
+func (*hiddenBase) hiddenSecret() {}
+
+type hiddenInner struct{}
+
+func (hiddenInner) DeepHiddenVal()  {}
+func (*hiddenInner) DeepHiddenPtr() {}
+
+type hiddenOuter struct {
+	hiddenInner
+}
+
+type hiddenPtrOuter struct {
+	*hiddenInner
+}
+
+type DocRecv struct{}
+
+func (DocRecv) ValMethod()     {}
+func (*DocRecv) PtrMethod()    {}
+func (*DocRecv) hiddenMethod() {}
+
+type DocSlice []int
+
+func (DocSlice) SliceOp() {}
+
+type DocAlias = DocRecv
+type HiddenAlias = hiddenBase
+type unexpAlias = hiddenBase
+
+type DocIface interface {
+	Helper()
+}
+
+type DocPtr *DocRecv
+
+type EmbedValHidden struct {
+	hiddenBase
+}
+
+type EmbedPtrHidden struct {
+	*hiddenBase
+}
+
+type ExportedMid struct {
+	hiddenBase
+}
+
+func (ExportedMid) MidDirect() {}
+
+type ExportedPtrMid struct {
+	*hiddenBase
+}
+
+type EmbedViaExportedMid struct {
+	ExportedMid
+}
+
+type EmbedViaExportedPtrMid struct {
+	*ExportedPtrMid
+}
+
+type EmbedViaHiddenOuter struct {
+	hiddenOuter
+}
+
+type EmbedViaHiddenPtrOuter struct {
+	*hiddenPtrOuter
+}
+
+type EmbedValExported struct {
+	DocRecv
+}
+
+type EmbedPtrExported struct {
+	*DocRecv
+}
+
+type EmbedIfaceHolder struct {
+	DocIface
+}
+
+type EmbedValDocAlias struct {
+	DocAlias
+}
+
+type EmbedPtrDocAlias struct {
+	*DocAlias
+}
+
+type EmbedValHiddenAlias struct {
+	HiddenAlias
+}
+
+type EmbedPtrHiddenAlias struct {
+	*HiddenAlias
+}
+
+type EmbedValUnexpAlias struct {
+	unexpAlias
+}
+
+type EmbedPtrUnexpAlias struct {
+	*unexpAlias
+}
+
+type EmbedValMutex struct {
+	sync.Mutex
+}
+
+type EmbedPtrMutex struct {
+	*sync.Mutex
+}
+
+type hiddenGen[T any] struct{}
+
+func (*hiddenGen[T]) HiddenGenOp() {}
+
+type ExportedGenMid[T any] struct {
+	hiddenGen[T]
+}
+
+type EmbedGenOuter struct {
+	ExportedGenMid[int]
+}
+`
+		diffTypeFset := token.NewFileSet()
+		diffTypeAF, err := parser.ParseFile(diffTypeFset, "doc_diff.go", diffSrc, parser.ParseComments)
+		if err != nil {
+			t.Fatalf("ParseFile doc_diff types: %v", err)
+		}
+		diffTPkg, err := (&types.Config{Importer: stdImp}).Check(diffPkgPath, diffTypeFset, []*ast.File{diffTypeAF}, nil)
+		if err != nil {
+			t.Fatalf("Check doc_diff: %v", err)
+		}
+		diffDocFset := token.NewFileSet()
+		diffDocAF, err := parser.ParseFile(diffDocFset, "doc_diff.go", diffSrc, parser.ParseComments)
+		if err != nil {
+			t.Fatalf("ParseFile doc_diff go/doc: %v", err)
+		}
+		diffDocPkg, err := doc.NewFromFiles(diffDocFset, []*ast.File{diffDocAF}, diffPkgPath, doc.Mode(0))
+		if err != nil {
+			t.Fatalf("doc.NewFromFiles doc_diff: %v", err)
+		}
+		docTypesHasMethod := func(dPkg *doc.Package, typeName, method string) bool {
+			for _, dt := range dPkg.Types {
+				if dt.Name != typeName {
+					continue
+				}
+				for _, m := range dt.Methods {
+					if m.Name == method {
+						return true
+					}
+				}
+			}
+			return false
+		}
+		msetHasMethod := func(typ types.Type, method string) bool {
+			mset := types.NewMethodSet(types.NewPointer(typ))
+			for i := 0; i < mset.Len(); i++ {
+				if mset.At(i).Obj().Name() == method {
+					return true
+				}
+			}
+			return false
+		}
+		diffMethods := []string{
+			"HiddenVal", "HiddenPtr", "hiddenSecret",
+			"DeepHiddenVal", "DeepHiddenPtr",
+			"ValMethod", "PtrMethod", "hiddenMethod",
+			"SliceOp", "MidDirect", "HiddenGenOp",
+			"Helper", "Lock", "Unlock", "NoSuch",
+		}
+		for _, typeName := range diffTPkg.Scope().Names() {
+			typ := diffTPkg.Scope().Lookup(typeName).Type()
+			for _, method := range diffMethods {
+				got := typeHasExportedDocMember(typ, method)
+				want := docTypesHasMethod(diffDocPkg, typeName, method)
+				if got != want {
+					t.Fatalf("typeHasExportedDocMember(%s, %q) = %v, want go/doc Mode(0) equivalence %v", typeName, method, got, want)
+				}
+			}
+		}
+		for _, pos := range []struct {
+			typeName, method string
+		}{
+			{"DocRecv", "ValMethod"},
+			{"DocRecv", "PtrMethod"},
+			{"DocSlice", "SliceOp"},
+			{"EmbedValHidden", "HiddenVal"},
+			{"EmbedValHidden", "HiddenPtr"},
+			{"EmbedPtrHidden", "HiddenVal"},
+			{"EmbedPtrHidden", "HiddenPtr"},
+			{"ExportedMid", "MidDirect"},
+			{"ExportedMid", "HiddenVal"},
+			{"ExportedMid", "HiddenPtr"},
+			{"EmbedViaExportedMid", "HiddenVal"},
+			{"EmbedViaExportedMid", "HiddenPtr"},
+			{"EmbedViaExportedPtrMid", "HiddenVal"},
+			{"EmbedViaExportedPtrMid", "HiddenPtr"},
+			{"EmbedGenOuter", "HiddenGenOp"},
+		} {
+			typ := diffTPkg.Scope().Lookup(pos.typeName).Type()
+			if !typeHasExportedDocMember(typ, pos.method) {
+				t.Fatalf("expected positive go/doc member (%s, %q) to resolve", pos.typeName, pos.method)
+			}
+		}
+		for _, neg := range []struct {
+			typeName, method string
+		}{
+			{"hiddenBase", "HiddenVal"},
+			{"EmbedViaExportedMid", "MidDirect"},
+			{"EmbedViaHiddenOuter", "DeepHiddenVal"},
+			{"EmbedViaHiddenPtrOuter", "DeepHiddenPtr"},
+			{"EmbedValExported", "ValMethod"},
+			{"EmbedPtrExported", "PtrMethod"},
+			{"EmbedIfaceHolder", "Helper"},
+			{"EmbedValDocAlias", "ValMethod"},
+			{"EmbedPtrDocAlias", "PtrMethod"},
+			{"EmbedValHiddenAlias", "HiddenVal"},
+			{"EmbedPtrHiddenAlias", "HiddenPtr"},
+			{"EmbedValUnexpAlias", "HiddenVal"},
+			{"EmbedPtrUnexpAlias", "HiddenPtr"},
+			{"EmbedValMutex", "Lock"},
+			{"EmbedPtrMutex", "Unlock"},
+		} {
+			typ := diffTPkg.Scope().Lookup(neg.typeName).Type()
+			if !msetHasMethod(typ, neg.method) {
+				t.Fatalf("expected go/types method set of *%s to contain %q", neg.typeName, neg.method)
+			}
+			if typeHasExportedDocMember(typ, neg.method) {
+				t.Fatalf("typeHasExportedDocMember(%s, %q) = true, want false matching go/doc Mode(0)", neg.typeName, neg.method)
+			}
+		}
+		docRecvType := diffTPkg.Scope().Lookup("DocRecv").Type()
+		docIfaceType := diffTPkg.Scope().Lookup("DocIface").Type()
+		if typeHasExportedDocMember(nil, "ValMethod") ||
+			typeHasExportedDocMember(types.NewPointer(docRecvType), "PtrMethod") ||
+			typeHasExportedDocMember(docIfaceType.Underlying(), "Helper") {
+			t.Fatalf("typeHasExportedDocMember accepted nil, unnamed pointer, or unnamed interface")
+		}
+		foreignPkg := types.NewPackage("example.com/foreign", "foreign")
+		hiddenBaseType := diffTPkg.Scope().Lookup("hiddenBase").Type()
+		foreignMid := types.NewNamed(
+			types.NewTypeName(0, foreignPkg, "ForeignMid", nil),
+			types.NewStruct([]*types.Var{types.NewField(0, foreignPkg, "hiddenBase", hiddenBaseType, true)}, nil),
+			nil,
+		)
+		docEmbedViaForeignMid := types.NewNamed(
+			types.NewTypeName(0, diffTPkg, "DocEmbedViaForeignMid", nil),
+			types.NewStruct([]*types.Var{types.NewField(0, diffTPkg, "ForeignMid", foreignMid, true)}, nil),
+			nil,
+		)
+		if !msetHasMethod(docEmbedViaForeignMid, "HiddenVal") || typeHasExportedDocMember(docEmbedViaForeignMid, "HiddenVal") {
+			t.Fatalf("typeHasExportedDocMember failed to reject method promoted across intermediate imported struct")
+		}
+		stdTestingPkg, err := stdImp.Import("testing")
+		if err != nil {
+			t.Fatalf("import testing: %v", err)
+		}
+		stdTestingT := stdTestingPkg.Scope().Lookup("T").Type()
+		stdTestingTB := stdTestingPkg.Scope().Lookup("TB").Type()
+		if !typeHasExportedDocMember(stdTestingT, "Run") || !typeHasExportedDocMember(stdTestingT, "Cleanup") {
+			t.Fatalf("typeHasExportedDocMember rejected testing.T direct or testing.common-promoted method")
+		}
+		if typeHasExportedDocMember(stdTestingTB, "Helper") {
+			t.Fatalf("typeHasExportedDocMember accepted testing.TB interface method")
 		}
 	}
 
@@ -7547,7 +7860,6 @@ func ExampleEqual() {
 		}},
 		{"driver_stats_field_type_mutation", "REQ-state-ops: DriverStats field", func(c *moduleCorpusSnapshot) {
 			replaceProdFile(c, assayModulePath, "assay.go", "assay.go", "EarlyStops int", "EarlyStops uint64")
-			replaceProdFile(c, assayModulePath, "runner.go", "runner.go", "stats.Driver.EarlyStops += tr.driverEarly", "stats.Driver.EarlyStops += uint64(tr.driverEarly)")
 		}},
 		{"level0_xtest_cross_suite_pkg_var_init_rejected", "transitively invokes github.com/greatliontech/assay.Check", func(c *moduleCorpusSnapshot) {
 			delete(c.pkgs[assayModulePath].testFiles, "bench_test.go")
@@ -7643,17 +7955,26 @@ func ExampleEqual() {
 		docValid := cloneModuleCorpus(miniBase)
 		docValid.pkgs[assayModulePath].prodFiles["inj_doc_ast.go"] = parseSynthetic("assay", `
 const (
-	// ExportedA is documented.
+	// ExportedA links [ExportedHolder.HiddenBaseOp], [assay.ExportedHolder.HiddenBaseOp], and [testing.T.Cleanup].
 	ExportedA = 1
 	// ExportedB is documented.
 	ExportedB = 2
 )
 
+type hiddenBase struct{}
+
+// HiddenBaseOp is documented.
+func (*hiddenBase) HiddenBaseOp() {}
+
 // ExportedBase is documented.
 type ExportedBase struct{}
 
+// BaseOp is documented.
+func (*ExportedBase) BaseOp() {}
+
 // ExportedHolder embeds a documented pointer field.
 type ExportedHolder struct {
+	hiddenBase
 	// ExportedBase embedded field is documented.
 	*ExportedBase
 }
@@ -7663,15 +7984,27 @@ type ExportedHolder struct {
 		}
 	}
 	for _, tc := range []struct {
-		name, wantSub, fileName, code string
+		name, wantSub, fileName, code, lawCode string
 	}{
-		{"godoc_grouped_const_missing_second_doc", "missing exported godoc: github.com/greatliontech/assay.ExportedB has empty Doc", "inj_grouped_const.go", "const (\n\t// ExportedA is documented.\n\tExportedA = 1\n\tExportedB = 2\n)\n"},
-		{"godoc_embedded_star_field_missing_doc", "missing exported godoc: github.com/greatliontech/assay.ExportedHolder.ExportedBase has empty Doc", "inj_star_field.go", "// ExportedBase is documented.\ntype ExportedBase struct{}\n\n// ExportedHolder embeds an undocumented pointer field.\ntype ExportedHolder struct {\n\t*ExportedBase\n}\n"},
-		{"godoc_trailing_line_comment_broken_link", "broken godoc symbol link [noSuchTrailing]", "inj_trailing_comment.go", "// ExportedConst is documented.\nconst ExportedConst = 1 // trailing [noSuchTrailing]\n"},
+		{"godoc_grouped_const_missing_second_doc", "missing exported godoc: github.com/greatliontech/assay.ExportedB has empty Doc", "inj_grouped_const.go", "const (\n\t// ExportedA is documented.\n\tExportedA = 1\n\tExportedB = 2\n)\n", ""},
+		{"godoc_embedded_star_field_missing_doc", "missing exported godoc: github.com/greatliontech/assay.ExportedHolder.ExportedBase has empty Doc", "inj_star_field.go", "// ExportedBase is documented.\ntype ExportedBase struct{}\n\n// ExportedHolder embeds an undocumented pointer field.\ntype ExportedHolder struct {\n\t*ExportedBase\n}\n", ""},
+		{"godoc_trailing_line_comment_broken_link", "broken godoc symbol link [noSuchTrailing]", "inj_trailing_comment.go", "// ExportedConst is documented.\nconst ExportedConst = 1 // trailing [noSuchTrailing]\n", ""},
+		{"godoc_struct_field_link_rejected", "broken godoc symbol link", "inj_struct_field_link.go", "// ExportedConst rejects Go 1.26+ struct-field links [Stats.Seed] for Go 1.25 compatibility.\nconst ExportedConst = 1\n", ""},
+		{"godoc_interface_method_link_rejected", "broken godoc symbol link", "inj_iface_method_link.go", "// ExportedConst rejects Go 1.26+ interface-method links [TB.Helper] for Go 1.25 compatibility.\nconst ExportedConst = 1\n", ""},
+		{"godoc_imported_interface_method_link_rejected", "broken godoc symbol link in github.com/greatliontech/assay.ExportedConst: [testing.TB.Helper] does not resolve", "inj_imp_iface_method_link.go", "// ExportedConst rejects imported interface-method links [testing.TB.Helper] for Go 1.25 compatibility.\nconst ExportedConst = 1\n", ""},
+		{"godoc_local_alias_method_link_rejected", "broken godoc symbol link in github.com/greatliontech/assay.ExportedConst: [ExportedAliasT.Failed] does not resolve in github.com/greatliontech/assay", "inj_local_alias_t.go", "// ExportedAliasT aliases T.\ntype ExportedAliasT = T\n\n// ExportedConst rejects self-package-qualified local alias method links [assay.ExportedAliasT.Failed].\nconst ExportedConst = 1\n", ""},
+		{"godoc_embedded_interface_method_link_rejected", "broken godoc symbol link in github.com/greatliontech/assay.ExportedConst: [Holder.Helper] does not resolve in github.com/greatliontech/assay", "inj_emb_iface_t.go", "// Holder embeds TB.\ntype Holder struct {\n\t// TB embedded interface is documented.\n\tTB\n}\n\n// ExportedConst rejects embedded interface-method links [assay.Holder.Helper].\nconst ExportedConst = 1\n", ""},
+		{"godoc_exported_embedded_struct_method_link_rejected", "broken godoc symbol link in github.com/greatliontech/assay.ExportedConst: [ExportedHolder.BaseOp] does not resolve in github.com/greatliontech/assay", "inj_exp_emb_method.go", "// ExportedBase is documented.\ntype ExportedBase struct{}\n\n// BaseOp is documented.\nfunc (*ExportedBase) BaseOp() {}\n\n// ExportedHolder embeds ExportedBase.\ntype ExportedHolder struct {\n\t// ExportedBase embedded field is documented.\n\t*ExportedBase\n}\n\n// ExportedConst rejects exported embedded struct method links [assay.ExportedHolder.BaseOp].\nconst ExportedConst = 1\n", ""},
+		{"godoc_unexported_intermediate_embedded_method_link_rejected", "broken godoc symbol link in github.com/greatliontech/assay.ExportedConst: [ExportedHolder.DeepHiddenOp] does not resolve in github.com/greatliontech/assay", "inj_unexp_mid_emb_method.go", "type hiddenInner struct{}\n\n// DeepHiddenOp is documented.\nfunc (*hiddenInner) DeepHiddenOp() {}\n\ntype hiddenOuter struct {\n\thiddenInner\n}\n\n// ExportedHolder embeds hiddenOuter.\ntype ExportedHolder struct {\n\thiddenOuter\n}\n\n// ExportedConst rejects unexported intermediate embedded method links [assay.ExportedHolder.DeepHiddenOp].\nconst ExportedConst = 1\n", ""},
+		{"godoc_imported_alias_method_link_rejected", "broken godoc symbol link in github.com/greatliontech/assay/law.ExportedLawConst: [github.com/greatliontech/assay.ExportedAliasT.Failed] does not resolve", "inj_alias_t.go", "// ExportedAliasT aliases T.\ntype ExportedAliasT = T\n", "// ExportedLawConst rejects cross-package alias method links [assay.ExportedAliasT.Failed].\nconst ExportedLawConst = 1\n"},
+		{"godoc_imported_pointer_method_link_rejected", "broken godoc symbol link in github.com/greatliontech/assay/law.ExportedLawConst: [github.com/greatliontech/assay.ExportedPtrT.Failed] does not resolve", "inj_ptr_t.go", "// ExportedPtrT wraps a pointer to T.\ntype ExportedPtrT *T\n", "// ExportedLawConst rejects cross-package pointer-type method links [assay.ExportedPtrT.Failed].\nconst ExportedLawConst = 1\n"},
 	} {
 		recordFaultName(tc.name)
 		cp := cloneModuleCorpus(miniBase)
 		cp.pkgs[assayModulePath].prodFiles[tc.fileName] = parseSynthetic("assay", tc.code)
+		if tc.lawCode != "" {
+			cp.pkgs[lawPkgPath].prodFiles["inj_"+tc.name+".go"] = parseSynthetic("law", tc.lawCode)
+		}
 		err := auditDocOnly(cp)
 		if err == nil {
 			t.Fatalf("%s: doc analyzer silently accepted injected fault (wanted %q)", tc.name, tc.wantSub)
@@ -7680,8 +8013,8 @@ type ExportedHolder struct {
 			t.Fatalf("%s: doc analyzer error = %q, missing expected %q", tc.name, err.Error(), tc.wantSub)
 		}
 	}
-	if len(seenFaultNames) != 190 {
-		t.Fatalf("analyzer fault matrix executed %d vectors, want exact 190", len(seenFaultNames))
+	if len(seenFaultNames) != 199 {
+		t.Fatalf("analyzer fault matrix executed %d vectors, want exact 199", len(seenFaultNames))
 	}
 }
 
@@ -7932,6 +8265,45 @@ func TestSoak50kUniqueSliceAndDriverAllocationAndRetentionBudget(t *testing.T) {
 		}
 	}); allocs != 0 {
 		t.Fatalf("overlayPinnedSwarmMask(<=16) allocs = %.2f, want 0", allocs)
+	}
+
+	// Verify trialSpec stays <= 64 bytes (avoiding by-value stack duffcopy), runOneTrial
+	// returns &at.result in-place without extra trialResult heap allocation, and
+	// accumulateTrialTelemetry over pre-populated Stats allocates 0 objects.
+	if sz := reflect.TypeFor[trialSpec]().Size(); sz > 64 {
+		t.Fatalf("sizeof(trialSpec) = %d, want <= 64", sz)
+	}
+	var capturedTrialT *T
+	trInPlace := envCache.runOneTrial(trialSpec{
+		mode: modeAuto,
+		walk: choicetree.NewTree().StartTrial(nil, 0, 0, false),
+	}, func(at *T) {
+		capturedTrialT = at
+	})
+	if capturedTrialT == nil || trInPlace != &capturedTrialT.result {
+		t.Fatalf("runOneTrial did not return &at.result in-place: captured=%v ptrMatch=%v",
+			capturedTrialT != nil, capturedTrialT != nil && trInPlace == &capturedTrialT.result)
+	}
+	trTel := &trialResult{
+		driverEvents: []driverTelemetryEvent{
+			{kind: driverEvExecuted, opName: "opExec"},
+			{kind: driverEvIneligible, opName: "opInelig"},
+			{kind: driverEvEarlyStop},
+		},
+	}
+	stTel := Stats{
+		Driver: DriverStats{
+			Executed:   map[string]int{"opExec": 0},
+			Ineligible: map[string]int{"opInelig": 0},
+		},
+	}
+	if allocs := testing.AllocsPerRun(100, func() {
+		envCache.accumulateTrialTelemetry(&stTel, trTel)
+	}); allocs != 0 {
+		t.Fatalf("accumulateTrialTelemetry allocs = %.2f, want 0", allocs)
+	}
+	if stTel.Driver.Executed["opExec"] != 101 || stTel.Driver.Ineligible["opInelig"] != 101 || stTel.Driver.EarlyStops != 101 {
+		t.Fatalf("accumulateTrialTelemetry counts = %+v, want 101 each", stTel.Driver)
 	}
 
 	// 2. Deterministic weak.Pointer[byte] sweep & O(distinct phases) compaction check

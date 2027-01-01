@@ -885,7 +885,7 @@ func (s *searchSession) checkNext(checks, discards int) searchStepStatus {
 	return searchStepReady
 }
 
-func (s *searchSession) runStep(hintCur *shrink.ReplayCursor, prop func(*T)) trialResult {
+func (s *searchSession) runStep(hintCur *shrink.ReplayCursor, prop func(*T)) *trialResult {
 	idx := s.trialIdx
 	s.trialIdx++
 	if s.env.cfg.eagerRepro {
@@ -940,7 +940,7 @@ func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 	var seenTrialReached map[string]struct{}
 	passingDrawCalls := 0
 	passingDriverPhases := 0
-	var sharedHintCur shrink.ReplayCursor
+	var sharedHintCur *shrink.ReplayCursor
 
 	defer func() {
 		if sess.mode == modeAuto {
@@ -962,8 +962,11 @@ func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 		var hintCur *shrink.ReplayCursor
 		if sess.mode == modeAuto && targetSched.HasTargets() {
 			if cand, _, ok := targetSched.NextCandidate(targetRNG); ok {
+				if sharedHintCur == nil {
+					sharedHintCur = new(shrink.ReplayCursor)
+				}
 				sharedHintCur.Reset(cand.Events)
-				hintCur = &sharedHintCur
+				hintCur = sharedHintCur
 			}
 		}
 
@@ -1071,7 +1074,7 @@ func (env *runnerEnv) executeSearch(prop func(*T)) (stats Stats) {
 	return stats
 }
 
-func (env *runnerEnv) accumulateTrialTelemetry(stats *Stats, tr trialResult) {
+func (env *runnerEnv) accumulateTrialTelemetry(stats *Stats, tr *trialResult) {
 	if len(tr.labels) > 0 {
 		if stats.Labels == nil {
 			stats.Labels = make(map[string]int, len(tr.labels))
@@ -1086,26 +1089,25 @@ func (env *runnerEnv) accumulateTrialTelemetry(stats *Stats, tr trialResult) {
 		}
 		env.labelMu.Unlock()
 	}
-	if len(tr.driverExecuted) > 0 {
-		if stats.Driver.Executed == nil {
-			stats.Driver.Executed = make(map[string]int, len(tr.driverExecuted))
-		}
-		for k, c := range tr.driverExecuted {
-			stats.Driver.Executed[k] += c
+	for _, ev := range tr.driverEvents {
+		switch ev.kind {
+		case driverEvExecuted:
+			if stats.Driver.Executed == nil {
+				stats.Driver.Executed = make(map[string]int, 4)
+			}
+			stats.Driver.Executed[ev.opName]++
+		case driverEvIneligible:
+			if stats.Driver.Ineligible == nil {
+				stats.Driver.Ineligible = make(map[string]int, 4)
+			}
+			stats.Driver.Ineligible[ev.opName]++
+		case driverEvEarlyStop:
+			stats.Driver.EarlyStops++
 		}
 	}
-	if len(tr.driverInelig) > 0 {
-		if stats.Driver.Ineligible == nil {
-			stats.Driver.Ineligible = make(map[string]int, len(tr.driverInelig))
-		}
-		for k, c := range tr.driverInelig {
-			stats.Driver.Ineligible[k] += c
-		}
-	}
-	stats.Driver.EarlyStops += tr.driverEarly
 }
 
-func (env *runnerEnv) verifyFlakyReplay(events []ir.Event, wantVerdict verdictKey, captureDraws bool, prop func(*T)) (trialResult, string) {
+func (env *runnerEnv) verifyFlakyReplay(events []ir.Event, wantVerdict verdictKey, captureDraws bool, prop func(*T)) (*trialResult, string) {
 	sc := newStrictReplayCursor(events, false, true)
 	vr := env.runOneTrial(trialSpec{
 		mode:         modeStrictReplay,
@@ -1136,7 +1138,7 @@ func (env *runnerEnv) verifyFlakyReplay(events []ir.Event, wantVerdict verdictKe
 	return vr, ""
 }
 
-func (env *runnerEnv) reportFinalFailure(tr trialResult, checkNum, shrinkTrials int, isReplay bool) {
+func (env *runnerEnv) reportFinalFailure(tr *trialResult, checkNum, shrinkTrials int, isReplay bool) {
 	env.outerTB.Helper()
 	cbOutputs := invokeOnFailureCallbacks(tr.onFailure)
 	reproTok := ir.EncodeToken(ir.Token{
@@ -1148,7 +1150,7 @@ func (env *runnerEnv) reportFinalFailure(tr trialResult, checkNum, shrinkTrials 
 }
 
 func (env *runnerEnv) runAdaptiveShrink(initial shrink.Tape, cfg shrink.Config, wantVerdict verdictKey, prop func(*T)) shrink.Result {
-	var adaptiveCur shrink.ReplayCursor
+	adaptiveCur := new(shrink.ReplayCursor)
 	var prevTape shrink.Tape
 	defer env.putScratchTape(&prevTape)
 	return shrink.Shrink(initial, cfg, func(cand shrink.Tape) shrink.EvalResult {
@@ -1156,7 +1158,7 @@ func (env *runnerEnv) runAdaptiveShrink(initial shrink.Tape, cfg shrink.Config, 
 		adaptiveCur.Reset(cand.Events)
 		sr := env.runOneTrial(trialSpec{
 			mode:       modeAdaptiveReplay,
-			adaptive:   &adaptiveCur,
+			adaptive:   adaptiveCur,
 			recordMeta: true,
 		}, prop)
 		prevTape = sr.tape
@@ -1175,7 +1177,7 @@ func (env *runnerEnv) runAdaptiveShrink(initial shrink.Tape, cfg shrink.Config, 
 	})
 }
 
-func (env *runnerEnv) handleSearchFailure(stats *Stats, orig trialResult, prop func(*T)) {
+func (env *runnerEnv) handleSearchFailure(stats *Stats, orig *trialResult, prop func(*T)) {
 	env.outerTB.Helper()
 	checkNum := stats.Checks
 	shrinkBudget := env.cfg.shrinkTrials

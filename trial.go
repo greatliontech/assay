@@ -221,6 +221,7 @@ type T struct {
 	driverAttrSlots []driverAttrSlot
 	pendingPanicBuf [4]pendingPanicAttrEntry
 	pendingPanics   []pendingPanicAttrEntry
+	result          trialResult
 }
 
 type driverAttrSlot struct {
@@ -1359,19 +1360,17 @@ type trialResult struct {
 	reqReached            []string
 	trialAnchor           uint64
 	driverPhases          []rawDriverPhase
-	driverExecuted        map[string]int
-	driverInelig          map[string]int
-	driverEarly           int
+	driverEvents          []driverTelemetryEvent
 }
 
 type trialSpec struct {
-	mode          execMode
 	rng           *rand.Rand
 	walk          *choicetree.WalkCursor
 	hintCursor    *shrink.ReplayCursor
 	adaptive      *shrink.ReplayCursor
 	strict        *strictReplayCursor
-	fuzz          fuzzDecoder
+	fuzz          *fuzzDecoder
+	mode          execMode
 	recordMeta    bool
 	swarmEnabled  bool
 	captureDraws  bool
@@ -1379,13 +1378,16 @@ type trialSpec struct {
 	skipTelemetry bool
 }
 
-func (env *runnerEnv) runOneTrial(spec trialSpec, prop func(*T)) trialResult {
+func (env *runnerEnv) runOneTrial(spec trialSpec, prop func(*T)) *trialResult {
 	var anchorID uint64
 	if spec.trackPhases {
 		anchorID = deriveTrialAnchor(env.runNonce, env.nextTrialSeq.Add(1))
 	}
 	var initTape shrink.Tape
-	if spec.mode != modeMakeFuzz {
+	var initFuzz fuzzDecoder
+	if spec.mode == modeMakeFuzz {
+		initFuzz = *spec.fuzz
+	} else {
 		initTape = env.takeScratchTape(spec.recordMeta)
 	}
 	at := &T{
@@ -1401,7 +1403,7 @@ func (env *runnerEnv) runOneTrial(spec trialSpec, prop func(*T)) trialResult {
 		hintEnabled:   spec.hintCursor != nil,
 		adaptive:      spec.adaptive,
 		strict:        spec.strict,
-		fuzz:          spec.fuzz,
+		fuzz:          initFuzz,
 		tape:          initTape,
 		recordMeta:    spec.recordMeta,
 		swarmEnabled:  spec.swarmEnabled,
@@ -1443,7 +1445,7 @@ func (t *T) runTrialGoroutine(prop func(*T), done chan<- struct{}) {
 	})
 }
 
-func (t *T) finalizeTrial(completedNormally bool) trialResult {
+func (t *T) finalizeTrial(completedNormally bool) *trialResult {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.active.Store(false)
@@ -1481,16 +1483,11 @@ func (t *T) finalizeTrial(completedNormally bool) trialResult {
 	}
 
 	phases := slices.Clone(t.driverPhases)
-	var driverExecuted map[string]int
-	var driverInelig map[string]int
-	driverEarly := 0
-	for _, ev := range t.driverEvents {
+	driverEvents := t.driverEvents
+	t.driverEvents = nil
+	for _, ev := range driverEvents {
 		switch ev.kind {
 		case driverEvExecuted:
-			if driverExecuted == nil {
-				driverExecuted = make(map[string]int, 4)
-			}
-			driverExecuted[ev.opName]++
 			if ev.phaseIdx >= 0 && ev.phaseIdx < len(phases) && phases[ev.phaseIdx].requireOpsReached {
 				if phases[ev.phaseIdx].executedOps == nil {
 					phases[ev.phaseIdx].executedOps = make(map[string]int, len(phases[ev.phaseIdx].opSpecs))
@@ -1498,10 +1495,6 @@ func (t *T) finalizeTrial(completedNormally bool) trialResult {
 				phases[ev.phaseIdx].executedOps[ev.opName]++
 			}
 		case driverEvIneligible:
-			if driverInelig == nil {
-				driverInelig = make(map[string]int, 4)
-			}
-			driverInelig[ev.opName]++
 			if ev.phaseIdx >= 0 && ev.phaseIdx < len(phases) && phases[ev.phaseIdx].requireOpsReached {
 				if phases[ev.phaseIdx].ineligibleOps == nil {
 					phases[ev.phaseIdx].ineligibleOps = make(map[string]int, len(phases[ev.phaseIdx].opSpecs))
@@ -1509,41 +1502,38 @@ func (t *T) finalizeTrial(completedNormally bool) trialResult {
 				phases[ev.phaseIdx].ineligibleOps[ev.opName]++
 			}
 		case driverEvEarlyStop:
-			driverEarly++
 			if ev.phaseIdx >= 0 && ev.phaseIdx < len(phases) && phases[ev.phaseIdx].requireOpsReached {
 				phases[ev.phaseIdx].earlyStops++
 			}
 		}
 	}
 
-	return trialResult{
-		outcome:               outcome,
-		isPrefix:              !completedNormally || len(t.spanKindStack) > 0,
-		verdict:               verdict,
-		displaySite:           t.autoDisplaySite,
-		errors:                slices.Clone(t.errors),
-		logs:                  t.logBuf.String(),
-		onFailure:             slices.Clone(t.onFailure),
-		capturedDraws:         slices.Clone(t.capturedDraws),
-		tape:                  resTape,
-		drawCalls:             t.drawCalls,
-		wasDiscarded:          t.discarded,
-		discardReason:         t.discardReason,
-		discardTaint:          t.discardTaint,
-		discardUniqueCollided: t.discardUniqueCollided,
-		filterCapDiscard:      t.filterCapDiscard,
-		contractErr:           t.contractErr,
-		replayDivergeMsg:      t.replayDivergeMsg,
-		shrinkRejected:        t.shrinkRejected,
-		labels:                labels,
-		targets:               maps.Clone(t.trialTargets),
-		reqReached:            reqReached,
-		trialAnchor:           t.trialAnchor,
-		driverPhases:          phases,
-		driverExecuted:        driverExecuted,
-		driverInelig:          driverInelig,
-		driverEarly:           driverEarly,
-	}
+	r := &t.result
+	r.outcome = outcome
+	r.isPrefix = !completedNormally || len(t.spanKindStack) > 0
+	r.verdict = verdict
+	r.displaySite = t.autoDisplaySite
+	r.errors = slices.Clone(t.errors)
+	r.logs = t.logBuf.String()
+	r.onFailure = slices.Clone(t.onFailure)
+	r.capturedDraws = slices.Clone(t.capturedDraws)
+	r.tape = resTape
+	r.drawCalls = t.drawCalls
+	r.wasDiscarded = t.discarded
+	r.discardReason = t.discardReason
+	r.discardTaint = t.discardTaint
+	r.discardUniqueCollided = t.discardUniqueCollided
+	r.filterCapDiscard = t.filterCapDiscard
+	r.contractErr = t.contractErr
+	r.replayDivergeMsg = t.replayDivergeMsg
+	r.shrinkRejected = t.shrinkRejected
+	r.labels = labels
+	r.targets = maps.Clone(t.trialTargets)
+	r.reqReached = reqReached
+	r.trialAnchor = t.trialAnchor
+	r.driverPhases = phases
+	r.driverEvents = driverEvents
+	return r
 }
 
 //go:noinline

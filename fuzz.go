@@ -240,14 +240,16 @@ func MakeFuzz(prop func(*T)) func(*testing.T, []byte) {
 func runMakeFuzzTarget(tb TB, prop func(*T), data []byte) {
 	tb.Helper()
 	env := newRunnerEnv(tb, resolvedConfig{})
+	fd := newFuzzDecoder(data)
 	tr := env.runOneTrial(trialSpec{
 		mode: modeMakeFuzz,
-		fuzz: newFuzzDecoder(data),
+		fuzz: &fd,
 	}, prop)
 	if tr.outcome == outcomeFail || tr.outcome == outcomeUnexpectedGoexit {
+		capFD := newFuzzDecoder(data)
 		capTr := env.runOneTrial(trialSpec{
 			mode:         modeMakeFuzz,
-			fuzz:         newFuzzDecoder(data),
+			fuzz:         &capFD,
 			captureDraws: true,
 		}, prop)
 		if capTr.outcome == outcomeFail || capTr.outcome == outcomeUnexpectedGoexit {

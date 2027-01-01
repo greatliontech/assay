@@ -139,7 +139,7 @@ func writeRecordedDiag(b *strings.Builder, d recordedDiag, omitSite string) {
 	writeIndentedContinuation(b, d.msg, "    ")
 }
 
-func writeTrialDiagnostics(b *strings.Builder, tr trialResult, onFailureOutputs []string) {
+func writeTrialDiagnostics(b *strings.Builder, tr *trialResult, onFailureOutputs []string) {
 	if tr.contractErr != "" {
 		b.WriteString("  failure: contract error: ")
 		writeIndentedContinuation(b, tr.contractErr, "    ")
@@ -181,7 +181,7 @@ func writeTrialDiagnostics(b *strings.Builder, tr trialResult, onFailureOutputs 
 	}
 }
 
-func (env *runnerEnv) renderFinalFailure(tr trialResult, onFailureOutputs []string, reproToken string, checkNum, shrinkTrials int, isReplay bool) string {
+func (env *runnerEnv) renderFinalFailure(tr *trialResult, onFailureOutputs []string, reproToken string, checkNum, shrinkTrials int, isReplay bool) string {
 	var b strings.Builder
 	b.WriteString("assay: property failed")
 	if !isReplay {
@@ -198,7 +198,7 @@ func (env *runnerEnv) renderFinalFailure(tr trialResult, onFailureOutputs []stri
 	return b.String()
 }
 
-func renderFuzzFailure(tr trialResult, onFailureOutputs []string) string {
+func renderFuzzFailure(tr *trialResult, onFailureOutputs []string) string {
 	var b strings.Builder
 	b.WriteString("assay: MakeFuzz property failed")
 	if tr.displaySite != "" {
