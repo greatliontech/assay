@@ -350,22 +350,28 @@ func RuneTable(tables ...*unicode.RangeTable) RuneOption {
 	return runeAlphaOpt{alpha: alpha}
 }
 
-// WithMaxDepth sets the maximum recursion depth (1 <= maxDepth <= 64, default
-// 16) for [Deferred] or [Recursive], deterministically forcing the base
-// generator of [Recursive] and the lowest-index positive-weight arm of
-// multi-arm [OneOf] and [Weighted] branches inside [Deferred] once the
-// effective recursion depth budget is reached. Panics if maxDepth < 1 or
-// maxDepth > 64.
+// WithMaxDepth sets the maximum number of recursive expansions (1 <= maxDepth
+// <= 64, default 16) along any root-to-leaf path for [Deferred] or
+// [Recursive], allowing up to maxDepth recursive step or self-referential
+// expansions plus the terminal base leaf (so WithMaxDepth(1) allows up to 1
+// container level and WithMaxDepth(2) allows up to 2 nested container levels)
+// before deterministically forcing the base generator of [Recursive] and the
+// lowest-index positive-weight arm of multi-arm [OneOf] and [Weighted]
+// branches inside [Deferred]. Panics if maxDepth < 1 or maxDepth > 64.
 func WithMaxDepth(maxDepth int) MaxDepthOption {
-	if maxDepth < 1 || maxDepth > choicetree.MaxRecDepth {
+	if maxDepth < 1 || maxDepth > choicetree.MaxRecExpansions {
 		panic("assay: WithMaxDepth requires 1 <= maxDepth <= 64")
 	}
 	return maxDepthOpt(maxDepth)
 }
 
 // WithWeights sets the relative base-versus-step choice weights on [Recursive]
-// (default 1 and 1). Repeated WithWeights options evaluate left-to-right with
-// last-wins precedence. Panics if baseWeight == 0 or stepWeight == 0.
+// (default 1 and 1). Because baseWeight and stepWeight set the outer
+// leaf-versus-container ratio independently of how many variants base or step
+// contain, callers should keep 1 and 1 or tune against step's child fan-out
+// rather than summing inner leaf-variant weights. Repeated WithWeights options
+// evaluate left-to-right with last-wins precedence. Panics if baseWeight == 0
+// or stepWeight == 0.
 func WithWeights(baseWeight, stepWeight uint32) RecursiveOption {
 	if baseWeight == 0 || stepWeight == 0 {
 		panic("assay: WithWeights requires positive baseWeight and stepWeight")
@@ -374,7 +380,7 @@ func WithWeights(baseWeight, stepWeight uint32) RecursiveOption {
 }
 
 func resolveDeferredOptions(opts []DeferredOption) deferredConfig {
-	cfg := deferredConfig{maxDepth: choicetree.DefaultMaxRecDepth}
+	cfg := deferredConfig{maxDepth: choicetree.DefaultMaxRecExpansions}
 	for _, opt := range opts {
 		if opt == nil {
 			panic("assay: Deferred received nil DeferredOption")
@@ -386,7 +392,7 @@ func resolveDeferredOptions(opts []DeferredOption) deferredConfig {
 
 func resolveRecursiveOptions(opts []RecursiveOption) recursiveConfig {
 	cfg := recursiveConfig{
-		maxDepth:   choicetree.DefaultMaxRecDepth,
+		maxDepth:   choicetree.DefaultMaxRecExpansions,
 		baseWeight: 1,
 		stepWeight: 1,
 	}
@@ -1073,11 +1079,13 @@ func Map[A, B any](gen *Gen[A], fn func(A) B) *Gen[B] {
 
 // Deferred constructs a recursive generator that lazily resolves fn once on
 // first successful draw via panic-safe per-instance synchronization (so a
-// panicking or nil-returning fn never poisons subsequent calls) and bounds
-// recursion depth during generation and shrinking (default maximum depth 16,
-// configurable via [WithMaxDepth]). Panics if fn == nil, on any nil
-// [DeferredOption], or if fn() returns a nil or uninitialized generator at
-// draw time.
+// panicking or nil-returning fn never poisons subsequent calls) and bounds the
+// number of recursive expansions along any root-to-leaf path during generation
+// and shrinking (default 16 recursive expansions plus the terminal base leaf,
+// so WithMaxDepth(1) allows up to 1 container level and WithMaxDepth(2) allows
+// up to 2 nested container levels, configurable via [WithMaxDepth]). Panics if
+// fn == nil, on any nil [DeferredOption], or if fn() returns a nil or
+// uninitialized generator at draw time.
 func Deferred[V any](fn func() *Gen[V], opts ...DeferredOption) *Gen[V] {
 	if fn == nil {
 		panic("assay: Deferred requires non-nil callback")
@@ -1145,15 +1153,18 @@ func newDeferredGen[V any](caller string, fn func() *Gen[V], opts []DeferredOpti
 }
 
 // Recursive constructs a fixed-point recursive generator over non-recursive
-// base leaves and self-referential step branches (lazily resolving step(self)
-// once on first draw via panic-safe per-instance memoization, configured via
-// [WithMaxDepth] and [WithWeights]). Base leaves and recursive branches share
-// one recursive generator identity for subtree shrinking while scoping
-// recursion-depth termination forcing to the base-versus-step choice so
-// multi-arm [OneOf] and [Weighted] choices inside base or step are never
-// clamped or biased by this Recursive frame. Panics if base is nil or
-// uninitialized, step == nil, on any nil [RecursiveOption], or if step(self)
-// returns a nil or uninitialized generator at draw time.
+// base leaves and self-referential step branches, lazily resolving step(self)
+// once on first draw via panic-safe per-instance memoization and bounding the
+// number of recursive step expansions along any root-to-leaf path (default 16
+// recursive expansions plus the terminal base leaf, so WithMaxDepth(1) allows
+// up to 1 container level and WithMaxDepth(2) allows up to 2 nested container
+// levels, configured via [WithMaxDepth] and [WithWeights]). Base leaves and
+// recursive branches share one recursive generator identity for subtree
+// shrinking while scoping recursion-depth termination forcing to the
+// base-versus-step choice so multi-arm [OneOf] and [Weighted] choices inside
+// base or step are never clamped or biased by this Recursive frame. Panics if
+// base is nil or uninitialized, step == nil, on any nil [RecursiveOption], or
+// if step(self) returns a nil or uninitialized generator at draw time.
 func Recursive[V any](base *Gen[V], step func(self *Gen[V]) *Gen[V], opts ...RecursiveOption) *Gen[V] {
 	if !base.valid() {
 		panic("assay: Recursive requires non-nil base *Gen")

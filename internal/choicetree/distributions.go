@@ -400,14 +400,24 @@ func SampleByte(rng *rand.Rand, alpha ir.ByteAlphabet) byte {
 	return alpha.At(rng.Uint64N(alpha.Len()))
 }
 
-// DefaultMaxRecDepth is the default maximum SpanRecursive depth at which
-// multi-arm OneOf and Weighted draws deterministically force their lowest-index
-// declared positive-weight arm.
-const DefaultMaxRecDepth = 16
+// DefaultMaxRecExpansions is the default maximum number of recursive
+// SpanRecursive expansions permitted along a root-to-leaf path before clamping
+// to the terminal base frame.
+const DefaultMaxRecExpansions = 16
 
-// MaxRecDepth is the upper bound on SpanRecursive maximum recursion depth,
-// clamping caller-supplied maxRecDepth values above MaxRecDepth.
-const MaxRecDepth = 64
+// MaxRecExpansions is the upper bound on configured recursive SpanRecursive
+// expansions along a root-to-leaf path.
+const MaxRecExpansions = 64
+
+// DefaultMaxRecDepth is the default 1-based SpanRecursive forcing frame ceiling
+// (DefaultMaxRecExpansions + 1 == 17) at which branch-biased draws
+// deterministically force their lowest-index declared positive-weight arm.
+const DefaultMaxRecDepth = DefaultMaxRecExpansions + 1
+
+// MaxRecDepth is the upper bound on the 1-based SpanRecursive forcing frame
+// ceiling (MaxRecExpansions + 1 == 65), clamping caller-supplied maxRecDepth
+// values above MaxRecDepth.
+const MaxRecDepth = MaxRecExpansions + 1
 
 func normalizeMaxRecDepth(maxRecDepth int) int {
 	if maxRecDepth <= 0 {
@@ -419,10 +429,11 @@ func normalizeMaxRecDepth(maxRecDepth int) int {
 	return maxRecDepth
 }
 
-// RecursionBiasStart returns the 1-based effective recursion depth at which
-// linear termination bias begins (and synchronized boundary probing yields to
-// biased sampling) for maxRecDepth, normalizing maxRecDepth <= 0 to
-// DefaultMaxRecDepth and clamping maxRecDepth > MaxRecDepth to MaxRecDepth.
+// RecursionBiasStart returns the 1-based effective frame depth at which linear
+// termination bias begins (and synchronized boundary probing yields to biased
+// sampling) for 1-based forcing ceiling maxRecDepth, normalizing
+// maxRecDepth <= 0 to DefaultMaxRecDepth and clamping maxRecDepth > MaxRecDepth
+// to MaxRecDepth.
 func RecursionBiasStart(maxRecDepth int) int {
 	maxRecDepth = normalizeMaxRecDepth(maxRecDepth)
 	return max(2, maxRecDepth/4)

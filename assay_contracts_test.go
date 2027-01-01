@@ -530,6 +530,17 @@ func TestSealedGeneratorOptionSubtypingAndAllIntegerTypesContract(t *testing.T) 
 	// 1. Exercise sealed marker methods and DriverOption LenDist bridge directly.
 	Uniform().sealUniformOption()
 	WithSubnormal().sealSubnormalOption()
+	if got := resolveDeferredOptions(nil); got.maxDepth != choicetree.DefaultMaxRecExpansions {
+		t.Fatalf("resolveDeferredOptions(nil).maxDepth = %d, want %d", got.maxDepth, choicetree.DefaultMaxRecExpansions)
+	}
+	wantRecDefault := recursiveConfig{
+		maxDepth:   choicetree.DefaultMaxRecExpansions,
+		baseWeight: 1,
+		stepWeight: 1,
+	}
+	if got := resolveRecursiveOptions(nil); got != wantRecDefault {
+		t.Fatalf("resolveRecursiveOptions(nil) = %+v, want %+v", got, wantRecDefault)
+	}
 	var mdOpt MaxDepthOption = WithMaxDepth(5)
 	var _ DeferredOption = mdOpt
 	var _ RecursiveOption = mdOpt

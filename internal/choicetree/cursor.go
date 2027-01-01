@@ -250,8 +250,9 @@ func (w *WalkCursor) ChooseBool(p float64) (bool, error) {
 // ChooseChoice selects a categorical arm index in [0, len(baseWeights)) using
 // baseWeights for legal domain & exhaustion accounting, optional swarmEnabled
 // (nil when inactive) strictly as a per-trial AUTO-mode sampling bias,
-// recDepth (the 1-based effective SpanRecursive depth for OneOf/Weighted, or 0
-// for leaf Sample and Driver draws), and maxRecDepth (normalizing
+// recDepth (the 1-based effective SpanRecursive frame depth for branch-biased
+// draws, or 0 for leaf Sample, Driver, and suspended-ceiling draws), and
+// maxRecDepth (the 1-based SpanRecursive forcing frame ceiling, normalizing
 // maxRecDepth <= 0 to DefaultMaxRecDepth and clamping maxRecDepth > MaxRecDepth
 // to MaxRecDepth).
 //

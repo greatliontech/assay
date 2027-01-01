@@ -265,12 +265,12 @@ func TestCheckAutoMustExhaustSwarmAndTargetModels(t *testing.T) {
 	)
 	spyASSwarm.requirePass(t)
 
-	// 5. Recursion depth 4..15 linear bias and depth-16 deterministic forcing inside SpanRecursive (with Swarm active!).
+	// 5. Recursion frame depth 4..16 linear bias and frame-17 (16 expansions) deterministic forcing inside SpanRecursive (with Swarm active!).
 	var recTreeGen *Gen[int]
 	recInst := &swarmInst{}
 	recTreeGen = Custom(func(at *T) int {
 		at.pushSpan(ir.SpanRecursive, "Node", shrink.RecursiveMeta(0x11))
-		// Arm 0 is terminal leaf (depth 1) and Arm 1 recurses with huge weight 1000 so depth 16 MUST force Arm 0!
+		// Arm 0 is terminal leaf (depth 1) and Arm 1 recurses with huge weight 1000 so frame depth 17 MUST force Arm 0!
 		arm := at.chooseChoice([]uint32{1, 1000}, nil, recInst, true)
 		at.pushSpan(ir.SpanBranch, itoaArm(arm), shrink.EventMeta{})
 		var d int
@@ -283,29 +283,29 @@ func TestCheckAutoMustExhaustSwarmAndTargetModels(t *testing.T) {
 		at.popSpan()
 		return d
 	})
-	spyRec := newSpyTB(t, "TestRecDepth16")
+	spyRec := newSpyTB(t, "TestRecDepth17")
 	maxDepthSeen := 0
 	Check(spyRec, func(at *T) {
 		d := recTreeGen.Draw(at, "tree")
 		if d > maxDepthSeen {
 			maxDepthSeen = d
 		}
-		if d == 16 {
+		if d == 17 {
 			choices := 0
 			for _, ev := range at.tape.Events {
 				if ev.Kind == ir.EvChoice {
 					choices++
 				}
 			}
-			if choices != 15 {
-				at.Fatalf("depth-16 forced recursion recorded %d Choice events, want exact 15 (zero Choice at depth 16)", choices)
+			if choices != 16 {
+				at.Fatalf("depth-17 forced recursion recorded %d Choice events, want exact 16 (zero Choice at frame 17)", choices)
 			}
 		}
-		if d > 16 {
-			at.Fatalf("recursion exceeded depth 16: got %d", d)
+		if d > 17 {
+			at.Fatalf("recursion exceeded frame depth 17: got %d", d)
 		}
 	}, WithSwarm(), WithChecks(25), WithSeed(55), WithEnv(nil))
-	if spyRec.Failed() || maxDepthSeen != 16 {
+	if spyRec.Failed() || maxDepthSeen != 17 {
 		t.Fatalf("recursion depth forcing: maxDepth=%d failed=%v err=%s", maxDepthSeen, spyRec.Failed(), spyRec.joinedErrors())
 	}
 
@@ -1837,7 +1837,7 @@ func TestGeneratorDistributionsSwarmAndMetaShrinkingModels(t *testing.T) {
 	}
 
 	// 3. WithSwarm() across Sample (>=2), OneOf, and Weighted + outside-then-inside-SpanRecursive
-	//    lowest-arm guarantee + mutual Deferred recursion depth-16 forcing
+	//    lowest-arm guarantee + mutual Deferred recursion 16-expansion (17-frame) forcing
 	//    and two-tier SpanRecursive lifting (Tier-1 same-GenID prioritized before Tier-2 same-type-tag!).
 	//    Use 2-arm generators drawn 30 times per trial: without Swarm P(single value in 30 draws) = 2^-29 (~0/40 trials),
 	//    whereas with Swarm 75% of trials (~30/40) mask onto 1 arm!
@@ -1920,7 +1920,7 @@ func TestGeneratorDistributionsSwarmAndMetaShrinkingModels(t *testing.T) {
 			outsideMaskedBaseTrials, insideEarlyBaseWhenOutsideMasked)
 	}
 
-	// Mutual recursion A -> B -> A bounded at total enclosing SpanRecursive depth 16!
+	// Mutual recursion A -> B -> A bounded at 16 recursive expansions (17 enclosing SpanRecursive frames)!
 	var mutualA, mutualB *Gen[int]
 	mutualA = Deferred(func() *Gen[int] {
 		return Weighted(
@@ -1934,38 +1934,38 @@ func TestGeneratorDistributionsSwarmAndMetaShrinkingModels(t *testing.T) {
 			Alt(1000, Map(mutualA, func(d int) int { return d + 1 })),
 		)
 	})
-	spyMutual := newSpyTB(t, "TestMutualDeferredDepth16")
+	spyMutual := newSpyTB(t, "TestMutualDeferredDepth17Frames")
 	maxMutualDepth := 0
 	Check(spyMutual, func(at *T) {
 		d := mutualA.Draw(at, "mutual")
 		if d > maxMutualDepth {
 			maxMutualDepth = d
 		}
-		if d > 16 {
-			at.Fatalf("mutual Deferred recursion exceeded depth 16: %d", d)
+		if d > 17 {
+			at.Fatalf("mutual Deferred recursion exceeded 17 frames: %d", d)
 		}
 	}, WithChecks(25), WithSeed(19), WithSwarm(), WithEnv(nil))
 	spyMutual.requirePass(t)
-	if maxMutualDepth != 16 {
-		t.Fatalf("mutual Deferred max depth = %d, want exact 16", maxMutualDepth)
+	if maxMutualDepth != 17 {
+		t.Fatalf("mutual Deferred max frames = %d, want exact 17", maxMutualDepth)
 	}
 
-	// Sample inside SpanRecursive strictly at depth >= 16 remains a terminal leaf choice
+	// Sample inside SpanRecursive strictly at frame depth >= 17 remains a terminal leaf choice
 	// (emitting EvChoice and exhausting all values without recursion-depth forcing)!
-	deep16Sample := Sample("L", "R")
-	for range 16 {
-		inner := deep16Sample
-		deep16Sample = Deferred(func() *Gen[string] { return inner })
+	deep17Sample := Sample("L", "R")
+	for range 17 {
+		inner := deep17Sample
+		deep17Sample = Deferred(func() *Gen[string] { return inner })
 	}
-	spyD16Sample := newSpyTB(t, "TestDepth16SampleLeafNoForcing")
-	seenD16Sample := make(map[string]bool)
-	stD16Sample := Check(spyD16Sample, func(at *T) {
-		seenD16Sample[deep16Sample.Draw(at, "d16s")] = true
+	spyD17Sample := newSpyTB(t, "TestDepth17SampleLeafNoForcing")
+	seenD17Sample := make(map[string]bool)
+	stD17Sample := Check(spyD17Sample, func(at *T) {
+		seenD17Sample[deep17Sample.Draw(at, "d17s")] = true
 	}, MustExhaust(4), WithEnv(nil))
-	spyD16Sample.requirePass(t)
-	if stD16Sample.Checks != 2 || !seenD16Sample["L"] || !seenD16Sample["R"] {
-		t.Fatalf("Sample at exact recursion depth 16 forced arm instead of exhausting 2 leaf values: checks=%d seen=%v",
-			stD16Sample.Checks, seenD16Sample)
+	spyD17Sample.requirePass(t)
+	if stD17Sample.Checks != 2 || !seenD17Sample["L"] || !seenD17Sample["R"] {
+		t.Fatalf("Sample at exact recursion frame depth 17 forced arm instead of exhausting 2 leaf values: checks=%d seen=%v",
+			stD17Sample.Checks, seenD17Sample)
 	}
 
 	// UniformLen vs SmallLen distribution effects across Slice, Bytes, and String on [0, 1000],
@@ -5376,9 +5376,9 @@ func TestHasReachedMakeFuzzCaptureRecursiveCeilingAndUndoRollbackModels(t *testi
 
 	// 3. Recursive 1-step leaf lifting from Slice(self, 1, 2) + WithMaxDepth ceiling stack
 	//    across direct, mutually-recursive, and sequentially-nested grammars + Filter rollback + last-wins.
-	//    First verify sequentially nested tighter ceiling (WithMaxDepth(8), biasStart=2) entered at outer
-	//    SpanRecursive depth d == 3 inside WithMaxDepth(16) rebases origin = d - 1 so its root draw runs
-	//    at unbiased (effRecDepth=1, effMaxDepth=8).
+	//    First verify sequentially nested tighter ceiling (WithMaxDepth(8), biasStart=2) entered inside
+	//    3 outer Recursive frames (d == 4, ownCeil = 12 < 17) under WithMaxDepth(16) rebases
+	//    origin = d - 1 = 3 so its root draw runs at unbiased (effRecDepth=1, effMaxDepth=9).
 	innerUnbiasedRoot8 := Recursive(Just(10), func(*Gen[int]) *Gen[int] {
 		return Just(20)
 	}, WithMaxDepth(8))
@@ -5403,7 +5403,7 @@ func TestHasReachedMakeFuzzCaptureRecursiveCeilingAndUndoRollbackModels(t *testi
 	}
 
 	// At exact ceiling equality (ownCeil == parent.ceil: inner WithMaxDepth(8) entered at outer d=8 -> global d=9,
-	// ownCeil = 9 + 8 - 1 = 16 == 16), pushRecCeiling MUST keep parent.origin == 0 rather than rebasing to unbiased (1, 8).
+	// ownCeil = 9 + 8 = 17 == 17), pushRecCeiling MUST keep parent.origin == 0 rather than rebasing to unbiased (1, 9).
 	spyOriginEqualCeil := newSpyTB(t, "TestNestedEqualCeilingPreservesParentOriginBias")
 	var gotOriginEqualCeil int
 	runMakeFuzzTarget(spyOriginEqualCeil, func(at *T) {
@@ -5418,10 +5418,10 @@ func TestHasReachedMakeFuzzCaptureRecursiveCeilingAndUndoRollbackModels(t *testi
 			})
 		}, WithMaxDepth(16))
 		gotOriginEqualCeil = outer16Eq.Draw(at, "equal_ceil")
-	}, []byte{0x01, 25, 25, 25, 25, 25, 0x01, 0x01, 0x01})
+	}, []byte{0x01, 27, 27, 27, 27, 27, 0x01, 0x01, 0x01})
 	spyOriginEqualCeil.requirePass(t)
 	if gotOriginEqualCeil != 10 {
-		t.Fatalf("nested WithMaxDepth(8) at exact ceiling equality (d=9, ownCeil=16==16) selected %d, want 10 (parent origin=0 bias)",
+		t.Fatalf("nested WithMaxDepth(8) at exact ceiling equality (d=9, ownCeil=17==17) selected %d, want 10 (parent origin=0 bias)",
 			gotOriginEqualCeil)
 	}
 
@@ -5448,8 +5448,121 @@ func TestHasReachedMakeFuzzCaptureRecursiveCeilingAndUndoRollbackModels(t *testi
 	)
 	spyRecLift.requirePass(t)
 
-	// Left-to-right last-wins precedence on WithMaxDepth and direct depth=64 support:
-	chainDepthGen := func(opts ...DeferredOption) *Gen[int] {
+	// Left-to-right last-wins precedence on WithMaxDepth and direct maxDepth=64 support
+	// (counting 0-based recursive expansions via Just(0) + 1 per step):
+	chainExpansionsGen := func(opts ...DeferredOption) *Gen[int] {
+		var self *Gen[int]
+		self = Deferred(func() *Gen[int] {
+			return Weighted(
+				Alt(1, Just(0)),
+				Alt(1000, Map(self, func(d int) int { return d + 1 })),
+			)
+		}, opts...)
+		return self
+	}
+	gLast3 := chainExpansionsGen(WithMaxDepth(12), WithMaxDepth(3))
+	gLast64 := chainExpansionsGen(WithMaxDepth(2), WithMaxDepth(64))
+	maxExp3, maxExp64 := 0, 0
+	spyDepthLW := newSpyTB(t, "TestWithMaxDepthLastWinsAndAbove16")
+	Check(spyDepthLW, func(at *T) {
+		e3 := gLast3.Draw(at, "e3")
+		e64 := gLast64.Draw(at, "e64")
+		if e3 > 3 || e64 > 64 {
+			at.Fatalf("exceeded configured WithMaxDepth expansions: e3=%d e64=%d", e3, e64)
+		}
+		maxExp3 = max(maxExp3, e3)
+		maxExp64 = max(maxExp64, e64)
+	}, WithChecks(40), WithSeed(23), WithEnv(nil))
+	spyDepthLW.requirePass(t)
+	if maxExp3 != 3 || maxExp64 <= 16 {
+		t.Fatalf("WithMaxDepth last-wins / >16 expansions failed: maxExp3=%d (want 3), maxExp64=%d (want > 16)",
+			maxExp3, maxExp64)
+	}
+
+	// Direct deterministic verification that default Recursive and Deferred (no WithMaxDepth) reach
+	// and clamp strictly at exact 16 recursive expansions (17 SpanRecursive frames, effMaxDepth == 17,
+	// MakeFuzz max biased remainder 27 == 2*14 - 1), and WithMaxDepth(64) on both Recursive and Deferred
+	// reaches and clamps strictly at exact 64 recursive expansions (65 SpanRecursive frames,
+	// effMaxDepth == 65, MakeFuzz max biased remainder 99 == 2*50 - 1):
+	defaultRec16Gen := Recursive(Just(0), func(self *Gen[int]) *Gen[int] {
+		return Map(self, func(n int) int { return n + 1 })
+	})
+	var gotDefaultRec16 int
+	spyDefaultRec16 := newSpyTB(t, "TestDefaultRecursiveReachesExact16Expansions")
+	runMakeFuzzTarget(spyDefaultRec16, func(at *T) {
+		gotDefaultRec16 = defaultRec16Gen.Draw(at, "def_rec16")
+	}, bytes.Repeat([]byte{27}, 128))
+	spyDefaultRec16.requirePass(t)
+	if gotDefaultRec16 != 16 {
+		t.Fatalf("default Recursive max expansions = %d, want exact 16", gotDefaultRec16)
+	}
+
+	defaultRecWeightedGen := Recursive(Just(0), func(self *Gen[int]) *Gen[int] {
+		return Map(self, func(n int) int { return n + 1 })
+	}, WithWeights(1, 1000))
+	maxDefaultRecCheck := 0
+	maxDefaultRecFrames := 0
+	spyDefaultRecCheck := newSpyTB(t, "TestDefaultRecursiveCheckReachesAndClampsAt16Expansions")
+	stDefaultRecCheck := Check(spyDefaultRecCheck, func(at *T) {
+		e := defaultRecWeightedGen.Draw(at, "def_rec_chk")
+		frames := countSpanKind(at.tape.Events, ir.SpanRecursive)
+		if e < 0 || e > 16 || frames != e+1 {
+			at.Fatalf("default Recursive Check expansions=%d frames=%d, want 0<=e<=16 and frames==e+1", e, frames)
+		}
+		maxDefaultRecCheck = max(maxDefaultRecCheck, e)
+		maxDefaultRecFrames = max(maxDefaultRecFrames, frames)
+	}, WithChecks(40), WithSeed(29), WithEnv(nil))
+	spyDefaultRecCheck.requirePass(t)
+	if maxDefaultRecCheck != 16 || maxDefaultRecFrames != 17 || !stDefaultRecCheck.Exhausted || stDefaultRecCheck.Checks != 17 {
+		t.Fatalf("default Recursive Check clamping mismatch: maxExp=%d (want 16), maxFrames=%d (want 17), stats=%+v",
+			maxDefaultRecCheck, maxDefaultRecFrames, stDefaultRecCheck)
+	}
+
+	oneOfChainExpansionsGen := func(opts ...DeferredOption) *Gen[int] {
+		var self *Gen[int]
+		self = Deferred(func() *Gen[int] {
+			return OneOf(
+				Just(0),
+				Map(self, func(n int) int { return n + 1 }),
+			)
+		}, opts...)
+		return self
+	}
+	defaultDef16Gen := oneOfChainExpansionsGen()
+	var gotDefaultDef16 int
+	spyDefaultDef16 := newSpyTB(t, "TestDefaultDeferredReachesExact16Expansions")
+	runMakeFuzzTarget(spyDefaultDef16, func(at *T) {
+		gotDefaultDef16 = defaultDef16Gen.Draw(at, "def_def16")
+	}, bytes.Repeat([]byte{27}, 128))
+	spyDefaultDef16.requirePass(t)
+	if gotDefaultDef16 != 16 {
+		t.Fatalf("default Deferred max expansions = %d, want exact 16", gotDefaultDef16)
+	}
+
+	exact64Gen := Recursive(Just(0), func(self *Gen[int]) *Gen[int] {
+		return Map(self, func(n int) int { return n + 1 })
+	}, WithMaxDepth(64))
+	exact64DefGen := oneOfChainExpansionsGen(WithMaxDepth(64))
+	var gotExact64, gotExact64Def int
+	spyExact64 := newSpyTB(t, "TestWithMaxDepth64ReachesExact64Expansions")
+	runMakeFuzzTarget(spyExact64, func(at *T) {
+		gotExact64 = exact64Gen.Draw(at, "exact64")
+	}, bytes.Repeat([]byte{99}, 128))
+	spyExact64.requirePass(t)
+	spyExact64Def := newSpyTB(t, "TestDeferredWithMaxDepth64ReachesExact64Expansions")
+	runMakeFuzzTarget(spyExact64Def, func(at *T) {
+		gotExact64Def = exact64DefGen.Draw(at, "exact64_def")
+	}, bytes.Repeat([]byte{99}, 128))
+	spyExact64Def.requirePass(t)
+	if gotExact64 != 64 || gotExact64Def != 64 {
+		t.Fatalf("WithMaxDepth(64) max expansions: rec=%d def=%d, want exact 64 and 64", gotExact64, gotExact64Def)
+	}
+
+	// Mutual recursion A(maxDepth=10) <-> B(maxDepth=4) enforces B's tighter ceiling (2 + 4 = 6 total frames!),
+	// while sequential field nesting inside Outer(maxDepth=6, 7 frames) grants Field(maxDepth=3) its 3-expansion
+	// budget (4 frames) when outer remaining budget permits, and clamps Field(maxDepth=5) when outer remaining
+	// budget is tighter, preserving exact recCeilStack across Filter retry rewinds!
+	chainFramesGen := func(opts ...DeferredOption) *Gen[int] {
 		var self *Gen[int]
 		self = Deferred(func() *Gen[int] {
 			return Weighted(
@@ -5459,29 +5572,6 @@ func TestHasReachedMakeFuzzCaptureRecursiveCeilingAndUndoRollbackModels(t *testi
 		}, opts...)
 		return self
 	}
-	gLast3 := chainDepthGen(WithMaxDepth(12), WithMaxDepth(3))
-	gLast40 := chainDepthGen(WithMaxDepth(2), WithMaxDepth(40))
-	maxSeen3, maxSeen40 := 0, 0
-	spyDepthLW := newSpyTB(t, "TestWithMaxDepthLastWinsAndAbove16")
-	Check(spyDepthLW, func(at *T) {
-		d3 := gLast3.Draw(at, "d3")
-		d40 := gLast40.Draw(at, "d40")
-		if d3 > 3 || d40 > 40 {
-			at.Fatalf("exceeded configured WithMaxDepth: d3=%d d40=%d", d3, d40)
-		}
-		maxSeen3 = max(maxSeen3, d3)
-		maxSeen40 = max(maxSeen40, d40)
-	}, WithChecks(40), WithSeed(23), WithEnv(nil))
-	spyDepthLW.requirePass(t)
-	if maxSeen3 != 3 || maxSeen40 <= 16 {
-		t.Fatalf("WithMaxDepth last-wins / >16 depth failed: maxSeen3=%d (want 3), maxSeen40=%d (want > 16)",
-			maxSeen3, maxSeen40)
-	}
-
-	// Mutual recursion A(maxDepth=10) <-> B(maxDepth=4) enforces B's tighter ceiling (1 + 4 = 5 total frames!),
-	// while sequential field nesting inside Outer(maxDepth=12) grants Field(maxDepth=3) its 3-level budget
-	// when outer remaining budget permits, and clamps Field(maxDepth=5) when outer remaining budget is tighter,
-	// preserving exact recCeilStack across Filter retry rewinds!
 	var mutA, mutB *Gen[int]
 	mutA = Deferred(func() *Gen[int] {
 		return Weighted(Alt(1, Just(1)), Alt(1000, Map(mutB, func(d int) int { return d + 1 })))
@@ -5490,8 +5580,8 @@ func TestHasReachedMakeFuzzCaptureRecursiveCeilingAndUndoRollbackModels(t *testi
 		return Weighted(Alt(1, Just(1)), Alt(1000, Map(mutA, func(d int) int { return d + 1 })))
 	}, WithMaxDepth(4))
 
-	field3 := chainDepthGen(WithMaxDepth(3))
-	field5 := chainDepthGen(WithMaxDepth(5))
+	field3 := chainFramesGen(WithMaxDepth(3))
+	field5 := chainFramesGen(WithMaxDepth(5))
 	filteredField3 := Custom(func(at *T) int {
 		attempt := 0
 		var out int
@@ -5515,8 +5605,8 @@ func TestHasReachedMakeFuzzCaptureRecursiveCeilingAndUndoRollbackModels(t *testi
 	outer6 = Deferred(func() *Gen[nestedBudgets] {
 		return Weighted(
 			Alt(1, Custom(func(at *T) nestedBudgets {
-				// At outer terminal forced base arm (d == 6, outer ceiling == 6), remaining outer budget is 0,
-				// so nested field5 enters at d == 7 > parent.ceil (6) and is clamped to depth 1!
+				// At outer terminal forced base arm (d == 7, outer ceiling == 7), remaining outer budget is 0,
+				// so nested field5 enters at d == 8 > parent.ceil (7) and is clamped to 1 frame (0 expansions)!
 				s5 := field5.draw(at)
 				return nestedBudgets{outerDepth: 1, sub3: 1, sub5AtEnd: s5}
 			})),
@@ -5536,15 +5626,15 @@ func TestHasReachedMakeFuzzCaptureRecursiveCeilingAndUndoRollbackModels(t *testi
 	spyCeilStack := newSpyTB(t, "TestMutualAndSequentialCeilingStackWithFilterRewind")
 	Check(spyCeilStack, func(at *T) {
 		md := mutA.Draw(at, "mut")
-		if md > 5 {
-			at.Fatalf("mutual recursion A(10)<->B(4) exceeded ceiling 5: got %d", md)
+		if md > 6 {
+			at.Fatalf("mutual recursion A(10)<->B(4) exceeded frame ceiling 6: got %d", md)
 		}
 		maxMutDepth = max(maxMutDepth, md)
 
 		nb := outer6.Draw(at, "outer6")
-		wantMaxSub5 := max(1, 6-nb.outerDepth)
-		if nb.outerDepth > 6 || nb.sub3 > 3 || nb.sub5AtEnd > wantMaxSub5 {
-			at.Fatalf("sequential ceiling violated: %+v (want outer<=6, sub3<=3, sub5AtEnd<=%d)", nb, wantMaxSub5)
+		wantMaxSub5 := max(1, 7-nb.outerDepth)
+		if nb.outerDepth > 7 || nb.sub3 > 4 || nb.sub5AtEnd > wantMaxSub5 {
+			at.Fatalf("sequential ceiling violated: %+v (want outer<=7, sub3<=4, sub5AtEnd<=%d)", nb, wantMaxSub5)
 		}
 		if len(at.recCeilStack) != 0 || at.recSpanDepth != 0 {
 			at.Fatalf("leaked recCeilStack=%v recSpanDepth=%d", at.recCeilStack, at.recSpanDepth)
@@ -5552,8 +5642,8 @@ func TestHasReachedMakeFuzzCaptureRecursiveCeilingAndUndoRollbackModels(t *testi
 		maxSub3 = max(maxSub3, nb.sub3)
 	}, WithChecks(35), WithSeed(31), WithEnv(nil))
 	spyCeilStack.requirePass(t)
-	if maxMutDepth != 5 || maxSub3 != 3 {
-		t.Fatalf("ceiling budgets under-explored: maxMutDepth=%d (want 5), maxSub3=%d (want 3)", maxMutDepth, maxSub3)
+	if maxMutDepth != 6 || maxSub3 != 4 {
+		t.Fatalf("ceiling budgets under-explored: maxMutDepth=%d (want 6), maxSub3=%d (want 4)", maxMutDepth, maxSub3)
 	}
 
 	// 4. Undo-logged Filter / UniqueSlice rollback & preservation of Classify/Event and Target:
@@ -8399,7 +8489,8 @@ func TestVerboseSummaryDriverStatsLoggingModel(t *testing.T) {
 func TestRecursiveWithSwarmSuspendedAndEnclosingBranchCeilingModel(t *testing.T) {
 	// 1. Top-level Recursive(base, step, WithMaxDepth(4)) suspends its own frame's branch ceiling
 	//    while evaluating base and step so WithSwarm() can mask out arm 0 (lit0 and op0) on both
-	//    OneOf and Weighted across multi-node trees while every trial terminates within depth 4.
+	//    OneOf and Weighted across multi-node trees while every trial terminates within 4 recursive
+	//    expansions (tree depth 5).
 	type recSwarmTree struct {
 		kind     string
 		children []recSwarmTree
@@ -8457,8 +8548,8 @@ func TestRecursiveWithSwarmSuspendedAndEnclosingBranchCeilingModel(t *testing.T)
 	measureForest := func(at *T, label string, trees []recSwarmTree) (maxD, totLeaves, totInt, totLit0, totOp0 int, sawZeroArm0MultiTree bool) {
 		for _, tr := range trees {
 			d, lv, in, l0, o0 := measureTree(tr)
-			if d < 1 || d > 4 {
-				at.Fatalf("%s Recursive tree depth=%d outside [1, 4]", label, d)
+			if d < 1 || d > 5 {
+				at.Fatalf("%s Recursive tree depth=%d outside [1, 5]", label, d)
 			}
 			maxD = max(maxD, d)
 			totLeaves += lv
@@ -8498,16 +8589,17 @@ func TestRecursiveWithSwarmSuspendedAndEnclosingBranchCeilingModel(t *testing.T)
 		}
 	}, WithChecks(160), WithSeed(31), WithSwarm(), WithEnv(nil))
 	spyTopRec.requirePass(t)
-	if maxOneDepth != 4 || maxWtDepth != 4 ||
+	if maxOneDepth != 5 || maxWtDepth != 5 ||
 		zeroArm0MultiTreeOneOf < 5 || zeroArm0MultiTreeWeighted < 5 ||
 		zeroArm0ForestOneOf < 5 || zeroArm0ForestWeighted < 5 {
 		t.Fatalf("top-level Recursive WithSwarm failed: maxOne=%d maxWt=%d treeZero=(%d,%d) forestZero=(%d,%d)",
 			maxOneDepth, maxWtDepth, zeroArm0MultiTreeOneOf, zeroArm0MultiTreeWeighted, zeroArm0ForestOneOf, zeroArm0ForestWeighted)
 	}
 
-	// 2. Recursive nested inside an enclosing Deferred(..., WithMaxDepth(4)) preserves arm-0 Swarm
-	//    enablement below effMaxDepth (even on trials where the same hoisted OneOf or Weighted had
-	//    arm 0 masked out at top level) and lifts the Swarm mask completely at effMaxDepth.
+	// 2. Recursive nested inside an enclosing Deferred(..., WithMaxDepth(3)) (effMaxDepth = 4 frames)
+	//    preserves arm-0 Swarm enablement below effMaxDepth (even on trials where the same hoisted
+	//    OneOf or Weighted had arm 0 masked out at top level) and lifts the Swarm mask completely at
+	//    effMaxDepth.
 	sharedOneOf := OneOf(Just("A0"), Just("A1"), Just("A2"))
 	sharedWeighted := Weighted(Alt(2, Just("W0")), Alt(1, Just("W1")), Alt(1, Just("W2")))
 
@@ -8562,7 +8654,7 @@ func TestRecursiveWithSwarmSuspendedAndEnclosingBranchCeilingModel(t *testing.T)
 			WithMaxDepth(6),
 		)
 		return OneOf(Just(nestedCeilObs{recSteps: -1}), innerRec)
-	}, WithMaxDepth(4))
+	}, WithMaxDepth(3))
 
 	sawOneArm0RestoredBelowCeil := 0
 	sawWtArm0RestoredBelowCeil := 0
@@ -8573,7 +8665,7 @@ func TestRecursiveWithSwarmSuspendedAndEnclosingBranchCeilingModel(t *testing.T)
 		topWt := Slice(sharedWeighted, 16, 16).Draw(at, "top_wt")
 		obs := enclosingDef.Draw(at, "nested")
 		if obs.recSteps > 2 {
-			at.Fatalf("inner Recursive exceeded enclosing Deferred WithMaxDepth(4): recSteps=%d", obs.recSteps)
+			at.Fatalf("inner Recursive exceeded enclosing Deferred WithMaxDepth(3): recSteps=%d", obs.recSteps)
 		}
 		switch obs.recSteps {
 		case 0, 1:
@@ -8603,8 +8695,8 @@ func TestRecursiveWithSwarmSuspendedAndEnclosingBranchCeilingModel(t *testing.T)
 	}
 
 	// 3. Rebased enclosing Deferred branchOrigin (entered at outer Recursive d=3 -> Deferred d=4 with
-	//    branchOrigin=3, branchCeil=7, effMaxDepth=4) is restored verbatim by an inner tighter
-	//    Recursive(..., WithMaxDepth(1)) at d=6 so effective branch depth is (3, 4) (threshold 7/8).
+	//    branchOrigin=3, branchCeil=8, effMaxDepth=5) is restored verbatim by an inner tighter
+	//    Recursive(..., WithMaxDepth(1)) at d=6 so effective branch depth is (3, 5) (threshold 6/8).
 	buildRebasedTarget := func(out *string) func(*T) {
 		return func(at *T) {
 			defStep := 0
@@ -8639,13 +8731,13 @@ func TestRecursiveWithSwarmSuspendedAndEnclosingBranchCeilingModel(t *testing.T)
 	}
 	var gotBelow, gotAt string
 	spyRebaseLow := newSpyTB(t, "TestSuspendRecRestoresRebasedParentBranchOriginLow")
-	runMakeFuzzTarget(spyRebaseLow, buildRebasedTarget(&gotBelow), []byte{3, 5, 1, 1, 1, 1})
+	runMakeFuzzTarget(spyRebaseLow, buildRebasedTarget(&gotBelow), []byte{5, 0, 5, 1, 1, 1, 1})
 	spyRebaseLow.requirePass(t)
 	spyRebaseHigh := newSpyTB(t, "TestSuspendRecRestoresRebasedParentBranchOriginHigh")
-	runMakeFuzzTarget(spyRebaseHigh, buildRebasedTarget(&gotAt), []byte{5, 5, 1, 1, 1, 1})
+	runMakeFuzzTarget(spyRebaseHigh, buildRebasedTarget(&gotAt), []byte{6, 0, 5, 1, 1, 1, 1})
 	spyRebaseHigh.requirePass(t)
 	if gotBelow != "L0" || gotAt != "L1" {
-		t.Fatalf("rebased parent branchOrigin restoration mismatch: raw=3->%q (want L0), raw=5->%q (want L1)",
+		t.Fatalf("rebased parent branchOrigin restoration mismatch: raw=5->%q (want L0), raw=6->%q (want L1)",
 			gotBelow, gotAt)
 	}
 }
@@ -8715,14 +8807,14 @@ func TestWithInvariantIndependentSwarmInstanceIdentityModel(t *testing.T) {
 }
 
 func TestRecursiveRootUnbiasedBoundaryProbingAndWithWeightsModels(t *testing.T) {
-	// 1. Recursive(base, step, WithMaxDepth(2)) and WithMaxDepth(3) run root draw effRecDepth == 1
-	//    below RecursionBiasStart(M) == 2:
+	// 1. Recursive(base, step, WithMaxDepth(1..3)) runs root draw effRecDepth == 1 below
+	//    RecursionBiasStart(effMaxDepth) == 2:
 	//    (a) Trial 0 hits simultaneous diagonal boundary index 0 (base, base) and Trial 1 hits
-	//        simultaneous diagonal boundary index 1 (step, step) deterministically.
+	//        simultaneous diagonal boundary index 1 (step, step) deterministically even at WithMaxDepth(1).
 	//    (b) Random-phase root draws at effRecDepth == 1 sample step vs base unbiased (~50/50),
-	//        while depth 2 under WithMaxDepth(3) applies linear termination bias and depth == maxD
-	//        deterministically forces base.
-	for _, maxD := range []int{2, 3} {
+	//        while expansion 1 (effRecDepth == 2) under WithMaxDepth(2) and WithMaxDepth(3) applies
+	//        linear termination bias and effRecDepth == maxD + 1 deterministically forces base.
+	for _, maxD := range []int{1, 2, 3} {
 		recA := Recursive(
 			Map(Range(0, 1_000_000, Uniform()), func(v int) int { return v }),
 			func(self *Gen[int]) *Gen[int] {
@@ -8741,6 +8833,7 @@ func TestRecursiveRootUnbiasedBoundaryProbingAndWithWeightsModels(t *testing.T) 
 		var trialPairs [][2]bool
 		rootStepsA := 0
 		depth2StepsA := 0
+		maxExpSeenA := 0
 		spyRoot := newSpyTB(t, fmt.Sprintf("TestRecursiveUnbiasedRootMaxDepth%d", maxD))
 		Check(spyRoot, func(at *T) {
 			va := recA.Draw(at, "a")
@@ -8754,11 +8847,10 @@ func TestRecursiveRootUnbiasedBoundaryProbingAndWithWeightsModels(t *testing.T) 
 			if va >= 20_000_000 {
 				depth2StepsA++
 			}
-			if maxD == 2 && va >= 20_000_000 {
-				at.Fatalf("WithMaxDepth(2) exceeded depth 2: va=%d", va)
-			}
-			if maxD == 3 && va >= 30_000_000 {
-				at.Fatalf("WithMaxDepth(3) exceeded depth 3: va=%d", va)
+			expA := va / 10_000_000
+			maxExpSeenA = max(maxExpSeenA, expA)
+			if expA > maxD {
+				at.Fatalf("WithMaxDepth(%d) exceeded %d expansions: va=%d", maxD, maxD, va)
 			}
 		}, WithChecks(400), WithSeed(73), WithEnv(nil))
 		spyRoot.requirePass(t)
@@ -8767,13 +8859,16 @@ func TestRecursiveRootUnbiasedBoundaryProbingAndWithWeightsModels(t *testing.T) 
 			t.Fatalf("WithMaxDepth(%d) root diagonal boundary trials = (%v, %v), want ([false false], [true true])",
 				maxD, trialPairs[0], trialPairs[1])
 		}
+		if maxExpSeenA != maxD {
+			t.Fatalf("WithMaxDepth(%d) max expansions seen = %d, want exact %d", maxD, maxExpSeenA, maxD)
+		}
 		if rootStepsA < 160 || rootStepsA > 240 {
 			t.Fatalf("WithMaxDepth(%d) root step count = %d/400, want unbiased ~200 in [160, 240]",
 				maxD, rootStepsA)
 		}
-		if maxD == 3 && (depth2StepsA < 15 || depth2StepsA >= rootStepsA/2) {
-			t.Fatalf("WithMaxDepth(3) depth-2 biased step count = %d (rootSteps=%d), want 0 < depth2 < rootSteps/2",
-				depth2StepsA, rootStepsA)
+		if maxD >= 2 && (depth2StepsA < 15 || depth2StepsA >= rootStepsA/2) {
+			t.Fatalf("WithMaxDepth(%d) expansion-2 biased step count = %d (rootSteps=%d), want 0 < depth2 < rootSteps/2",
+				maxD, depth2StepsA, rootStepsA)
 		}
 	}
 
@@ -8824,8 +8919,8 @@ func TestRecursiveRootUnbiasedBoundaryProbingAndWithWeightsModels(t *testing.T) 
 		bh := baseHeavyGen.Draw(at, "base_heavy")
 		dsh := nodeDepth(sh)
 		dbh := nodeDepth(bh)
-		if dsh > 3 || dbh > 3 {
-			at.Fatalf("Recursive WithMaxDepth(3) exceeded depth 3: dsh=%d dbh=%d", dsh, dbh)
+		if dsh > 4 || dbh > 4 {
+			at.Fatalf("Recursive WithMaxDepth(3) exceeded 4 node levels (3 container expansions): dsh=%d dbh=%d", dsh, dbh)
 		}
 		maxStepHeavyDepth = max(maxStepHeavyDepth, dsh)
 		if len(sh.children) > 0 {
@@ -8838,8 +8933,8 @@ func TestRecursiveRootUnbiasedBoundaryProbingAndWithWeightsModels(t *testing.T) 
 	spyWeights.requirePass(t)
 	// Skip the bounded checks/4 == 100 boundary phase when checking expected 75% vs 25% ratio:
 	// Across 400 checks (100 boundary ~50/50 -> ~50, plus 300 weighted ~75% -> ~225 => ~275 total vs ~125 total).
-	if maxStepHeavyDepth != 3 || stepHeavyContainers < 235 || stepHeavyContainers > 315 {
-		t.Fatalf("WithWeights(1, 3) + WithMaxDepth(3) containers=%d/400 maxDepth=%d, want ~275 in [235, 315] and maxDepth=3",
+	if maxStepHeavyDepth != 4 || stepHeavyContainers < 235 || stepHeavyContainers > 315 {
+		t.Fatalf("WithWeights(1, 3) + WithMaxDepth(3) containers=%d/400 maxDepth=%d, want ~275 in [235, 315] and maxDepth=4",
 			stepHeavyContainers, maxStepHeavyDepth)
 	}
 	if baseHeavyContainers < 85 || baseHeavyContainers > 165 {

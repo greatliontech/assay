@@ -184,7 +184,7 @@ func (t *T) pushRecCeiling(ownMaxDepth int) {
 	d := t.recSpanDepth
 	ceil := parent.ceil
 	origin := parent.origin
-	if ownCeil := d + ownMaxDepth - 1; ownCeil < ceil {
+	if ownCeil := d + ownMaxDepth; ownCeil < ceil {
 		ceil = ownCeil
 		origin = d - 1
 	}
@@ -210,7 +210,7 @@ func (t *T) suspendRecOwnBranchCeiling() {
 }
 
 func (t *T) pushSpan(kind ir.SpanKind, tag string, meta shrink.EventMeta) {
-	t.pushSpanWithMaxDepth(kind, tag, meta, choicetree.DefaultMaxRecDepth)
+	t.pushSpanWithMaxDepth(kind, tag, meta, choicetree.DefaultMaxRecExpansions)
 }
 
 func (t *T) pushRecursiveSpan(tag string, meta shrink.EventMeta, maxDepth int) {

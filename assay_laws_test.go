@@ -678,8 +678,8 @@ func TestMakeFuzzSplitEndsLaws(t *testing.T) {
 	}
 	// Recursive SpanRecursive grammar in modeMakeFuzz applies proportional termination bias
 	// starting at biasStart = 4 (so all-0x01 tail bytes terminate at depth 4 once effFirst > 1)
-	// and forces hard termination at exact depth 16 when tail bytes (25) select the recursive arm
-	// across depths 1..15!
+	// and forces hard termination at exact frame depth 17 (16 recursive expansions) when tail
+	// bytes (27) select the recursive arm across frame depths 1..16!
 	runRecFuzz := func(name string, seed []byte) int {
 		var depth int
 		runMakeFuzzTarget(newSpyTB(t, name), func(at *T) {
@@ -703,8 +703,8 @@ func TestMakeFuzzSplitEndsLaws(t *testing.T) {
 	if dBias := runRecFuzz("FuzzRecBiasStart4", bytes.Repeat([]byte{0x01}, 32)); dBias != 4 {
 		t.Fatalf("modeMakeFuzz 0x01 recursion bias termination depth = %d, want exact 4", dBias)
 	}
-	if fuzzRecDepth := runRecFuzz("FuzzRecForce16", bytes.Repeat([]byte{25}, 32)); fuzzRecDepth != 16 {
-		t.Fatalf("modeMakeFuzz recursion forcing depth = %d, want exact 16", fuzzRecDepth)
+	if fuzzRecDepth := runRecFuzz("FuzzRecForce17", bytes.Repeat([]byte{27}, 32)); fuzzRecDepth != 17 {
+		t.Fatalf("modeMakeFuzz recursion forcing depth = %d, want exact 17", fuzzRecDepth)
 	}
 
 	// Partial-width (< width) remaining bytes MUST still be consumed from head/tail up to head == tail,
@@ -818,7 +818,7 @@ func TestMakeFuzzSplitEndsLaws(t *testing.T) {
 		_ = testPermDigitsGen(4).Draw(at, "perm")
 		ps := PermSlice([]int{10, 20, 30, 40}, 0, 3).Draw(at, "ps")
 		_ = Slice(testIntGen(0, 10, 0), 0, 5).Draw(at, "sl")
-		// Recursive SpanRecursive grammar inside MakeFuzz MUST also force depth 16 termination!
+		// Recursive SpanRecursive grammar inside MakeFuzz MUST also force frame depth 17 termination!
 		var recFuzz *Gen[int]
 		recFuzz = Custom(func(inner *T) int {
 			inner.pushSpan(ir.SpanRecursive, "RecFuzz", shrink.RecursiveMeta(1))
@@ -833,8 +833,8 @@ func TestMakeFuzzSplitEndsLaws(t *testing.T) {
 			return d
 		})
 		d := recFuzz.Draw(at, "rec")
-		if d > 16 {
-			at.Fatalf("MakeFuzz recursion exceeded 16: %d", d)
+		if d > 17 {
+			at.Fatalf("MakeFuzz recursion exceeded 17: %d", d)
 		}
 		// No-ops after validating non-empty label/class:
 		at.Classify("lbl", true)
@@ -1848,10 +1848,10 @@ func TestGeneratorSixModeUniversalContractLaws(t *testing.T) {
 		gen:             recFixedGen,
 		inDomain:        func(tr *recContractTree) bool { return tr != nil && tr.Leaf >= 0 && tr.Leaf <= 30 },
 		forbidInnerDraw: true,
-		exactCard:       31 * 4,
+		exactCard:       31 * 5,
 		checkTape: func(t *testing.T, evs []ir.Event, _ *recContractTree) {
-			if n := countSpanKind(evs, ir.SpanRecursive); n < 1 || n > 4 {
-				t.Fatalf("Recursive WithMaxDepth(4) SpanRecursive count = %d, want in [1, 4]", n)
+			if n := countSpanKind(evs, ir.SpanRecursive); n < 1 || n > 5 {
+				t.Fatalf("Recursive WithMaxDepth(4) SpanRecursive count = %d, want in [1, 5]", n)
 			}
 		},
 		fault:   func(tr *recContractTree) bool { return tr.Leaf >= 9 },
@@ -1871,10 +1871,10 @@ func TestGeneratorSixModeUniversalContractLaws(t *testing.T) {
 		gen:             recWeightedGen,
 		inDomain:        func(tr *recContractTree) bool { return tr != nil && tr.Leaf >= 0 && tr.Leaf <= 20 },
 		forbidInnerDraw: true,
-		exactCard:       21 * 3,
+		exactCard:       21 * 4,
 		checkTape: func(t *testing.T, evs []ir.Event, _ *recContractTree) {
-			if n := countSpanKind(evs, ir.SpanRecursive); n < 1 || n > 3 {
-				t.Fatalf("Recursive WithWeights(1, 3) WithMaxDepth(3) SpanRecursive count = %d, want in [1, 3]", n)
+			if n := countSpanKind(evs, ir.SpanRecursive); n < 1 || n > 4 {
+				t.Fatalf("Recursive WithWeights(1, 3) WithMaxDepth(3) SpanRecursive count = %d, want in [1, 4]", n)
 			}
 		},
 		fault:   func(tr *recContractTree) bool { return tr.Leaf >= 9 },
@@ -1895,6 +1895,24 @@ func TestGeneratorSixModeUniversalContractLaws(t *testing.T) {
 		minimal:         func(v int) bool { return v == 25 },
 	})
 
+	checkDepth1ExpansionTape := func(t *testing.T, evs []ir.Event, v int) {
+		choices := 0
+		for _, ev := range evs {
+			if ev.Kind == ir.EvChoice {
+				choices++
+			}
+		}
+		wantFrames := 1
+		if v >= 11 {
+			wantFrames = 2
+		}
+		if countSpanKind(evs, ir.SpanRecursive) != wantFrames ||
+			countSpanKind(evs, ir.SpanBranch) != wantFrames ||
+			choices != 1 {
+			t.Fatalf("WithMaxDepth(1) v=%d framing mismatch (want %d frames, 1 Choice): %+v",
+				v, wantFrames, evs)
+		}
+	}
 	recDepth1Gen := Recursive(
 		Range(1, 5),
 		func(self *Gen[int]) *Gen[int] {
@@ -1903,23 +1921,32 @@ func TestGeneratorSixModeUniversalContractLaws(t *testing.T) {
 		WithMaxDepth(1),
 	)
 	verifyGenContract(t, genContractSpec[int]{
-		name:            "Recursive_WithMaxDepth_1_forced_base",
+		name:            "Recursive_WithMaxDepth_1_one_expansion",
 		gen:             recDepth1Gen,
-		inDomain:        func(v int) bool { return v >= 1 && v <= 5 },
+		inDomain:        func(v int) bool { return (v >= 1 && v <= 5) || (v >= 11 && v <= 15) },
 		forbidInnerDraw: true,
-		exactCard:       5,
-		checkTape: func(t *testing.T, evs []ir.Event, _ int) {
-			if countSpanKind(evs, ir.SpanRecursive) != 1 || countSpanKind(evs, ir.SpanBranch) != 1 {
-				t.Fatalf("WithMaxDepth(1) framing mismatch: %+v", evs)
-			}
-			for _, ev := range evs {
-				if ev.Kind == ir.EvChoice {
-					t.Fatalf("WithMaxDepth(1) unexpectedly emitted Choice event: %+v", evs)
-				}
-			}
-		},
-		fault:   func(v int) bool { return v >= 3 },
-		minimal: func(v int) bool { return v == 3 },
+		exactCard:       10,
+		checkTape:       checkDepth1ExpansionTape,
+		fault:           func(v int) bool { return v >= 3 },
+		minimal:         func(v int) bool { return v == 3 },
+	})
+
+	var defDepth1Gen *Gen[int]
+	defDepth1Gen = Deferred(func() *Gen[int] {
+		return OneOf(
+			Range(1, 5),
+			Map(defDepth1Gen, func(x int) int { return x + 10 }),
+		)
+	}, WithMaxDepth(1))
+	verifyGenContract(t, genContractSpec[int]{
+		name:            "Deferred_WithMaxDepth_1_one_expansion",
+		gen:             defDepth1Gen,
+		inDomain:        func(v int) bool { return (v >= 1 && v <= 5) || (v >= 11 && v <= 15) },
+		forbidInnerDraw: true,
+		exactCard:       10,
+		checkTape:       checkDepth1ExpansionTape,
+		fault:           func(v int) bool { return v >= 3 },
+		minimal:         func(v int) bool { return v == 3 },
 	})
 
 	verifyGenContract(t, genContractSpec[rune]{
@@ -2978,9 +3005,11 @@ func TestFormatValueAndDriverOpsReachedInvarianceLaws(t *testing.T) {
 }
 
 func TestRecursiveMultiLeafBaseAndRoseTreeExhaustionAndLiftingLaws(t *testing.T) {
-	// 1. Multi-leaf OneOf base reaches every leaf arm at WithMaxDepth(1) (exact MustExhaust cardinality 3)
-	//    and at the terminal layer of WithMaxDepth(2) with step = OneOf(unary(self), binary(self, self))
-	//    (exact MustExhaust cardinality 3 + 3 + 9 = 15), while choosing unary vs binary fairly in step.
+	// 1. Multi-leaf OneOf base with step = OneOf(unary(self), binary(self, self)) reaches
+	//    every leaf and 1-level container at WithMaxDepth(1) (exact MustExhaust cardinality
+	//    3 + 3 + 9 = 15, zero 2-level containers) and reaches 2-level nested containers at
+	//    WithMaxDepth(2) (exact MustExhaust cardinality 3 + 15 + 15*15 = 243, zero 3-level
+	//    containers), while choosing unary vs binary fairly in step.
 	base3 := OneOf(Just("A"), Just("B"), Just("C"))
 	stepExpr := func(self *Gen[string]) *Gen[string] {
 		return OneOf(
@@ -2992,28 +3021,53 @@ func TestRecursiveMultiLeafBaseAndRoseTreeExhaustionAndLiftingLaws(t *testing.T)
 			}),
 		)
 	}
+	exprContainerDepth := func(s string) int {
+		cur, best := 0, 0
+		for i := range len(s) {
+			switch s[i] {
+			case '(':
+				cur++
+				best = max(best, cur)
+			case ')':
+				cur--
+			}
+		}
+		return best
+	}
 
-	seenDepth1 := make(map[string]bool, 3)
+	recDepth1 := Recursive(base3, stepExpr, WithMaxDepth(1))
+	seenDepth1 := make(map[string]bool, 15)
 	spyExh1 := newSpyTB(t, "TestRecursiveMultiLeafDepth1Exhaust")
 	stExh1 := Check(spyExh1, func(at *T) {
-		seenDepth1[Recursive(base3, stepExpr, WithMaxDepth(1)).Draw(at, "e1")] = true
-	}, MustExhaust(3), WithEnv(nil))
+		v := recDepth1.Draw(at, "e1")
+		if d := exprContainerDepth(v); d > 1 {
+			at.Fatalf("WithMaxDepth(1) produced %d-level container %q", d, v)
+		}
+		seenDepth1[v] = true
+	}, MustExhaust(15), WithEnv(nil))
 	spyExh1.requirePass(t)
-	if stExh1.Checks != 3 || !stExh1.Exhausted || !seenDepth1["A"] || !seenDepth1["B"] || !seenDepth1["C"] {
-		t.Fatalf("WithMaxDepth(1) multi-leaf base failed to exhaust all 3 arms: stats=%+v seen=%v", stExh1, seenDepth1)
+	if stExh1.Checks != 15 || !stExh1.Exhausted || len(seenDepth1) != 15 ||
+		!seenDepth1["A"] || !seenDepth1["B"] || !seenDepth1["C"] ||
+		!seenDepth1["u(C)"] || !seenDepth1["b(C,B)"] {
+		t.Fatalf("WithMaxDepth(1) multi-leaf base+step failed exact 15 exhaustion: stats=%+v len=%d seen=%v",
+			stExh1, len(seenDepth1), seenDepth1)
 	}
 
 	recDepth2 := Recursive(base3, stepExpr, WithMaxDepth(2))
-	seenDepth2 := make(map[string]bool, 15)
+	seenDepth2 := make(map[string]bool, 243)
 	spyExh2 := newSpyTB(t, "TestRecursiveMultiLeafDepth2Exhaust")
 	stExh2 := Check(spyExh2, func(at *T) {
-		seenDepth2[recDepth2.Draw(at, "e2")] = true
-	}, MustExhaust(15), WithEnv(nil))
+		v := recDepth2.Draw(at, "e2")
+		if d := exprContainerDepth(v); d > 2 {
+			at.Fatalf("WithMaxDepth(2) produced %d-level container %q", d, v)
+		}
+		seenDepth2[v] = true
+	}, MustExhaust(243), WithEnv(nil))
 	spyExh2.requirePass(t)
-	if stExh2.Checks != 15 || !stExh2.Exhausted || len(seenDepth2) != 15 ||
-		!seenDepth2["C"] || !seenDepth2["u(C)"] || !seenDepth2["b(C,B)"] {
-		t.Fatalf("WithMaxDepth(2) multi-leaf base+step failed exact 15 exhaustion: stats=%+v len=%d seen=%v",
-			stExh2, len(seenDepth2), seenDepth2)
+	if stExh2.Checks != 243 || !stExh2.Exhausted || len(seenDepth2) != 243 ||
+		!seenDepth2["C"] || !seenDepth2["u(u(C))"] || !seenDepth2["b(u(A),b(B,C))"] {
+		t.Fatalf("WithMaxDepth(2) multi-leaf base+step failed exact 243 exhaustion: stats=%+v len=%d",
+			stExh2, len(seenDepth2))
 	}
 
 	// Verify step's inner OneOf(unary, binary) is not recursion-biased toward arm 0 even deep inside WithMaxDepth(6).
@@ -3035,16 +3089,17 @@ func TestRecursiveMultiLeafBaseAndRoseTreeExhaustionAndLiftingLaws(t *testing.T)
 	}
 
 	// 2. Rose tree whose step uses Slice(self, 1, 3) with zero outer OneOf in step terminates
-	//    deterministically at WithMaxDepth(3) and shrinks via Tier-1 GenID subtree lifting to root leaf.
+	//    deterministically after 3 container expansions (4 tree node levels) at WithMaxDepth(3)
+	//    and shrinks via Tier-1 GenID subtree lifting to root leaf.
 	type roseNode struct {
 		Leaf     int
 		Children []roseNode
 	}
-	var roseDepth func(r roseNode) int
-	roseDepth = func(r roseNode) int {
-		best := 1
+	var roseContainerDepth func(r roseNode) int
+	roseContainerDepth = func(r roseNode) int {
+		best := 0
 		for _, ch := range r.Children {
-			best = max(best, 1+roseDepth(ch))
+			best = max(best, 1+roseContainerDepth(ch))
 		}
 		return best
 	}
@@ -3065,19 +3120,19 @@ func TestRecursiveMultiLeafBaseAndRoseTreeExhaustionAndLiftingLaws(t *testing.T)
 		},
 		WithMaxDepth(3),
 	)
-	maxObservedRoseDepth := 0
+	maxObservedRoseExpansions := 0
 	spyRoseTerm := newSpyTB(t, "TestRoseTreeSliceSelfTerminatesAtMaxDepth3")
 	Check(spyRoseTerm, func(at *T) {
 		r := roseGen.Draw(at, "rose")
-		d := roseDepth(r)
+		d := roseContainerDepth(r)
 		if d > 3 {
-			at.Fatalf("rose tree exceeded WithMaxDepth(3): depth=%d tree=%+v", d, r)
+			at.Fatalf("rose tree exceeded WithMaxDepth(3) container expansions: expansions=%d tree=%+v", d, r)
 		}
-		maxObservedRoseDepth = max(maxObservedRoseDepth, d)
+		maxObservedRoseExpansions = max(maxObservedRoseExpansions, d)
 	}, WithChecks(80), WithSeed(7), WithEnv(nil))
 	spyRoseTerm.requirePass(t)
-	if maxObservedRoseDepth != 3 {
-		t.Fatalf("rose tree never reached depth 3: max=%d", maxObservedRoseDepth)
+	if maxObservedRoseExpansions != 3 {
+		t.Fatalf("rose tree never reached 3 container expansions: max=%d", maxObservedRoseExpansions)
 	}
 
 	spyRoseLift := newSpyTB(t, "TestRoseTreeSubtreeLiftingShrink")
@@ -3089,10 +3144,11 @@ func TestRecursiveMultiLeafBaseAndRoseTreeExhaustionAndLiftingLaws(t *testing.T)
 	)
 	spyRoseLift.requirePass(t)
 
-	// 3. Enclosing Deferred(WithMaxDepth(3)) branch ceiling remains enforced inside an inner
-	//    Recursive's base generator when suspendRecOwnBranchCeiling restores the parent ceiling:
-	//    at d=2 base reaches both "leaf" and "M(done)", while at d=3 inside "R(...)" base is
-	//    clamped by the enclosing ceiling to "R(leaf)" and never enters mutualOuter at d=4.
+	// 3. Enclosing Deferred(WithMaxDepth(2)) branch ceiling (effMaxDepth = 3 frames) remains
+	//    enforced inside an inner Recursive's base generator when suspendRecOwnBranchCeiling
+	//    restores the parent ceiling: at d=2 base reaches both "leaf" and "M(done)", while at
+	//    d=3 inside "R(...)" base is clamped by the enclosing ceiling to "R(leaf)" and never
+	//    enters mutualOuter at d=4.
 	var mutualOuter *Gen[string]
 	mutualOuter = Deferred(func() *Gen[string] {
 		innerRec := Recursive(
@@ -3103,20 +3159,20 @@ func TestRecursiveMultiLeafBaseAndRoseTreeExhaustionAndLiftingLaws(t *testing.T)
 			WithMaxDepth(5),
 		)
 		return OneOf(Just("done"), innerRec)
-	}, WithMaxDepth(3))
+	}, WithMaxDepth(2))
 	seenEnclosing := make(map[string]bool, 4)
 	spyEnclosingCeil := newSpyTB(t, "TestEnclosingDeferredBranchCeilingPreservedInRecursiveBase")
 	stEnclosing := Check(spyEnclosingCeil, func(at *T) {
 		v := mutualOuter.Draw(at, "mut")
 		if strings.HasPrefix(v, "R(M(") {
-			at.Fatalf("inner Recursive base escaped enclosing Deferred WithMaxDepth(3) at d=4: %q", v)
+			at.Fatalf("inner Recursive base escaped enclosing Deferred WithMaxDepth(2) at d=4: %q", v)
 		}
 		seenEnclosing[v] = true
 	}, MustExhaust(4), WithEnv(nil))
 	spyEnclosingCeil.requirePass(t)
 	if stEnclosing.Checks != 4 || !stEnclosing.Exhausted ||
 		!seenEnclosing["done"] || !seenEnclosing["leaf"] || !seenEnclosing["M(done)"] || !seenEnclosing["R(leaf)"] {
-		t.Fatalf("enclosing Deferred(3) -> Recursive(5) exhausted %d cases (%v), want exact 4",
+		t.Fatalf("enclosing Deferred(2) -> Recursive(5) exhausted %d cases (%v), want exact 4",
 			stEnclosing.Checks, seenEnclosing)
 	}
 }

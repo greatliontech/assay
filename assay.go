@@ -171,7 +171,12 @@ func MustExhaust(maxCases int) Option {
 
 // WithSwarm enables per-trial generation-time subset masking in default search
 // mode across multi-element [Sample], multi-arm [OneOf] and [Weighted], and
-// [Driver] instances (or per-driver when passed to [NewDriver]).
+// [Driver] instances (or per-driver when passed to [NewDriver]). Under
+// WithSwarm, each unpinned multi-draw choice layer ([OneOf], [Weighted],
+// [Sample]) omits each arm on roughly half of trials, so required labels gated
+// behind Swarm-masked choices should either size [WithChecks] or
+// [WithMinChecks] accordingly or pin the specific obligation arm via
+// [Weighted] and [WeightedAlt.Pinned].
 func WithSwarm() SwarmOption {
 	return swarmOpt{}
 }
@@ -207,9 +212,14 @@ func WithEnv(lookup func(string) (string, bool)) Option {
 }
 
 // RequireReached registers declarative coverage gates requiring every label in
-// labels to be hit on at least one non-discarded trial. The labels slice is
-// cloned at construction, and repeated labels are deduplicated in first-seen
-// order. Panics if len(labels) == 0 or any label == "".
+// labels to be hit on at least one non-discarded trial. Under [WithSwarm],
+// each unpinned multi-draw choice layer ([OneOf], [Weighted], [Sample]) omits
+// each arm on roughly half of trials, so required labels gated behind
+// Swarm-masked choices should either size [WithChecks] or [WithMinChecks]
+// accordingly or pin the specific obligation arm via [Weighted] and
+// [WeightedAlt.Pinned]. The labels slice is cloned at construction, and
+// repeated labels are deduplicated in first-seen order. Panics if
+// len(labels) == 0 or any label == "".
 func RequireReached(labels ...string) Option {
 	if len(labels) == 0 {
 		panic("assay: RequireReached requires at least one label")

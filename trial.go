@@ -774,11 +774,16 @@ func (t *T) WithoutDraws(fn func(*T)) {
 }
 
 // RequireReached registers coverage gates requiring every label in labels to be
-// hit on at least one non-discarded trial of a passing search run.
-// RequireReached must be called in the deterministic trial prologue before any
-// [Gen.Draw], [Driver], or per-trial [T.Cleanup] execution and fails
-// immediately as a non-shrinkable contract error otherwise. Panics across all
-// modes if len(labels) == 0, any label == "", or t is inactive.
+// hit on at least one non-discarded trial of a passing search run. Under
+// [WithSwarm], each unpinned multi-draw choice layer ([OneOf], [Weighted],
+// [Sample]) omits each arm on roughly half of trials, so required labels gated
+// behind Swarm-masked choices should either size [WithChecks] or
+// [WithMinChecks] accordingly or pin the specific obligation arm via
+// [Weighted] and [WeightedAlt.Pinned]. RequireReached must be called in the
+// deterministic trial prologue before any [Gen.Draw], [Driver], or per-trial
+// [T.Cleanup] execution and fails immediately as a non-shrinkable contract
+// error otherwise. Panics across all modes if len(labels) == 0, any
+// label == "", or t is inactive.
 func (t *T) RequireReached(labels ...string) {
 	if len(labels) == 0 {
 		panic("assay: RequireReached requires at least one label")

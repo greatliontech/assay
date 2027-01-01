@@ -1641,12 +1641,12 @@ func TestChoiceTreeHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 			seed:     1,
 		})
 
-		// Verify 64-bit upper-endpoint overflow safety (MaxInt64 / MaxUint64) and recDepth >= 16 forcing
+		// Verify 64-bit upper-endpoint overflow safety (MaxInt64 / MaxUint64) and recDepth >= DefaultMaxRecDepth forcing
 		// in BruteForceTree against checkedTree.
 		extGrammar := &genGrammarNode{
 			kind:     ggChoice,
 			weights:  []uint32{0, 2, 5},
-			recDepth: 16,
+			recDepth: DefaultMaxRecDepth,
 			arms: []*genGrammarNode{
 				{kind: ggBool, boolP: 0.5},
 				{
@@ -1655,7 +1655,7 @@ func TestChoiceTreeHarnessAuditorsDetectInjectedFaults(t *testing.T) {
 					depA:  &genGrammarNode{kind: ggUint, uintLo: 18446744073709551614, uintHi: 18446744073709551615, numDist: DistUniform},
 					depB:  &genGrammarNode{kind: ggUint, uintLo: 18446744073709551615, uintHi: 18446744073709551615, numDist: DistUniform},
 				},
-				{kind: ggBool, boolP: 0.5}, // skipped at recDepth >= 16
+				{kind: ggBool, boolP: 0.5}, // skipped at recDepth >= DefaultMaxRecDepth
 			},
 		}
 		bfExt := enumerateBruteForceTree(r, extGrammar)

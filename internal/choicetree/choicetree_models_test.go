@@ -2059,22 +2059,22 @@ func TestRecursiveDepthLinearBiasAndSwarmFirstPos(t *testing.T) {
 	}
 	wjFallback.Commit()
 
-	// At recDepth = 15 under jointSwarm, arm 2 MUST remain masked (0 hits) while linear bias
-	// favors firstPos = 1 (effFirst = 13*1 + 12*12 = 157) over arm 3 (eff3 = 1*12 = 12 -> ~92.9% arm 1!).
-	var joint15Hits1, joint15Hits3 int
+	// At recDepth = 16 under jointSwarm (DefaultMaxRecDepth = 17), arm 2 MUST remain masked (0 hits) while linear bias
+	// favors firstPos = 1 (effFirst = 14*1 + 13*12 = 170) over arm 3 (eff3 = 1*12 = 12 -> ~93.4% arm 1!).
+	var joint16Hits1, joint16Hits3 int
 	for range 200 {
-		arm, err := newCheckedTree(t).StartTrial(rng, 0, 0, false).ChooseChoice(jointWts, jointSwarm, 15, DefaultMaxRecDepth)
+		arm, err := newCheckedTree(t).StartTrial(rng, 0, 0, false).ChooseChoice(jointWts, jointSwarm, DefaultMaxRecDepth-1, DefaultMaxRecDepth)
 		if err != nil || (arm != 1 && arm != 3) {
-			t.Fatalf("recDepth=15 joint Swarm picked (%d,%v), expected only {1,3}", arm, err)
+			t.Fatalf("recDepth=16 joint Swarm picked (%d,%v), expected only {1,3}", arm, err)
 		}
 		if arm == 1 {
-			joint15Hits1++
+			joint16Hits1++
 		} else {
-			joint15Hits3++
+			joint16Hits3++
 		}
 	}
-	if joint15Hits1 < 165 || joint15Hits3 == 0 {
-		t.Fatalf("recDepth=15 joint Swarm failed linear bias: arm1=%d arm3=%d", joint15Hits1, joint15Hits3)
+	if joint16Hits1 < 165 || joint16Hits3 == 0 {
+		t.Fatalf("recDepth=16 joint Swarm failed linear bias: arm1=%d arm3=%d", joint16Hits1, joint16Hits3)
 	}
 
 	// Mismatched-length swarmEnabled slices (shorter or longer than baseWeights) MUST be ignored cleanly without panic.
@@ -2109,10 +2109,10 @@ func TestRecursiveDepthLinearBiasAndSwarmFirstPos(t *testing.T) {
 		t.Fatalf("recDepth=4 during trialIdx<boundCap did not switch to linear bias: arm0=%d/100", arm0AtDepth4BoundaryTrial)
 	}
 
-	// 3. Maximum recursion depth recDepth >= 16:
+	// 3. Maximum recursion depth recDepth >= DefaultMaxRecDepth (17):
 	//    Forces firstPos deterministically across AUTO (lifting Swarm mask and ignoring HintChoice) and
 	//    MustExhaust, emitting zero ChoiceTree steps and consuming zero HintSource calls.
-	for _, depth := range []int{16, 17, 32} {
+	for _, depth := range []int{DefaultMaxRecDepth, DefaultMaxRecDepth + 1, 32} {
 		for _, mustExh := range []bool{false, true} {
 			tr := newCheckedTree(t)
 			h := &stubHintSource{choices: []uint64{3}}
@@ -2133,20 +2133,20 @@ func TestRecursiveDepthLinearBiasAndSwarmFirstPos(t *testing.T) {
 		}
 	}
 
-	// 4. Verify uint32 MaxUint32 weights never overflow 64-bit arithmetic at recDepth = 15.
+	// 4. Verify uint32 MaxUint32 weights never overflow 64-bit arithmetic at recDepth = DefaultMaxRecDepth - 1 (16).
 	maxWts := []uint32{0, math.MaxUint32, math.MaxUint32, math.MaxUint32}
 	var maxHits1 int
 	for range 200 {
-		arm, err := newCheckedTree(t).StartTrial(rng, 0, 0, false).ChooseChoice(maxWts, nil, 15, DefaultMaxRecDepth)
+		arm, err := newCheckedTree(t).StartTrial(rng, 0, 0, false).ChooseChoice(maxWts, nil, DefaultMaxRecDepth-1, DefaultMaxRecDepth)
 		if err != nil || arm == 0 {
-			t.Fatalf("MaxUint32 depth 15 = (%d,%v)", arm, err)
+			t.Fatalf("MaxUint32 depth 16 = (%d,%v)", arm, err)
 		}
 		if arm == 1 {
 			maxHits1++
 		}
 	}
 	if maxHits1 < 170 {
-		t.Fatalf("MaxUint32 depth 15 overflowed weight bias: hits=%d/200", maxHits1)
+		t.Fatalf("MaxUint32 depth 16 overflowed weight bias: hits=%d/200", maxHits1)
 	}
 
 	// 5. When firstPos is already exhausted at a ChoiceTree node, recDepth >= 4 MUST preserve
@@ -2154,7 +2154,7 @@ func TestRecursiveDepthLinearBiasAndSwarmFirstPos(t *testing.T) {
 	exhFirstTree := newCheckedTree(t)
 	wf0 := exhFirstTree.StartTrial(rng, 0, 0, false)
 	wf0.SetHint(&stubHintSource{choices: []uint64{0}})
-	if a, err := wf0.ChooseChoice([]uint32{1, 1, 100}, nil, 15, DefaultMaxRecDepth); err != nil || a != 0 {
+	if a, err := wf0.ChooseChoice([]uint32{1, 1, 100}, nil, DefaultMaxRecDepth-1, DefaultMaxRecDepth); err != nil || a != 0 {
 		t.Fatalf("exhaust firstPos setup = (%d,%v)", a, err)
 	}
 	wf0.Commit()
@@ -2162,7 +2162,7 @@ func TestRecursiveDepthLinearBiasAndSwarmFirstPos(t *testing.T) {
 	arm2Hits := 0
 	for range 100 {
 		wf := exhFirstTree.StartTrial(rng, 1, 0, false)
-		a, err := wf.ChooseChoice([]uint32{1, 1, 100}, nil, 15, DefaultMaxRecDepth)
+		a, err := wf.ChooseChoice([]uint32{1, 1, 100}, nil, DefaultMaxRecDepth-1, DefaultMaxRecDepth)
 		if err != nil || a == 0 {
 			t.Fatalf("exhausted firstPos draw = (%d,%v)", a, err)
 		}
@@ -2172,13 +2172,13 @@ func TestRecursiveDepthLinearBiasAndSwarmFirstPos(t *testing.T) {
 		wf.Abort()
 	}
 	if arm2Hits < 85 {
-		t.Fatalf("exhausted firstPos lost relative weights [1, 100] at recDepth=15: arm2Hits=%d/100", arm2Hits)
+		t.Fatalf("exhausted firstPos lost relative weights [1, 100] at recDepth=16: arm2Hits=%d/100", arm2Hits)
 	}
 
-	// 6. MustExhaust MUST NOT apply recDepth = 15 linear bias (arm 1 with weight 1,000,000 wins on trial 0).
+	// 6. MustExhaust MUST NOT apply recDepth = 16 linear bias (arm 1 with weight 1,000,000 wins on trial 0).
 	wm := newCheckedTree(t).StartTrial(rng, 0, 0, true)
-	if arm, err := wm.ChooseChoice([]uint32{1, 1_000_000}, nil, 15, DefaultMaxRecDepth); err != nil || arm != 1 {
-		t.Fatalf("MustExhaust applied recDepth=15 bias: got (%d,%v), want arm 1", arm, err)
+	if arm, err := wm.ChooseChoice([]uint32{1, 1_000_000}, nil, DefaultMaxRecDepth-1, DefaultMaxRecDepth); err != nil || arm != 1 {
+		t.Fatalf("MustExhaust applied recDepth=16 bias: got (%d,%v), want arm 1", arm, err)
 	}
 }
 
@@ -2210,7 +2210,7 @@ func TestHintSourceSteeringAndDeduplication(t *testing.T) {
 		w := tree.StartTrial(rng, 0, 10, false)
 		w.SetHint(hint)
 
-		// Singletons across every primitive (including recDepth >= 16 on ChooseChoice) must consume ZERO hints.
+		// Singletons across every primitive (including recDepth >= DefaultMaxRecDepth on ChooseChoice) must consume ZERO hints.
 		if b, err := w.ChooseBool(0); err != nil || b {
 			t.Fatalf("Bool(0) = (%v,%v)", b, err)
 		}
@@ -2220,8 +2220,8 @@ func TestHintSourceSteeringAndDeduplication(t *testing.T) {
 		if c, err := w.ChooseChoice([]uint32{0, 5, 0}, nil, 0, DefaultMaxRecDepth); err != nil || c != 1 {
 			t.Fatalf("singleton Choice = (%d,%v)", c, err)
 		}
-		if c, err := w.ChooseChoice([]uint32{0, 2, 7}, []bool{false, false, true}, 16, DefaultMaxRecDepth); err != nil || c != 1 {
-			t.Fatalf("depth-16 forced Choice = (%d,%v), want firstPos=1", c, err)
+		if c, err := w.ChooseChoice([]uint32{0, 2, 7}, []bool{false, false, true}, DefaultMaxRecDepth, DefaultMaxRecDepth); err != nil || c != 1 {
+			t.Fatalf("depth-17 forced Choice = (%d,%v), want firstPos=1", c, err)
 		}
 		if iv, err := w.ChooseInt(9, 9, 9, DistBiased); err != nil || iv != 9 {
 			t.Fatalf("singleton Int = (%d,%v)", iv, err)
@@ -3105,9 +3105,9 @@ func TestSegmentedIntervalSetDifferentialOracle(t *testing.T) {
 // refRecursionEffectiveWeightsLimb16 computes exact 96-bit reference weights
 // using base-65536 schoolbook limbs independent of math/bits Mul64 and Div64.
 func refRecursionEffectiveWeightsLimb16(firstWt, otherTotal uint64, recDepth, maxRecDepth int) (uint64, uint64) {
-	effMax := 16
+	effMax := 17
 	if maxRecDepth > 0 {
-		effMax = min(maxRecDepth, 64)
+		effMax = min(maxRecDepth, 65)
 	}
 	biasStart := max(2, effMax/4)
 	if firstWt == 0 || recDepth < biasStart || recDepth >= effMax {
@@ -3167,11 +3167,12 @@ func refRecursionEffectiveWeightsLimb16(firstWt, otherTotal uint64, recDepth, ma
 func TestParameterizedMaxRecDepthModels(t *testing.T) {
 	rng := rand.New(rand.NewPCG(0x2468, 0xace0))
 
-	if DefaultMaxRecDepth != 16 || MaxRecDepth != 64 {
-		t.Fatalf("DefaultMaxRecDepth=%d MaxRecDepth=%d, want 16 and 64", DefaultMaxRecDepth, MaxRecDepth)
+	if DefaultMaxRecExpansions != 16 || MaxRecExpansions != 64 || DefaultMaxRecDepth != 17 || MaxRecDepth != 65 {
+		t.Fatalf("DefaultMaxRecExpansions=%d MaxRecExpansions=%d DefaultMaxRecDepth=%d MaxRecDepth=%d, want 16, 64, 17, 65",
+			DefaultMaxRecExpansions, MaxRecExpansions, DefaultMaxRecDepth, MaxRecDepth)
 	}
 
-	overMaxDepths := []int{65, 1_431_655_764, math.MaxInt}
+	overMaxDepths := []int{66, 1_431_655_764, math.MaxInt}
 	if bits.UintSize == 64 {
 		v64 := int64(5_726_623_060)
 		overMaxDepths = append(overMaxDepths, int(v64))
@@ -3195,9 +3196,13 @@ func TestParameterizedMaxRecDepthModels(t *testing.T) {
 		{11, 2},
 		{12, 3},
 		{16, 4},
+		{17, 4},
+		{19, 4},
+		{20, 5},
 		{32, 8},
 		{64, 16},
 		{65, 16},
+		{66, 16},
 		{1_431_655_764, 16},
 		{math.MaxInt, 16},
 	}
@@ -3259,13 +3264,13 @@ func TestParameterizedMaxRecDepthModels(t *testing.T) {
 		{2, 10, 1, 8, 2, 1},
 		{2, 10, 2, 8, 7*2 + 1*10, 6},
 		{2, 10, 7, 8, 7*2 + 6*10, 1},
-		{1, 12, 4, 0, 13*1 + 1*12, 12},   // maxD == 0 normalizes to 16
-		{1, 12, 15, -3, 13*1 + 12*12, 1}, // maxD < 0 normalizes to 16
-		{1, 12, 15, 64, 1, 1},            // below biasStart == 16 at maxD == 64
-		{1, 12, 16, 64, 49*1 + 1*12, 48},
-		{1, 12, 63, 64, 49*1 + 48*12, 1},
-		{1, 12, 64, 65, 1, 1},            // maxD > 64 clamps to 64 and forces at recD == 64
-		{1, 12, 63, 65, 49*1 + 48*12, 1}, // maxD > 64 matches maxD == 64 at recD == 63
+		{1, 12, 4, 0, 14*1 + 1*12, 13},   // maxD == 0 normalizes to 17
+		{1, 12, 16, -3, 14*1 + 13*12, 1}, // maxD < 0 normalizes to 17
+		{1, 12, 15, 65, 1, 1},            // below biasStart == 16 at maxD == 65
+		{1, 12, 16, 65, 50*1 + 1*12, 49},
+		{1, 12, 64, 65, 50*1 + 49*12, 1},
+		{1, 12, 65, 66, 1, 1},            // maxD > 65 clamps to 65 and forces at recD == 65
+		{1, 12, 64, 66, 50*1 + 49*12, 1}, // maxD > 65 matches maxD == 65 at recD == 64
 		{0, 12, 5, 16, 0, 1},             // disallowed/exhausted firstPos preserves relative weights of other arms
 		// Fast path exact MaxUint64 ceiling (span == 3, sum == 0x5555555555555555 -> span*sum == MaxUint64, hi == 0)
 		{0x5555555555555550, 5, 2, 4, math.MaxUint64 - 10, 2},
@@ -3304,8 +3309,8 @@ func TestParameterizedMaxRecDepthModels(t *testing.T) {
 	}
 	for _, fw := range u64BoundaryPool {
 		for _, ot := range u64BoundaryPool {
-			for _, maxD := range []int{0, 2, 3, 16, 64, 65, math.MaxInt} {
-				for _, recD := range []int{0, 1, 2, 4, 7, 13, 14, 15, 16, 63, 64, 65} {
+			for _, maxD := range []int{0, 2, 3, 16, 17, 64, 65, 66, math.MaxInt} {
+				for _, recD := range []int{0, 1, 2, 4, 7, 13, 14, 15, 16, 17, 63, 64, 65, 66} {
 					wantF, wantS := refRecursionEffectiveWeightsLimb16(fw, ot, recD, maxD)
 					assertEffWeights(fw, ot, recD, maxD, wantF, wantS)
 				}
@@ -3321,7 +3326,7 @@ func TestParameterizedMaxRecDepthModels(t *testing.T) {
 	swarmMaskFirst := []bool{false, false, true, true}
 
 	for _, overD := range overMaxDepths {
-		for _, recD := range []int{0, 1, 15, 16, 32, 63, 64, 65, 1000, overD} {
+		for _, recD := range []int{0, 1, 15, 16, 17, 32, 63, 64, 65, 66, 1000, overD} {
 			for _, pair := range [][2]uint64{
 				{1, 12},
 				{1 << 31, 1 << 31},
@@ -3336,7 +3341,7 @@ func TestParameterizedMaxRecDepthModels(t *testing.T) {
 		// For recDepth < MaxRecDepth, SampleWeightedChoice and WalkCursor.ChooseChoice match MaxRecDepth identically.
 		for _, wts := range [][]uint32{twoHalfMax, eightHalfMax, leadingZeroWts} {
 			firstPos, posCount := ir.PositiveArms(wts)
-			for _, recD := range []int{0, 1, 15, 16, 32, 63} {
+			for _, recD := range []int{0, 1, 15, 16, 17, 32, 64} {
 				rClamp := rand.New(rand.NewPCG(0x5150, uint64(recD)+1))
 				rRef := rand.New(rand.NewPCG(0x5150, uint64(recD)+1))
 				for range 16 {
@@ -3446,7 +3451,7 @@ func TestParameterizedMaxRecDepthModels(t *testing.T) {
 	//    - MustExhaust suppresses linear bias at recDepth == effMax - 1 when effMax >= 2,
 	//    - SampleWeightedChoice disallowed-firstPos fallback at recDepth >= effMax.
 	swarmOnlyLast := []bool{false, false, true}
-	for _, maxD := range append([]int{0, 1, 2, 3, 4, 5, 6, 7, 8, 16, 32, 64}, overMaxDepths...) {
+	for _, maxD := range append([]int{0, 1, 2, 3, 4, 5, 6, 7, 8, 16, 17, 32, 64, 65}, overMaxDepths...) {
 		effMax := DefaultMaxRecDepth
 		if maxD > 0 {
 			effMax = min(maxD, MaxRecDepth)
@@ -3547,8 +3552,8 @@ func TestParameterizedMaxRecDepthModels(t *testing.T) {
 		if arm, ok := SelectWeightedChoiceArm([]uint32{0, 2, 7, 0}, 5, DefaultMaxRecDepth, func(i int) bool { return i == 2 }, drawFn); !ok || arm != 2 {
 			t.Fatalf("SelectWeightedChoiceArm(single allowed non-firstPos) = (%d, %v), want (2, true)", arm, ok)
 		}
-		if arm, ok := SelectWeightedChoiceArm([]uint32{0, 2, 99999}, 16, 0, nil, drawFn); !ok || arm != 1 {
-			t.Fatalf("SelectWeightedChoiceArm(forced recDepth=16, maxRecDepth=0) = (%d, %v), want (1, true)", arm, ok)
+		if arm, ok := SelectWeightedChoiceArm([]uint32{0, 2, 99999}, DefaultMaxRecDepth, 0, nil, drawFn); !ok || arm != 1 {
+			t.Fatalf("SelectWeightedChoiceArm(forced recDepth=17, maxRecDepth=0) = (%d, %v), want (1, true)", arm, ok)
 		}
 	}
 
