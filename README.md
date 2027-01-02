@@ -4,197 +4,105 @@
 [![CI](https://github.com/greatliontech/assay/actions/workflows/ci.yaml/badge.svg)](https://github.com/greatliontech/assay/actions/workflows/ci.yaml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-`assay` provides zero-dependency property-based testing, exact finite domain exhaustion, integrated counterexample shrinking, native Go fuzzing integration, and typed model-based state-machine testing for Go. Companion package `github.com/greatliontech/assay/law` layers reusable comparison seams and property constructors for codecs, differential oracles, algebraic laws, and paired single-fault negative attribution on top of `assay`.
+`assay` is a zero-dependency Go testing library for property-based testing, exact finite truth-table exhaustion, automatic counterexample shrinking, native `go test -fuzz` bridging, and model-based state-machine tests. Companion package `github.com/greatliontech/assay/law` provides ready-to-run checks for wire codecs, reference oracles, sort/merge laws, and single-fault error validation.
 
 > [!WARNING]
 > `assay` is in active pre-v1 (`v0.x`) development. Exported APIs and replay token internals may change between `v0.x` minor releases before `v1.0.0`.
 
-## Core Capabilities
-
-- **Zero external dependencies (`Go 1.25+`)**: Pure Go standard library across `assay` and `assay/law`, with no `init` functions and no cross-test persistent global state.
-- **Integrated structural and coupled counterexample shrinking**: Shrinks scalars, Unicode strings, byte slices, collections, recursive structures, and state-machine traces directly over the recorded choice hierarchy while preserving failure verdict identity and relationships across dependent draws.
-- **Deterministic seeding by default with opt-in exploration**: Derives a stable seed from test and caller identity on every `go test` run, with opt-in randomized exploration via `ASSAY_SEED=random` and explicit seed pinning via `WithSeed` or `ASSAY_SEED=<uint64>`.
-- **Exact finite exhaustion (`MustExhaust`)**: Explores an entire finite choice space without replacement over a path-compressed choice tree and fails if the space exceeds the caller's bound or yields zero non-discarded checks.
-- **Targeted score maximization and Swarm subset masking**: Guides search toward higher non-`NaN` objective scores via `T.Target` and varies active branch and operation subsets per trial via `WithSwarm`.
-- **Native `testing.F` fuzzing bridge (`MakeFuzz`)**: Adapts any `func(*assay.T)` property into a deterministic `func(*testing.T, []byte)` fuzz target for `go test -fuzz`.
-- **Typed model-isolated state-machine testing (`NewDriver`)**: Constructs immutable state-machine drivers over `Op`, `OpOut`, `OpIn`, and `OpInOut` (with `WithRequireOpsReached` operation-coverage enforcement) where executors and `WithInvariant` checks never receive access to the mutable model pointer `*M`.
-- **Reusable codec, bijection, differential, algebraic, and single-fault law kits (`assay/law`)**: Verifies complete-frame and prefix-delimited codecs, typed in-memory domain bijections (`BijectionRoundTrip`, `BijectionCanonical`, `Bijection.Inverse`), draw-locked trial-scoped implementation-versus-reference equivalence (`Differential`, `DifferentialErr`, `Pure`, `Pure2`, `PureErr`), total orders, algebraic identities, and paired single-fault negative attribution (`Fault`, `PureFault`, `PureFaultFn`, `SingleFault`, `ErrTarget`, `TargetAs`, `ErrAs`, `AllDiff`).
-- **`testing/synctest` bubble compatibility**: Performs zero ambient wall-clock reads and zero unsolicited filesystem reads, executing deterministically inside `testing/synctest` bubbles.
-
 ## Installation
 
-Requires `Go 1.25` or newer:
+Requires Go 1.25 or newer:
 
 ```sh
 go get github.com/greatliontech/assay
 ```
 
-## Quick Start
+## First Test and Shrinking
 
-Run any property inside a standard `func Test...(t *testing.T)` function with `assay.Check`:
+Write a standard `Test...` function, pass `t` to `assay.Check`, and draw inputs inside `func(at *assay.T)`. You do not write custom shrinkers:
 
 ```go
-package sliceutil_test
+package netutil_test
 
 import (
-	"slices"
+	"errors"
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/greatliontech/assay"
 )
 
-func TestDoubleReverse(t *testing.T) {
-	assay.Check(t, func(t *assay.T) {
-		xs := assay.Slice(assay.Range(-1000, 1000), 0, 32).Draw(t, "xs")
-		t.Classify("empty", len(xs) == 0)
-		t.Classify("non_empty", len(xs) > 0)
-
-		got := slices.Clone(xs)
-		slices.Reverse(got)
-		slices.Reverse(got)
-		if !slices.Equal(got, xs) {
-			t.Fatalf("double reverse changed %v to %v", xs, got)
-		}
-	}, assay.RequireReached("empty", "non_empty"))
-}
-```
-
-When a property fails, `assay.Check` verifies determinism, shrinks to a minimal counterexample sharing the initial failure verdict, formats top-level drawn values, and prints a copy-pasteable `ASSAY_REPLAY` command including the tested package's import path so it runs verbatim from any directory in a multi-package module:
-
-```sh
-ASSAY_REPLAY="assay1:..." go test github.com/acme/sliceutil -run '^TestDoubleReverse$'
-```
-
-Each `assay.Check` or `assay.AssertShrinks` call owns one `t.Name()` target scope for deterministic seed derivation and `ASSAY_REPLAY` target verification. Calling `assay.Check` or `assay.AssertShrinks` more than once on the same live `*testing.T` panics immediately with guidance to wrap each property call in its own `t.Run` subtest. Inside each trial, `*assay.T` provides isolated per-trial `t.TempDir()`, `t.Context()`, and `t.Cleanup()` lifecycle methods alongside `t.TestingTB()` for bridging helpers accepting `testing.TB`.
-
-## Guides and Recipes
-
-### Generators, Combinators, and Compile-Time Options
-
-`*assay.Gen[V]` values are immutable and safe for concurrent reuse across goroutines:
-
-- **Primitives**: `Bool`, `Chance`, `Int`, `Range`, `Frac` (`Fraction.Index`), `Float`, `FloatRange`, `Bytes` (`ByteAlphabet`, `ByteRange`), `Rune`, and `String` (`UTF8`, `AdversarialUTF8`, `ASCII`, `Alphabet`, `RuneRange`, `RuneTable`).
-- **Collections**: `Slice`, prefix-dependent `DepSlice`, `UniqueSlice`, `UniqueSliceBy`, `MapOf`, `Perm`, `PermSlice`, and order-preserving `Subslice`.
-- **Composition, recursion, and formatting**: `Just`, `Sample`, `OneOf`, `Weighted` with `Alt` (`WeightedAlt.Pinned`), `Map`, `Custom`, self-referential `Recursive` (`WithMaxDepth`, `WithWeights`) and lazy `Deferred` (`WithMaxDepth`, bounding recursive expansions along any root-to-leaf path from `1` to `64`, default `16`, plus the terminal base leaf), mode-sound `Gen.Filter`, and cycle-safe pointer-dereferencing `FormatValue`.
-- **Compile-time sealed option subtyping**: Shared option constructors implement only the sealed interfaces where they apply. For example, `Uniform()` is accepted by `Int`, `Range`, and `FloatRange`, `WithSubnormal()` is accepted by `Float` and `FloatRange`, `WithNaN()` and `WithInf()` are accepted only by `Float`, length distributions (`SmallLen`, `BoundaryLen`, `UniformLen`) apply across `Bytes`, `String`, collection constructors, and `NewDriver`, rune alphabets (`UTF8`, `AdversarialUTF8`, `ASCII`, `Alphabet`, `RuneRange`, `RuneTable`) apply to `Rune` and `String`, `WithMaxDepth` applies to `Deferred` and `Recursive`, `WithWeights` applies only to `Recursive`, `WithRequireOpsReached()` applies to `NewDriver`, `WithMinChecks` and `WithMaxChecks` apply to `Check`, and `WithSwarm()` applies to `Check`, `AssertShrinks`, and `NewDriver`.
-
-```go
-package catalog_test
-
-import (
-	"testing"
-
-	"github.com/greatliontech/assay"
-)
-
-type account struct {
-	id   int
-	name string
+func splitHostPort(addr string) (string, int, error) {
+	idx := strings.LastIndexByte(addr, ':')
+	if idx <= 0 {
+		return "", 0, errors.New("missing port")
+	}
+	host := strings.TrimSuffix(strings.TrimPrefix(addr[:idx], "["), "]")
+	port, err := strconv.Atoi(addr[idx+1:])
+	return host, port, err
 }
 
-type expr struct {
-	lit      int
-	children []expr
-}
-
-func TestGeneratorsAndCombinators(t *testing.T) {
-	accountGen := assay.Custom(func(t *assay.T) account {
-		return account{
-			id:   assay.Range(1, 1000, assay.ShrinkTo(1), assay.Uniform()).Draw(t, "id"),
-			name: assay.String(1, 16, assay.RuneRange('a', 'z'), assay.SmallLen()).Draw(t, "name"),
-		}
+func TestSplitHostPort(t *testing.T) {
+	ipv4Gen := assay.Map(assay.Range(1, 254), func(n int) string {
+		return fmt.Sprintf("192.0.2.%d", n)
 	})
+	hostGen := assay.OneOf(ipv4Gen, assay.Sample("::", "::1", "2001:db8::1"))
 
-	// Separate the base leaf generator from the self-referential step callback
-	// so every node shares one recursive identity for subtree-lifting shrinking
-	// and allows up to 4 recursive container expansions before terminating via
-	// the base leaf generator at WithMaxDepth(4).
-	exprGen := assay.Recursive(
-		assay.Map(assay.Range(0, 10), func(v int) expr {
-			return expr{lit: v}
-		}),
-		func(self *assay.Gen[expr]) *assay.Gen[expr] {
-			return assay.Map(assay.Slice(self, 1, 2), func(ch []expr) expr {
-				return expr{children: ch}
-			})
-		},
-		assay.WithWeights(1, 2),
-		assay.WithMaxDepth(4),
-	)
+	assay.Check(t, func(at *assay.T) {
+		host := hostGen.Draw(at, "host")
+		port := assay.Range(1, 65535).Draw(at, "port")
+		at.Classify("ipv6", strings.Contains(host, ":"))
 
-	evenGen := assay.Int[int32]().Filter(func(n int32) bool {
-		return n%2 == 0
-	})
-
-	roles := []string{"viewer", "editor", "admin"}
-
-	assay.Check(t, func(t *assay.T) {
-		enabled := assay.Bool().Draw(t, "enabled")
-		sampled := assay.Chance(0.25).Draw(t, "sampled")
-		even := evenGen.Draw(t, "even")
-		ratio := assay.Frac().Draw(t, "ratio")
-		anyFloat := assay.Float[float64](assay.WithSubnormal(), assay.WithInf(), assay.WithNaN()).Draw(t, "any_float")
-		unitFloat := assay.FloatRange(-1.0, 1.0, assay.WithSubnormal(), assay.Uniform()).Draw(t, "unit_float")
-		token := assay.Bytes(1, 16, assay.ByteRange('a', 'z'), assay.BoundaryLen()).Draw(t, "token")
-		delim := assay.Rune(assay.ASCII()).Draw(t, "delim")
-		label := assay.String(0, 24, assay.AdversarialUTF8(), assay.UniformLen()).Draw(t, "label")
-
-		increasing := assay.DepSlice(func(t *assay.T, prefix []int) int {
-			base := 0
-			if len(prefix) > 0 {
-				base = prefix[len(prefix)-1] + 1
-			}
-			return assay.Range(base, base+10).Draw(t, "next")
-		}, 1, 5).Draw(t, "increasing")
-
-		uniqueIDs := assay.UniqueSlice(assay.Range(1, 50), 1, 5).Draw(t, "unique_ids")
-		t.Target("unique_ids", float64(len(uniqueIDs)))
-
-		accounts := assay.UniqueSliceBy(accountGen, 0, 4, func(a account) int {
-			return a.id
-		}).Draw(t, "accounts")
-		tags := assay.MapOf(assay.String(1, 8, assay.ASCII()), assay.Range(0, 9), 0, 4).Draw(t, "tags")
-		orderedRoles := assay.Perm(roles).Draw(t, "ordered_roles")
-		rankedRoles := assay.PermSlice(roles, 1, 2).Draw(t, "ranked_roles")
-		chosenRoles := assay.Subslice(roles, 1, len(roles)).Draw(t, "chosen_roles")
-		tier := assay.OneOf(assay.Just("free"), assay.Sample("pro", "enterprise")).Draw(t, "tier")
-		tree := exprGen.Draw(t, "tree")
-
-		pick := roles[ratio.Index(len(roles))]
-		if pick == "" || tier == "" || len(token) == 0 || len(orderedRoles) != len(roles) || len(rankedRoles) == 0 || len(chosenRoles) == 0 {
-			t.Fatalf("unexpected empty selection")
+		joined := net.JoinHostPort(host, strconv.Itoa(port))
+		gotHost, gotPort, err := splitHostPort(joined)
+		if err != nil || gotHost != host || gotPort != port {
+			at.Fatalf("splitHostPort(%q) = (%q, %d, %v)", joined, gotHost, gotPort, err)
 		}
-		if even%2 != 0 || unitFloat < -1.0 || unitFloat > 1.0 || len(increasing) == 0 || len(uniqueIDs) == 0 {
-			t.Fatalf("domain violation: enabled=%v sampled=%v float=%v delim=%q label=%q accounts=%s tags=%s tree=%s",
-				enabled, sampled, anyFloat, delim, label,
-				assay.FormatValue(accounts), assay.FormatValue(tags), assay.FormatValue(tree))
-		}
-	}, assay.WithMaxChecks(200))
+	}, assay.RequireReached("ipv6"))
 }
 ```
 
-### Exact Finite Exhaustion
+If `splitHostPort` naively splits on the first colon with `strings.Cut(addr, ":")`, `assay.Check` verifies that the failure is deterministic, shrinks the inputs to the smallest failing IPv6 host and port, and prints a self-contained replay command with zero failfiles written to disk:
 
-Pass `assay.MustExhaust(maxCases)` to explore every reachable path in a finite domain without replacement. `Check` fails if the space is still unexhausted after `maxCases` executed trials or if every path discards:
+```text
+assay: property failed (failed on check #3, shrunk in 9 trials, seed=10847529018471029384) at hostport_test.go:38
+  failure: splitHostPort("[::]:1") = ("", 0, strconv.Atoi: parsing ":]:1": invalid syntax)
+  draw host = "::"
+  draw port = 1
+  reproduce: ASSAY_REPLAY="assay1:..." go test example.com/netutil -run '^TestSplitHostPort$'
+```
+
+## Two Ground Rules
+
+1. **`t *testing.T` outside, `at *assay.T` inside**: Inside `func(at *assay.T)`, always report failures and allocate resources on `at` (`at.Fatalf`, `at.TempDir()`, `at.Context()`, `at.Cleanup(...)`, and `at.TestingTB()` for helpers expecting `testing.TB`). Never call outer `t` methods from inside a trial.
+2. **One `assay.Check` per `t.Name()`**: Each `assay.Check` call claims its `*testing.T` scope so deterministic seeds and `ASSAY_REPLAY` tokens map to one unambiguous property. Wrap multiple checks in `t.Run` subtests.
+
+## Four Ways to Test
+
+### 1. Exact Finite Truth Tables (`assay.MustExhaust`)
+
+Check every combination of a small finite input space without nested loops ([guide](docs/mental-model.md#choosing-an-execution-mode)):
 
 ```go
-package access_test
+func canWrite(role string, archived, override bool) bool {
+	if role == "owner" {
+		return !archived || override
+	}
+	return role == "editor" && !archived
+}
 
-import (
-	"testing"
+func TestCanWriteExhaustive(t *testing.T) {
+	stats := assay.Check(t, func(at *assay.T) {
+		role := assay.Sample("viewer", "editor", "owner").Draw(at, "role")
+		archived := assay.Bool().Draw(at, "archived")
+		override := assay.Bool().Draw(at, "override")
 
-	"github.com/greatliontech/assay"
-)
-
-func TestAccessMatrixExhaustive(t *testing.T) {
-	stats := assay.Check(t, func(t *assay.T) {
-		role := assay.Sample("viewer", "editor", "owner").Draw(t, "role")
-		archived := assay.Bool().Draw(t, "archived")
-		override := assay.Bool().Draw(t, "override")
-
-		writable := (role == "editor" && !archived) || (role == "owner" && (!archived || override))
-		if archived && role == "editor" && writable {
-			t.Fatalf("archived document must not be writable by editor")
+		got := canWrite(role, archived, override)
+		if archived && (got != (role == "owner" && override)) {
+			at.Fatalf("canWrite(%q, archived=true, override=%v) = %v", role, override, got)
 		}
 	}, assay.MustExhaust(32))
 
@@ -204,387 +112,158 @@ func TestAccessMatrixExhaustive(t *testing.T) {
 }
 ```
 
-### Model-Based State Machines
+### 2. Codecs, Oracles, and Error Validation (`assay/law`)
 
-`assay.NewDriver` verifies stateful systems against a pure reference model `M` using typed operations (`Op`, `OpOut`, `OpIn`, `OpInOut`) and post-step invariants (`WithInvariant`). Model transitions compute independent value expectations or snapshots before execution, and SUT executors and invariant callbacks never receive `*M` in their lexical signatures. Modifiers `.Weight`, `.Pre`, and `.Format` return a new immutable operation identity, so bind modified operations before passing them to `NewDriver` and constructing `.Call` steps:
+Test wire framing and validation error paths with reusable `func(*assay.T)` laws ([guide](docs/laws.md)):
 
 ```go
-package kv_test
-
-import (
-	"testing"
-
-	"github.com/greatliontech/assay"
+var (
+	errEmptyHost = errors.New("empty host")
+	errBadPort   = errors.New("port out of range")
 )
 
-type kvStore struct {
-	entries map[string]int
+type endpoint struct {
+	host string
+	port int
 }
 
-type putInput struct {
-	key string
-	val int
+func validateEndpoint(ep endpoint) error {
+	if ep.host == "" {
+		return errEmptyHost
+	}
+	if ep.port < 1 || ep.port > 65535 {
+		return errBadPort
+	}
+	return nil
 }
 
-func buildKVDriver() (
-	*assay.Driver[map[string]int, *kvStore],
-	*assay.InputOp[map[string]int, *kvStore, putInput],
-	*assay.InputOp[map[string]int, *kvStore, string],
-	*assay.UnitOp[map[string]int, *kvStore],
-	*assay.UnitOp[map[string]int, *kvStore],
-) {
-	keyGen := assay.String(1, 4, assay.Alphabet("abcd"))
-
-	putOp := assay.OpInOut(
-		"Put",
-		func(*map[string]int) *assay.Gen[putInput] {
-			return assay.Custom(func(t *assay.T) putInput {
-				return putInput{
-					key: keyGen.Draw(t, "key"),
-					val: assay.Range(1, 100).Draw(t, "val"),
-				}
-			})
-		},
-		func(m *map[string]int, in putInput) bool {
-			_, existed := (*m)[in.key]
-			(*m)[in.key] = in.val
-			return existed
-		},
-		func(t *assay.T, s *kvStore, in putInput, wantExisted bool) {
-			_, gotExisted := s.entries[in.key]
-			s.entries[in.key] = in.val
-			if gotExisted != wantExisted {
-				t.Fatalf("Put(%q) existed=%v, want %v", in.key, gotExisted, wantExisted)
+func TestCodecAndValidationLaws(t *testing.T) {
+	u32Codec := law.Codec[uint32]{
+		Encode: func(v uint32) ([]byte, error) { return binary.BigEndian.AppendUint32(nil, v), nil },
+		Decode: func(b []byte) (uint32, error) {
+			if len(b) != 4 {
+				return 0, errors.New("bad frame length")
 			}
+			return binary.BigEndian.Uint32(b), nil
 		},
-	).Weight(4)
-
-	delOp := assay.OpIn(
-		"Delete",
-		func(*map[string]int) *assay.Gen[string] { return keyGen },
-		func(m *map[string]int, key string) { delete(*m, key) },
-		func(_ *assay.T, s *kvStore, key string) { delete(s.entries, key) },
-	).Weight(2)
-
-	lenOp := assay.OpOut(
-		"Len",
-		func(m *map[string]int) int { return len(*m) },
-		func(t *assay.T, s *kvStore, wantLen int) {
-			if len(s.entries) != wantLen {
-				t.Fatalf("Len() = %d, want %d", len(s.entries), wantLen)
-			}
-		},
-	)
-
-	resetOp := assay.Op(
-		"Reset",
-		func(m *map[string]int) { clear(*m) },
-		func(_ *assay.T, s *kvStore) { clear(s.entries) },
-	).Pre(func(m *map[string]int) bool { return len(*m) > 0 })
-
-	drv := assay.NewDriver(
-		[]assay.Operation[map[string]int, *kvStore]{putOp, delOp, lenOp, resetOp},
-		assay.WithSteps(1, 20),
-		assay.WithSwarm(),
-		assay.WithRequireOpsReached(),
-	)
-	drv = assay.WithInvariant(
-		drv,
-		func(m *map[string]int) int { return len(*m) },
-		func(t *assay.T, s *kvStore, wantLen int) {
-			if len(s.entries) != wantLen {
-				t.Fatalf("entry count = %d, want %d", len(s.entries), wantLen)
-			}
-		},
-	)
-	return drv, putOp, delOp, lenOp, resetOp
-}
-
-func TestKVStoreStateMachine(t *testing.T) {
-	drv, putOp, delOp, lenOp, resetOp := buildKVDriver()
-	newModel := func() map[string]int { return make(map[string]int) }
-	newSUT := func(*assay.T) *kvStore { return &kvStore{entries: make(map[string]int)} }
-
-	// 1. Inline property execution across generated operation sequences.
-	t.Run("Property", func(t *testing.T) {
-		assay.Check(t, drv.Property(newModel, newSUT))
+	}
+	t.Run("RoundTrip", func(t *testing.T) {
+		assay.Check(t, law.RoundTrip(assay.Int[uint32](), u32Codec, law.Equal[uint32]()))
 	})
 
-	// 2. Pre-evaluated plans for custom setup or step-by-step orchestration.
-	t.Run("GenPlan", func(t *testing.T) {
-		planGen := drv.GenPlan(newModel)
-		assay.Check(t, func(t *assay.T) {
-			plan := planGen.Draw(t, "plan")
-			plan.Run(t, newSUT(t))
-		})
+	epGen := assay.Custom(func(at *assay.T) endpoint {
+		return endpoint{
+			host: assay.String(1, 12, assay.RuneRange('a', 'z')).Draw(at, "host"),
+			port: assay.Range(1, 65535).Draw(at, "port"),
+		}
 	})
-
-	// 3. Deterministic zero-draw regression replay via typed .Call(...) values.
-	t.Run("Replay", func(t *testing.T) {
-		m := newModel()
-		sut := &kvStore{entries: make(map[string]int)}
-		drv.Replay(t, &m, sut,
-			putOp.Call(putInput{key: "a", val: 7}),
-			lenOp.Call(),
-			delOp.Call("b"),
-			resetOp.Call(),
-		)
+	t.Run("ValidateEndpoint", func(t *testing.T) {
+		assay.Check(t, law.SingleFault(epGen, law.Pure(validateEndpoint), nil, law.ErrTarget(),
+			[]law.Fault[endpoint, error]{
+				law.PureFault("empty-host", errEmptyHost, func(ep endpoint) endpoint {
+					ep.host = ""
+					return ep
+				}),
+				law.PureFault("zero-port", errBadPort, func(ep endpoint) endpoint {
+					ep.port = 0
+					return ep
+				}),
+			},
+		))
 	})
 }
 ```
 
-### Native Go Fuzzing Bridge
+### 3. Stateful Systems (`assay.NewDriver`)
 
-`assay.MakeFuzz` turns any `func(*assay.T)` property into a `func(*testing.T, []byte)` target for `testing.F`:
+Drive a real stateful type alongside a small Go map or struct model ([guide](docs/state-machines.md)):
 
 ```go
-package netutil_test
+type kvStore struct{ data map[string]string }
+type putArgs struct{ key, val string }
 
-import (
-	"fmt"
-	"strings"
-	"testing"
+func TestKVStoreDriver(t *testing.T) {
+	keyGen := assay.Sample("a", "b", "c")
+	putOp := assay.OpIn("Put",
+		func(*map[string]string) *assay.Gen[putArgs] {
+			return assay.Custom(func(at *assay.T) putArgs {
+				return putArgs{
+					key: keyGen.Draw(at, "key"),
+					val: assay.String(1, 6, assay.RuneRange('a', 'z')).Draw(at, "val"),
+				}
+			})
+		},
+		func(m *map[string]string, in putArgs) { (*m)[in.key] = in.val },
+		func(_ *assay.T, s *kvStore, in putArgs) { s.data[in.key] = in.val },
+	)
+	getOp := assay.OpInOut("Get",
+		func(*map[string]string) *assay.Gen[string] { return keyGen },
+		func(m *map[string]string, key string) string { return (*m)[key] },
+		func(at *assay.T, s *kvStore, key, want string) {
+			if s.data[key] != want {
+				at.Fatalf("Get(%q) = %q, want %q", key, s.data[key], want)
+			}
+		},
+	)
 
-	"github.com/greatliontech/assay"
-)
+	drv := assay.NewDriver([]assay.Operation[map[string]string, *kvStore]{putOp, getOp})
+	assay.Check(t, drv.Property(
+		func() map[string]string { return make(map[string]string) },
+		func(*assay.T) *kvStore { return &kvStore{data: make(map[string]string)} },
+	))
+}
+```
 
+### 4. Native Go Fuzzing (`assay.MakeFuzz`)
+
+Reuse any `func(at *assay.T)` property directly as a `testing.F` fuzz target ([guide](docs/mental-model.md#choosing-an-execution-mode)):
+
+```go
 func FuzzSplitHostPort(f *testing.F) {
 	f.Add([]byte("seed"))
-	f.Fuzz(assay.MakeFuzz(func(t *assay.T) {
-		host := assay.String(1, 16, assay.Alphabet("abc123.-")).Draw(t, "host")
-		port := assay.Range(1, 65535).Draw(t, "port")
-
-		joined := fmt.Sprintf("%s:%d", host, port)
-		gotHost, gotPort, ok := strings.Cut(joined, ":")
-		if !ok || gotHost != host || gotPort == "" {
-			t.Fatalf("unexpected cut on %q", joined)
+	f.Fuzz(assay.MakeFuzz(func(at *assay.T) {
+		host := assay.String(1, 16, assay.Alphabet("abc123.-")).Draw(at, "host")
+		port := assay.Range(1, 65535).Draw(at, "port")
+		joined := net.JoinHostPort(host, strconv.Itoa(port))
+		gotHost, gotPort, err := splitHostPort(joined)
+		if err != nil || gotHost != host || gotPort != port {
+			at.Fatalf("splitHostPort(%q) = (%q, %d, %v)", joined, gotHost, gotPort, err)
 		}
 	}))
 }
 ```
 
-### Codec, Bijection, Differential, Algebraic, and Single-Fault Laws
+## Running in Development and CI
 
-Companion package `github.com/greatliontech/assay/law` provides ready-to-run `func(*assay.T)` properties backed by typed `Diff` (`ErrDiff = Diff[error]`, `SliceDiff`, `MapsEqual`, `MapDiff`, `AllDiff`, `ErrIs`, `ErrTarget`, `TargetAs`, `ErrAs`) comparison seams. It covers byte codecs, typed in-memory bijections (`BijectionRoundTrip`, `BijectionCanonical`, `Bijection.Inverse`), single-return and error-returning differential equivalence (`Differential`, `DifferentialErr`), order and algebraic identities, and paired single-fault negative attribution (`Fault`, `PureFault`, `PureFaultFn`, `SingleFault`, which automatically requires every declared fault arm to be reached via pre-draw `(*assay.T).RequireReached` and biases search 32:1 toward unreached arms via `(*assay.T).HasReached`, so expensive evaluators can group arms into one table or size `assay.WithChecks` modestly above `len(faults)`). Evaluator and operator callbacks receive the draw-locked trial-scoped `*assay.T` inside `(*assay.T).WithoutDraws` for `TempDir`, `Context`, `Cleanup`, and `TestingTB` lifecycle access, while `law.Pure`, `law.Pure2`, and `law.PureErr` adapt stateless functions with full type inference. No function in `assay/law` accepts `*testing.T` or creates `t.Run` subtests internally, so wrap each `assay.Check` call in its own `t.Run` subtest when grouping multiple laws in one test:
-
-```go
-package wire_test
-
-import (
-	"encoding/binary"
-	"errors"
-	"fmt"
-	"strconv"
-	"testing"
-
-	"github.com/greatliontech/assay"
-	"github.com/greatliontech/assay/law"
-)
-
-var (
-	errEmptyHost   = errors.New("empty host")
-	errInvalidPort = errors.New("invalid port")
-	errNegative    = errors.New("negative input")
-)
-
-type endpointError struct {
-	kind error
-	host string
-	port int
-}
-
-func (e *endpointError) Error() string {
-	return fmt.Sprintf("host %s (port %d): %v", e.host, e.port, e.kind)
-}
-
-func (e *endpointError) Unwrap() error {
-	return e.kind
-}
-
-func TestCodecDifferentialAndAlgebraicLaws(t *testing.T) {
-	u32Gen := assay.Int[uint32]()
-	u32Codec := law.Codec[uint32]{
-		Encode: func(v uint32) ([]byte, error) {
-			return binary.BigEndian.AppendUint32(nil, v), nil
-		},
-		Decode: func(b []byte) (uint32, error) {
-			if len(b) != 4 {
-				return 0, errors.New("invalid uint32 frame length")
-			}
-			return binary.BigEndian.Uint32(b), nil
-		},
-	}
-	for _, tc := range []struct {
-		name string
-		prop func(*assay.T)
-	}{
-		{"RoundTrip", law.RoundTrip(u32Gen, u32Codec, law.Equal[uint32]())},
-		{"Canonical", law.Canonical(u32Gen, u32Codec)},
-		{"TrailingGarbage", law.TrailingGarbageRefused(u32Gen, u32Codec)},
-		{"Truncated", law.TruncatedRefused(u32Gen, u32Codec)},
-		{"DecodeNoPanic", law.DecodeNoPanic(u32Gen, u32Codec)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			assay.Check(t, tc.prop)
-		})
-	}
-
-	decimalBijection := law.Bijection[int, string]{
-		Forward: func(n int) (string, error) {
-			if n < 0 || n > 99 {
-				return "", errors.New("index out of bounds")
-			}
-			return strconv.Itoa(n), nil
-		},
-		Reverse: func(s string) (int, error) {
-			if s == "" || (len(s) > 1 && s[0] == '0') {
-				return 0, errors.New("non-canonical decimal")
-			}
-			for i := range len(s) {
-				if s[i] < '0' || s[i] > '9' {
-					return 0, errors.New("non-digit rune")
-				}
-			}
-			n, err := strconv.Atoi(s)
-			if err != nil || n < 0 || n > 99 {
-				return 0, errors.New("decimal out of bounds")
-			}
-			return n, nil
-		},
-	}
-	t.Run("BijectionCanonical", func(t *testing.T) {
-		probeGen := assay.OneOf(
-			assay.String(0, 4, assay.Alphabet("0123456789+")),
-			assay.Just("07"),
-		)
-		assay.Check(t, law.BijectionCanonical(
-			assay.Range(0, 99),
-			probeGen,
-			decimalBijection,
-			law.Equal[int](),
-			law.Equal[string](),
-		))
-	})
-
-	fastIsqrt := func(n int) (int, error) {
-		if n < 0 {
-			return 0, fmt.Errorf("isqrt(%d): %w", n, errNegative)
-		}
-		if n < 2 {
-			return n, nil
-		}
-		lo, hi := 1, n/2
-		for lo < hi {
-			mid := lo + (hi-lo+1)/2
-			if mid <= n/mid {
-				lo = mid
-			} else {
-				hi = mid - 1
-			}
-		}
-		return lo, nil
-	}
-	refIsqrt := func(n int) (int, error) {
-		if n < 0 {
-			return 0, errNegative
-		}
-		r := 0
-		for r+1 <= n/(r+1) {
-			r++
-		}
-		return r, nil
-	}
-	t.Run("DifferentialErr", func(t *testing.T) {
-		assay.Check(t, law.DifferentialErr(
-			assay.Range(-20, 1000),
-			law.PureErr(fastIsqrt),
-			law.PureErr(refIsqrt),
-			law.Equal[int](),
-			law.ErrIs(errNegative),
-		))
-	})
-
-	t.Run("SingleFault", func(t *testing.T) {
-		type endpoint struct {
-			host string
-			port int
-		}
-		validateEndpoint := func(ep endpoint) error {
-			if ep.host == "" {
-				return errEmptyHost
-			}
-			if ep.port < 1 || ep.port > 65535 {
-				return &endpointError{kind: errInvalidPort, host: ep.host, port: ep.port}
-			}
-			return nil
-		}
-		endpointGen := assay.Custom(func(t *assay.T) endpoint {
-			return endpoint{
-				host: assay.String(1, 12, assay.RuneRange('a', 'z')).Draw(t, "host"),
-				port: assay.Range(1, 65535).Draw(t, "port"),
-			}
-		})
-		endpointDiff := func(got, want *endpointError) string {
-			if *got == *want {
-				return ""
-			}
-			return fmt.Sprintf("got %+v, want %+v", *got, *want)
-		}
-
-		assay.Check(
-			t,
-			law.SingleFault(
-				endpointGen,
-				law.Pure(validateEndpoint),
-				nil,
-				law.ErrTarget(),
-				[]law.Fault[endpoint, error]{
-					law.PureFault("empty-host", errEmptyHost, func(ep endpoint) endpoint {
-						ep.host = ""
-						return ep
-					}),
-					law.PureFaultFn(
-						"negated-port",
-						func(ep endpoint) endpoint {
-							ep.port = -ep.port
-							return ep
-						},
-						func(base, faulted endpoint) error {
-							return errors.Join(
-								errInvalidPort,
-								law.TargetAs(&endpointError{kind: errInvalidPort, host: base.host, port: faulted.port}, endpointDiff),
-							)
-						},
-					).When(func(ep endpoint) bool {
-						return ep.port > 0
-					}),
-				},
-			),
-			assay.WithChecks(20),
-			assay.WithSwarm(),
-		)
-	})
-}
+```sh
+go test ./...                                                          # Deterministic derived seed
+ASSAY_SEED=random go test -count=1 ./...                               # Randomized exploration (-count=1 skips test cache)
+ASSAY_CHECKS=500 go test -count=1 ./...                                # Deeper CI sweep
+ASSAY_REPLAY="assay1:..." go test example.com/netutil -run '^TestSplitHostPort$'
 ```
-
-## Environment Variables
-
-`assay` reads operator overrides from the environment via `os.LookupEnv` by default (or a custom lookup passed to `WithEnv`):
 
 | Variable | Accepted Values | Effect |
 | :--- | :--- | :--- |
-| `ASSAY_REPLAY` | `"assay1:..."` | Replays a single recorded counterexample or prefix token in `Check` |
-| `ASSAY_SEED` | Unsigned base-10 `uint64` or `"random"` | Overrides the default derived root seed when `WithSeed` is not set (pass `-count=1` as in `ASSAY_SEED=random go test -count=1 ./...` to bypass Go's test cache across repeated random-seed runs) |
-| `ASSAY_CHECKS` | Unsigned base-10 `int >= 1` | Overrides the target passing trial count in default search mode (default `100`) |
-| `ASSAY_SHRINK_TRIALS` | Unsigned base-10 `int >= 0` | Overrides the shrink candidate trial budget (`0` disables shrinking, default `2000`) |
-| `ASSAY_EAGER_REPRO` | `"0"` or `"1"` | Emits or suppresses per-trial `ASSAY_SEED` headers before each top-level trial |
-| `ASSAY_VERBOSE` | `"0"` or `"1"` | Logs completion summaries, label hit distributions, and Driver operation counts |
+| `ASSAY_REPLAY` | `"assay1:..."` | Replays one recorded counterexample or prefix token in `Check` |
+| `ASSAY_SEED` | Unsigned base-10 `uint64` or `"random"` | Overrides the derived root seed when `WithSeed` is not set |
+| `ASSAY_CHECKS` | Unsigned base-10 `int >= 1` | Overrides the target trial count in default search mode (default `100`) |
+| `ASSAY_SHRINK_TRIALS` | Unsigned base-10 `int >= 0` | Overrides the shrink candidate budget (`0` disables shrinking, default `2000`) |
+| `ASSAY_EAGER_REPRO` | `"0"` or `"1"` | Prints or suppresses per-trial `ASSAY_SEED` headers before each trial |
+| `ASSAY_VERBOSE` | `"0"` or `"1"` | Logs trial counts, label hit rates, shrink progress, and Driver operation stats |
 
-Code-level proof contracts (`MustExhaust`, `WithSeed`, `WithMinChecks`, `WithMaxChecks`, `RequireReached`, `RequireCoverage`, and `WithRequireOpsReached`) take precedence over environment overrides: `WithSeed` always wins over `ASSAY_SEED`, `MustExhaust` ignores `ASSAY_CHECKS` (and rejects `WithChecks`), `WithMaxChecks` caps `ASSAY_CHECKS` sweeps for expensive integration properties, and lowering `ASSAY_CHECKS` below `WithMinChecks` fails the run rather than weakening verification (`ASSAY_REPLAY` executes a single recorded trial and skips multi-trial checks). Malformed values for any set `ASSAY_*` variable fail immediately.
+Code-level proof and bound options take precedence over environment overrides: `WithSeed` overrides `ASSAY_SEED`, `MustExhaust` ignores `ASSAY_CHECKS`, `WithMaxChecks` caps `ASSAY_CHECKS` sweeps on slow integration tests, and lowering `ASSAY_CHECKS` below `WithMinChecks` fails loudly rather than silently weakening coverage. Malformed `ASSAY_*` values fail the test immediately.
 
-## Specifications
+## Documentation
 
-Canonical architecture and behavior specifications live in [docs/specs/README.md](docs/specs/README.md).
+| Guide | What it covers |
+| :--- | :--- |
+| [Core Concepts and Running Properties](docs/mental-model.md) | Execution modes, `t` vs `at` lifecycle, coverage gates, budgets, and debugging hard failures |
+| [Choosing and Composing Generators](docs/generators.md) | Scalars, `Frac`, UTF-8 strings, structs, finite subsets/permutations, and recursive trees |
+| [Reusable Laws and Error Validation](docs/laws.md) | `Diff` and `ErrDiff`, wire codecs, reference oracles, sort/merge laws, and `SingleFault` tables |
+| [Stateful Testing with NewDriver](docs/state-machines.md) | Model-isolated `Op*` constructors, invariants, `Replay` unit tests, and `GenPlan` interleaving |
+| [Technical Design and Internals](docs/architecture.md) | Choice-sequence IR, three-tier fixpoint shrinking, Patricia `ChoiceTree`, and the `assay1` wire format |
+| [Go Package Reference](https://pkg.go.dev/github.com/greatliontech/assay) | Exported API reference for `assay` and `assay/law` on `pkg.go.dev` |
+| [Formal Specifications](docs/specs/README.md) | Canonical specification contracts maintained for `assay` contributors |
 
 ## License
 

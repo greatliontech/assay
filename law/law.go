@@ -1364,7 +1364,7 @@ func TotalOrder[V any](gen *assay.Gen[V], cmp func(V, V) int, diff Diff[V]) func
 	}
 }
 
-// Idempotent returns a property verifying diff(fn(t, fn(t, x)), fn(t, x)) == ""
+// Idempotent returns a property verifying diff(fn(at, fn(at, x)), fn(at, x)) == ""
 // for values drawn from gen, executing fn inside [assay.T.WithoutDraws]. Use
 // [Pure] to adapt stateless callbacks. Idempotent panics if gen, fn, or diff is
 // nil.
@@ -1386,7 +1386,7 @@ func Idempotent[V any](gen *assay.Gen[V], fn func(*assay.T, V) V, diff Diff[V]) 
 	}
 }
 
-// Commutative returns a property verifying diff(op(t, a, b), op(t, b, a)) == ""
+// Commutative returns a property verifying diff(op(at, a, b), op(at, b, a)) == ""
 // for pairs drawn from gen, executing op inside [assay.T.WithoutDraws]. Use
 // [Pure2] to adapt stateless callbacks. Commutative panics if gen, op, or diff
 // is nil.
@@ -1411,7 +1411,7 @@ func Commutative[V, R any](gen *assay.Gen[V], op func(*assay.T, V, V) R, diff Di
 }
 
 // Associative returns a property verifying
-// diff(op(t, op(t, a, b), c), op(t, a, op(t, b, c))) == "" for triples drawn
+// diff(op(at, op(at, a, b), c), op(at, a, op(at, b, c))) == "" for triples drawn
 // from gen, executing op inside [assay.T.WithoutDraws]. Use [Pure2] to adapt
 // stateless callbacks. Associative panics if gen, op, or diff is nil.
 func Associative[V any](gen *assay.Gen[V], op func(*assay.T, V, V) V, diff Diff[V]) func(*assay.T) {
@@ -1436,10 +1436,10 @@ func Associative[V any](gen *assay.Gen[V], op func(*assay.T, V, V) V, diff Diff[
 }
 
 // JoinSemilattice returns a property verifying idempotence across all three
-// drawn elements a, b, and c (diff(join(t, u, u), u) == ""), commutativity
+// drawn elements a, b, and c (diff(join(at, u, u), u) == ""), commutativity
 // across all three drawn pairs (a, b), (b, c), and (a, c)
-// (diff(join(t, u, v), join(t, v, u)) == ""), and associativity
-// (diff(join(t, join(t, a, b), c), join(t, a, join(t, b, c))) == "") for
+// (diff(join(at, u, v), join(at, v, u)) == ""), and associativity
+// (diff(join(at, join(at, a, b), c), join(at, a, join(at, b, c))) == "") for
 // triples drawn from gen, executing join inside [assay.T.WithoutDraws]. Use
 // [Pure2] to adapt stateless callbacks. JoinSemilattice panics if gen, join, or
 // diff is nil.
@@ -1553,7 +1553,7 @@ func (f Fault[V, R]) Check(post func(base, faulted V, got R) string) Fault[V, R]
 // single-fault attribution for eval over baselines drawn from gen. Use [Pure]
 // to adapt stateless eval callbacks. Each trial registers every declared fault
 // Name via [assay.T.RequireReached] in the pre-draw prologue, evaluates eval
-// inside [assay.T.WithoutDraws] and requires diff(eval(t, v), clean) == "" on
+// inside [assay.T.WithoutDraws] and requires diff(eval(at, v), clean) == "" on
 // the baseline value, discards the trial via [assay.T.Discard] when no fault
 // satisfies Pre == nil || Pre(v), selects one eligible fault over fixed
 // full-slice arm indices biasing unreached arms 32:1 via [assay.T.HasReached]
@@ -1562,7 +1562,7 @@ func (f Fault[V, R]) Check(post func(base, faulted V, got R) string) Fault[V, R]
 // [assay.T.WithoutDraws] so fault mutations may draw parameters, records
 // [assay.T.Event] with the chosen fault Name, resolves the target outcome from Fault.Want or Fault.WantFn(v, faulted) inside
 // [assay.T.WithoutDraws] (failing immediately if diff(clean, want) == "" on a
-// dynamic Fault.WantFn target), evaluates got := eval(t, faulted) inside
+// dynamic Fault.WantFn target), evaluates got := eval(at, faulted) inside
 // [assay.T.WithoutDraws], and checks with distinct failure verdicts that
 // diff(got, want) == "" (reporting a clean-baseline match verdict whenever
 // diff(got, want) != "" and diff(got, clean) == "") and optional

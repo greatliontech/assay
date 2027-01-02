@@ -722,7 +722,10 @@ func TestVerdictIdentityInliningAndShrinkingModels(t *testing.T) {
 	}
 	spyP2C := newSpyTB(t, "TestPrefixToComplete")
 	runPrefixToComplete(spyP2C, WithEnv(nil))
-	msgP2C := spyP2C.requireFail(t, spyFailProperty, "bad-p2c=10", "ASSAY_REPLAY=")
+	msgP2C := spyP2C.requireFail(t, spyFailProperty, "failed on check #", "shrunk in ", ", seed=7)", "bad-p2c=10", "ASSAY_REPLAY=")
+	if strings.Contains(msgP2C, ";") {
+		t.Fatalf("non-replay failure rendered semicolon:\n%s", msgP2C)
+	}
 	tokP2CStr, ok := extractReplayToken(msgP2C)
 	if !ok {
 		t.Fatalf("missing replay token in %q", msgP2C)

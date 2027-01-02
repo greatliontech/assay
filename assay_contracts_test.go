@@ -15,6 +15,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -1177,6 +1178,7 @@ type moduleCorpusSnapshot struct {
 	nestedGoMods []string
 	license      string
 	readmeText   string
+	userDocs     map[string]string
 	specDocs     map[string]string
 	pkgs         map[string]*parsedPkgSnapshot
 }
@@ -1206,6 +1208,22 @@ func loadRealModuleCorpus(t *testing.T, rootDir string) *moduleCorpusSnapshot {
 	readmeBytes, err := os.ReadFile(filepath.Join(rootDir, "README.md"))
 	if err != nil {
 		t.Fatalf("read README.md: %v", err)
+	}
+	docsDir := filepath.Join(rootDir, "docs")
+	docEntries, err := os.ReadDir(docsDir)
+	if err != nil {
+		t.Fatalf("read docs: %v", err)
+	}
+	userDocs := make(map[string]string)
+	for _, de := range docEntries {
+		if de.IsDir() || !strings.HasSuffix(de.Name(), ".md") {
+			continue
+		}
+		db, derr := os.ReadFile(filepath.Join(docsDir, de.Name()))
+		if derr != nil {
+			t.Fatalf("read docs/%s: %v", de.Name(), derr)
+		}
+		userDocs[de.Name()] = string(db)
 	}
 	specsDir := filepath.Join(rootDir, "docs", "specs")
 	specEntries, err := os.ReadDir(specsDir)
@@ -1322,6 +1340,7 @@ func loadRealModuleCorpus(t *testing.T, rootDir string) *moduleCorpusSnapshot {
 		nestedGoMods: nestedGoMods,
 		license:      string(licBytes),
 		readmeText:   string(readmeBytes),
+		userDocs:     userDocs,
 		specDocs:     specDocs,
 		pkgs:         pkgs,
 	}
@@ -1355,6 +1374,7 @@ func cloneModuleCorpus(src *moduleCorpusSnapshot) *moduleCorpusSnapshot {
 		nestedGoMods: slices.Clone(src.nestedGoMods),
 		license:      src.license,
 		readmeText:   src.readmeText,
+		userDocs:     maps.Clone(src.userDocs),
 		specDocs:     maps.Clone(src.specDocs),
 		pkgs:         make(map[string]*parsedPkgSnapshot, len(src.pkgs)),
 	}
@@ -4642,7 +4662,7 @@ func auditModuleCorpus(stdImp types.Importer, corpus *moduleCorpusSnapshot) erro
 		"go/ast": true, "go/doc": true, "go/doc/comment": true,
 		"go/importer": true, "go/parser": true,
 		"go/token": true, "go/types": true, "io/fs": true,
-		"regexp": true, "testing/synctest": true,
+		"path": true, "regexp": true, "testing/synctest": true,
 	}
 
 	checkImportSet := func(pkgPath, phase string, imps, allowedMod []string) error {
@@ -6187,6 +6207,450 @@ func hasCanonicalSpecReqHeader(line string) bool {
 	return strings.Count(line, "REQ-") == 1
 }
 
+type indexedMarkdownDoc struct {
+	headings map[string]bool
+	rawDests []string
+}
+
+func trimMarkdownBlockIndent(line string) (string, bool) {
+	spaces := 0
+	for spaces < len(line) && line[spaces] == ' ' {
+		spaces++
+		if spaces > 3 {
+			return "", false
+		}
+	}
+	return line[spaces:], true
+}
+
+func stripMarkdownCodeSpans(s string) string {
+	if !strings.ContainsRune(s, '`') {
+		return s
+	}
+	var out strings.Builder
+	out.Grow(len(s))
+	i := 0
+	for i < len(s) {
+		if s[i] == '\\' && i+1 < len(s) {
+			out.WriteByte(s[i])
+			out.WriteByte(s[i+1])
+			i += 2
+			continue
+		}
+		if s[i] != '`' {
+			out.WriteByte(s[i])
+			i++
+			continue
+		}
+		tickLen := 0
+		for i+tickLen < len(s) && s[i+tickLen] == '`' {
+			tickLen++
+		}
+		j := i + tickLen
+		closeIdx := -1
+		for j < len(s) {
+			if s[j] != '`' {
+				j++
+				continue
+			}
+			run := 0
+			for j+run < len(s) && s[j+run] == '`' {
+				run++
+			}
+			if run == tickLen {
+				closeIdx = j
+				break
+			}
+			j += run
+		}
+		if closeIdx >= 0 {
+			out.WriteByte(' ')
+			i = closeIdx + tickLen
+			continue
+		}
+		for range tickLen {
+			out.WriteByte('`')
+		}
+		i += tickLen
+	}
+	return out.String()
+}
+
+func findMarkdownCloseBracket(s string, openBracket int) int {
+	depth := 1
+	j := openBracket + 1
+	for j < len(s) {
+		if s[j] == '\\' {
+			j += 2
+			continue
+		}
+		switch s[j] {
+		case '[':
+			depth++
+		case ']':
+			depth--
+			if depth == 0 {
+				return j
+			}
+		}
+		j++
+	}
+	return -1
+}
+
+func findMarkdownCloseParen(s string, openParen int) int {
+	depth := 1
+	inAngles := false
+	var quote byte
+	k := openParen + 1
+	for k < len(s) {
+		ch := s[k]
+		if ch == '\\' {
+			k += 2
+			continue
+		}
+		if quote != 0 {
+			if ch == quote {
+				quote = 0
+			}
+			k++
+			continue
+		}
+		if inAngles {
+			if ch == '>' {
+				inAngles = false
+			} else if ch == '\n' {
+				return -1
+			}
+			k++
+			continue
+		}
+		switch ch {
+		case '<':
+			if depth == 1 {
+				inAngles = true
+			}
+		case '"', '\'':
+			if depth == 1 && k > openParen+1 && (s[k-1] == ' ' || s[k-1] == '\t' || s[k-1] == '\n') {
+				quote = ch
+			}
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return k
+			}
+		}
+		k++
+	}
+	return -1
+}
+
+func collectInlineMarkdownLinkDests(s string, dests *[]string) {
+	i := 0
+	for i < len(s) {
+		if s[i] == '\\' {
+			i += 2
+			continue
+		}
+		if s[i] != '[' {
+			i++
+			continue
+		}
+		closeBracket := findMarkdownCloseBracket(s, i)
+		if closeBracket < 0 || closeBracket+1 >= len(s) || s[closeBracket+1] != '(' {
+			i++
+			continue
+		}
+		closeParen := findMarkdownCloseParen(s, closeBracket+1)
+		if closeParen < 0 {
+			i++
+			continue
+		}
+		collectInlineMarkdownLinkDests(s[i+1:closeBracket], dests)
+		*dests = append(*dests, s[closeBracket+2:closeParen])
+		i = closeParen + 1
+	}
+}
+
+func isMarkdownAlnum(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsNumber(r)
+}
+
+func appendHeadingVisibleText(out *strings.Builder, raw string, dests *[]string) {
+	i := 0
+	for i < len(raw) {
+		if raw[i] == '\\' && i+1 < len(raw) {
+			out.WriteByte(raw[i+1])
+			i += 2
+			continue
+		}
+		if raw[i] == '`' {
+			tickLen := 0
+			for i+tickLen < len(raw) && raw[i+tickLen] == '`' {
+				tickLen++
+			}
+			j := i + tickLen
+			closeIdx := -1
+			for j < len(raw) {
+				if raw[j] != '`' {
+					j++
+					continue
+				}
+				run := 0
+				for j+run < len(raw) && raw[j+run] == '`' {
+					run++
+				}
+				if run == tickLen {
+					closeIdx = j
+					break
+				}
+				j += run
+			}
+			if closeIdx >= 0 {
+				out.WriteString(raw[i+tickLen : closeIdx])
+				i = closeIdx + tickLen
+				continue
+			}
+			i += tickLen
+			continue
+		}
+		if raw[i] == '[' {
+			closeBracket := findMarkdownCloseBracket(raw, i)
+			if closeBracket >= 0 && closeBracket+1 < len(raw) && raw[closeBracket+1] == '(' {
+				closeParen := findMarkdownCloseParen(raw, closeBracket+1)
+				if closeParen >= 0 {
+					appendHeadingVisibleText(out, raw[i+1:closeBracket], dests)
+					*dests = append(*dests, raw[closeBracket+2:closeParen])
+					i = closeParen + 1
+					continue
+				}
+			}
+		}
+		if raw[i] == '*' {
+			i++
+			continue
+		}
+		if raw[i] == '_' {
+			uLen := 0
+			for i+uLen < len(raw) && raw[i+uLen] == '_' {
+				uLen++
+			}
+			prevAlnum := false
+			if i > 0 {
+				pr, _ := utf8.DecodeLastRuneInString(raw[:i])
+				prevAlnum = isMarkdownAlnum(pr)
+			}
+			nextAlnum := false
+			if i+uLen < len(raw) {
+				nr, _ := utf8.DecodeRuneInString(raw[i+uLen:])
+				nextAlnum = isMarkdownAlnum(nr)
+			}
+			if prevAlnum && nextAlnum {
+				for range uLen {
+					out.WriteByte('_')
+				}
+			}
+			i += uLen
+			continue
+		}
+		r, w := utf8.DecodeRuneInString(raw[i:])
+		out.WriteRune(r)
+		i += w
+	}
+}
+
+func githubHeadingSlug(raw string, dests *[]string) string {
+	var visible strings.Builder
+	appendHeadingVisibleText(&visible, raw, dests)
+	var slug strings.Builder
+	for _, r := range visible.String() {
+		r = unicode.ToLower(r)
+		switch {
+		case r == ' ':
+			slug.WriteByte('-')
+		case r == '-' || r == '_' || unicode.IsLetter(r) || unicode.IsNumber(r):
+			slug.WriteRune(r)
+		}
+	}
+	return slug.String()
+}
+
+func parseMarkdownRefLinkDef(rest string) (string, bool) {
+	if len(rest) < 3 || rest[0] != '[' {
+		return "", false
+	}
+	closeIdx := -1
+	j := 1
+	for j < len(rest) {
+		if rest[j] == '\\' {
+			j += 2
+			continue
+		}
+		if rest[j] == '[' {
+			return "", false
+		}
+		if rest[j] == ']' {
+			closeIdx = j
+			break
+		}
+		j++
+	}
+	if closeIdx <= 1 || closeIdx+1 >= len(rest) || rest[closeIdx+1] != ':' {
+		return "", false
+	}
+	if strings.TrimSpace(rest[1:closeIdx]) == "" {
+		return "", false
+	}
+	return strings.TrimSpace(rest[closeIdx+2:]), true
+}
+
+func indexMarkdownDoc(where, text string) (indexedMarkdownDoc, error) {
+	doc := indexedMarkdownDoc{
+		headings: make(map[string]bool),
+	}
+	slugCounts := make(map[string]int)
+	var paraLines []string
+	flushPara := func() {
+		if len(paraLines) == 0 {
+			return
+		}
+		chunk := stripMarkdownCodeSpans(strings.Join(paraLines, "\n"))
+		paraLines = paraLines[:0]
+		collectInlineMarkdownLinkDests(chunk, &doc.rawDests)
+	}
+
+	inFence := false
+	var fenceChar byte
+	fenceLen := 0
+
+	for _, rawLine := range strings.Split(text, "\n") {
+		line := strings.TrimRight(rawLine, "\r")
+		rest, okIndent := trimMarkdownBlockIndent(line)
+		if inFence {
+			if okIndent && len(rest) >= fenceLen && rest[0] == fenceChar {
+				n := 0
+				for n < len(rest) && rest[n] == fenceChar {
+					n++
+				}
+				if n >= fenceLen && strings.TrimLeft(rest[n:], " \t") == "" {
+					inFence = false
+					fenceChar = 0
+					fenceLen = 0
+				}
+			}
+			continue
+		}
+		if okIndent && len(rest) >= 3 && (rest[0] == '`' || rest[0] == '~') {
+			ch := rest[0]
+			n := 0
+			for n < len(rest) && rest[n] == ch {
+				n++
+			}
+			if n >= 3 && (ch == '~' || !strings.ContainsRune(rest[n:], '`')) {
+				flushPara()
+				inFence = true
+				fenceChar = ch
+				fenceLen = n
+				continue
+			}
+		}
+		if strings.TrimSpace(line) == "" {
+			flushPara()
+			continue
+		}
+		if okIndent && len(rest) > 0 && rest[0] == '#' {
+			hashes := 0
+			for hashes < len(rest) && rest[hashes] == '#' {
+				hashes++
+			}
+			if hashes <= 6 && (hashes == len(rest) || rest[hashes] == ' ' || rest[hashes] == '\t') {
+				flushPara()
+				headingRaw := strings.TrimSpace(rest[hashes:])
+				withoutHashes := strings.TrimRight(headingRaw, "#")
+				if withoutHashes == "" || strings.HasSuffix(withoutHashes, " ") || strings.HasSuffix(withoutHashes, "\t") {
+					headingRaw = strings.TrimSpace(withoutHashes)
+				}
+				baseSlug := githubHeadingSlug(headingRaw, &doc.rawDests)
+				if baseSlug != "" {
+					n := slugCounts[baseSlug]
+					slugCounts[baseSlug] = n + 1
+					slug := baseSlug
+					if n > 0 {
+						slug = baseSlug + "-" + strconv.Itoa(n)
+					}
+					doc.headings[slug] = true
+				}
+				continue
+			}
+		}
+		if okIndent {
+			if rawDest, isRef := parseMarkdownRefLinkDef(rest); isRef {
+				flushPara()
+				doc.rawDests = append(doc.rawDests, rawDest)
+				continue
+			}
+		}
+		paraLines = append(paraLines, line)
+	}
+	if inFence {
+		return indexedMarkdownDoc{}, fmt.Errorf("hygiene: %s contains unclosed code fence", where)
+	}
+	flushPara()
+	return doc, nil
+}
+
+func normalizeMarkdownLinkDest(raw string) string {
+	d := strings.TrimSpace(raw)
+	if len(d) >= 2 && (d[len(d)-1] == '"' || d[len(d)-1] == '\'') {
+		q := d[len(d)-1]
+		for i := len(d) - 2; i >= 1; i-- {
+			if d[i] == q && (d[i-1] == ' ' || d[i-1] == '\t' || d[i-1] == '\n') {
+				d = strings.TrimSpace(d[:i])
+				break
+			}
+		}
+	}
+	if len(d) >= 2 && d[0] == '<' && d[len(d)-1] == '>' {
+		d = strings.TrimSpace(d[1 : len(d)-1])
+	}
+	return d
+}
+
+func validateMarkdownDocLinks(where, baseDir string, rawDests []string, corpusTargets map[string]map[string]bool) error {
+	for _, rawDest := range rawDests {
+		dest := normalizeMarkdownLinkDest(rawDest)
+		if dest == "" {
+			return fmt.Errorf("hygiene: %s contains empty markdown link target", where)
+		}
+		if strings.HasPrefix(dest, "http://") ||
+			strings.HasPrefix(dest, "https://") ||
+			strings.HasPrefix(dest, "mailto:") {
+			continue
+		}
+		if strings.HasPrefix(dest, "#") {
+			if !corpusTargets[where][dest[1:]] {
+				return fmt.Errorf("hygiene: %s contains broken markdown heading anchor %q", where, dest)
+			}
+			continue
+		}
+		relPath, frag, hasFrag := strings.Cut(dest, "#")
+		if strings.HasPrefix(relPath, "/") || strings.HasSuffix(relPath, "/") {
+			return fmt.Errorf("hygiene: %s contains broken relative markdown link %q", where, dest)
+		}
+		resolved := path.Clean(path.Join(baseDir, relPath))
+		targetHeadings, exists := corpusTargets[resolved]
+		if !exists {
+			return fmt.Errorf("hygiene: %s contains broken relative markdown link %q", where, dest)
+		}
+		if hasFrag && !targetHeadings[frag] {
+			return fmt.Errorf("hygiene: %s contains broken markdown heading anchor %q", where, dest)
+		}
+	}
+	return nil
+}
+
 func typeHasExportedDocMember(t types.Type, member string) bool {
 	named, ok := t.(*types.Named)
 	if !ok || named.Obj() == nil || !named.Obj().Exported() {
@@ -6586,7 +7050,7 @@ func auditCorpusDocumentationAndHygiene(
 		}
 	}
 
-	// 2. README.md and docs/specs/*.md Markdown hygiene.
+	// 2. README.md, docs/*.md, and docs/specs/*.md Markdown hygiene and relative link targets.
 	if strings.TrimSpace(corpus.readmeText) == "" {
 		return fmt.Errorf("hygiene: README.md must not be empty")
 	}
@@ -6595,6 +7059,27 @@ func auditCorpusDocumentationAndHygiene(
 	}
 	if strings.Contains(corpus.readmeText, "REQ-") {
 		return fmt.Errorf("hygiene: README.md contains forbidden REQ-* citation")
+	}
+	if len(corpus.userDocs) == 0 {
+		return fmt.Errorf("hygiene: docs/*.md must not be empty")
+	}
+	userDocNames := make([]string, 0, len(corpus.userDocs))
+	for name := range corpus.userDocs {
+		userDocNames = append(userDocNames, name)
+	}
+	slices.Sort(userDocNames)
+	for _, docName := range userDocNames {
+		docText := corpus.userDocs[docName]
+		where := "docs/" + docName
+		if strings.TrimSpace(docText) == "" {
+			return fmt.Errorf("hygiene: %s must not be empty", where)
+		}
+		if err := auditProseHygiene(where, docText); err != nil {
+			return err
+		}
+		if strings.Contains(docText, "REQ-") {
+			return fmt.Errorf("hygiene: %s contains forbidden REQ-* citation", where)
+		}
 	}
 	if len(corpus.specDocs) == 0 {
 		return fmt.Errorf("hygiene: docs/specs/*.md must not be empty")
@@ -6617,6 +7102,37 @@ func auditCorpusDocumentationAndHygiene(
 			if strings.Contains(line, "REQ-") && !hasCanonicalSpecReqHeader(line) {
 				return fmt.Errorf("hygiene: %s:%d contains inline or non-canonical REQ-* reference", where, lineNo+1)
 			}
+		}
+	}
+	type markdownCorpusEntry struct {
+		where   string
+		baseDir string
+		text    string
+		indexed indexedMarkdownDoc
+	}
+	mdDocs := make([]markdownCorpusEntry, 0, 1+len(userDocNames)+len(specNames))
+	mdDocs = append(mdDocs, markdownCorpusEntry{where: "README.md", baseDir: ".", text: corpus.readmeText})
+	for _, docName := range userDocNames {
+		mdDocs = append(mdDocs, markdownCorpusEntry{where: "docs/" + docName, baseDir: "docs", text: corpus.userDocs[docName]})
+	}
+	for _, specName := range specNames {
+		mdDocs = append(mdDocs, markdownCorpusEntry{where: "docs/specs/" + specName, baseDir: "docs/specs", text: corpus.specDocs[specName]})
+	}
+	corpusTargets := make(map[string]map[string]bool, 1+len(mdDocs))
+	if strings.TrimSpace(corpus.license) != "" {
+		corpusTargets["LICENSE"] = nil
+	}
+	for i := range mdDocs {
+		idx, err := indexMarkdownDoc(mdDocs[i].where, mdDocs[i].text)
+		if err != nil {
+			return err
+		}
+		mdDocs[i].indexed = idx
+		corpusTargets[mdDocs[i].where] = idx.headings
+	}
+	for i := range mdDocs {
+		if err := validateMarkdownDocLinks(mdDocs[i].where, mdDocs[i].baseDir, mdDocs[i].indexed.rawDests, corpusTargets); err != nil {
+			return err
 		}
 	}
 
@@ -7007,6 +7523,10 @@ func TestModuleArchitecturePurityScopeAndStratificationAnalyzers(t *testing.T) {
 		ap.xtestFiles = map[string]*ast.File{
 			"example_test.go": parseSynthetic("assay_test", "import \"fmt\"\nfunc ExampleCheck() {\n\tfmt.Println(\"ok\")\n\t// Output:\n\t// ok\n}\nfunc ExampleBool() {\n\tfmt.Println(\"true\")\n\t// Output:\n\t// true\n}\n"),
 		}
+		miniBase.readmeText = "# assay\n\nMinimal valid README linking [Guide](docs/mental-model.md), [Specs](docs/specs/README.md), and [License](LICENSE).\n"
+		miniBase.userDocs = map[string]string{
+			"mental-model.md": "# Guide Stub\n\nMinimal valid user guide referencing [Overview](../README.md), [Section](#guide-stub), and `fn[T](x)`.\n",
+		}
 		miniBase.specDocs = map[string]string{
 			"README.md": "# Spec Stub\n\n**REQ-stub-control** (Spec): Minimal valid control.\n",
 		}
@@ -7015,7 +7535,7 @@ func TestModuleArchitecturePurityScopeAndStratificationAnalyzers(t *testing.T) {
 		t.Fatalf("minimal valid control corpus failed auditModuleCorpus: %v", err)
 	}
 
-	seenFaultNames := make(map[string]bool, 199)
+	seenFaultNames := make(map[string]bool, 205)
 	recordFaultName := func(name string) {
 		t.Helper()
 		if seenFaultNames[name] {
@@ -7911,10 +8431,35 @@ func ExampleEqual() {
 		{"go_comment_req_leak", "forbidden REQ-* citation", func(c *moduleCorpusSnapshot) {
 			c.pkgs[irPkgPath].testFiles["ir_laws_test.go"] = parseSynthetic("ir", "// leaks REQ-arch-scope\n")
 		}},
+		{"readme_empty", "README.md must not be empty", func(c *moduleCorpusSnapshot) { c.readmeText = "   \n" }},
 		{"readme_req_leak", "README.md contains forbidden REQ-* citation", func(c *moduleCorpusSnapshot) { c.readmeText += "\nImplements REQ-arch-scope.\n" }},
 		{"readme_semicolon", "README.md contains forbidden semicolon", func(c *moduleCorpusSnapshot) { c.readmeText += "\nFirst clause; second clause.\n" }},
+		{"readme_broken_relative_link", "README.md contains broken relative markdown link \"docs/no-such-guide.md\"", func(c *moduleCorpusSnapshot) { c.readmeText += "\nSee [Missing](docs/no-such-guide.md).\n" }},
+		{"user_docs_missing", "docs/*.md must not be empty", func(c *moduleCorpusSnapshot) { c.userDocs = nil }},
+		{"user_doc_empty", "docs/mental-model.md must not be empty", func(c *moduleCorpusSnapshot) { c.userDocs["mental-model.md"] = "   \n" }},
+		{"user_doc_req_leak", "docs/mental-model.md contains forbidden REQ-* citation", func(c *moduleCorpusSnapshot) { c.userDocs["mental-model.md"] += "\nLeaks REQ-arch-scope.\n" }},
+		{"user_doc_semicolon", "docs/mental-model.md contains forbidden semicolon", func(c *moduleCorpusSnapshot) { c.userDocs["mental-model.md"] += "\nBad; semicolon.\n" }},
+		{"user_doc_emdash", "em-dash (U+2014)", func(c *moduleCorpusSnapshot) { c.userDocs["mental-model.md"] += "\nBad \u2014 dash.\n" }},
+		{"markdown_unclosed_fence", "docs/mental-model.md contains unclosed code fence", func(c *moduleCorpusSnapshot) { c.userDocs["mental-model.md"] += "\n```go\nfunc f() {}\n" }},
+		{"markdown_empty_link_target", "docs/mental-model.md contains empty markdown link target", func(c *moduleCorpusSnapshot) { c.userDocs["mental-model.md"] += "\nSee [Empty]().\n" }},
+		{"markdown_empty_same_file_anchor", "broken markdown heading anchor \"#\"", func(c *moduleCorpusSnapshot) { c.userDocs["mental-model.md"] += "\nSee [Bad](#).\n" }},
+		{"markdown_broken_same_file_anchor", "broken markdown heading anchor \"#no-such-heading\"", func(c *moduleCorpusSnapshot) { c.userDocs["mental-model.md"] += "\nSee [Bad](#no-such-heading).\n" }},
+		{"markdown_broken_cross_file_anchor", "broken markdown heading anchor \"docs/mental-model.md#no-such-heading\"", func(c *moduleCorpusSnapshot) { c.readmeText += "\nSee [Bad](docs/mental-model.md#no-such-heading).\n" }},
+		{"markdown_non_markdown_file_anchor", "broken markdown heading anchor \"LICENSE#section\"", func(c *moduleCorpusSnapshot) { c.readmeText += "\nSee [Bad](LICENSE#section).\n" }},
+		{"markdown_broken_relative_link", "broken relative markdown link \"missing.md\"", func(c *moduleCorpusSnapshot) { c.userDocs["mental-model.md"] += "\nSee [Missing](missing.md).\n" }},
+		{"markdown_broken_multiline_link", "broken relative markdown link \"missing.md\"", func(c *moduleCorpusSnapshot) {
+			c.userDocs["mental-model.md"] += "\nSee [Wrapped\nLabel](missing.md).\n"
+		}},
+		{"markdown_broken_ref_link", "broken relative markdown link \"missing.md\"", func(c *moduleCorpusSnapshot) { c.userDocs["mental-model.md"] += "\n[ref]: missing.md\n" }},
+		{"markdown_broken_root_escape_link", "broken relative markdown link \"../../outside.md\"", func(c *moduleCorpusSnapshot) { c.userDocs["mental-model.md"] += "\nSee [Escape](../../outside.md).\n" }},
+		{"markdown_leading_slash_link", "broken relative markdown link \"/README.md\"", func(c *moduleCorpusSnapshot) { c.userDocs["mental-model.md"] += "\nSee [Root](/README.md).\n" }},
+		{"markdown_trailing_slash_link", "broken relative markdown link \"docs/\"", func(c *moduleCorpusSnapshot) { c.readmeText += "\nSee [Dir](docs/).\n" }},
+		{"markdown_trailing_slash_existing_file_link", "broken relative markdown link \"README.md/\"", func(c *moduleCorpusSnapshot) { c.readmeText += "\nSee [FileSlash](README.md/).\n" }},
+		{"spec_docs_missing", "docs/specs/*.md must not be empty", func(c *moduleCorpusSnapshot) { c.specDocs = nil }},
+		{"spec_doc_empty", "docs/specs/README.md must not be empty", func(c *moduleCorpusSnapshot) { c.specDocs["README.md"] = "   \n" }},
 		{"spec_inline_req_leak", "inline or non-canonical REQ-* reference", func(c *moduleCorpusSnapshot) { c.specDocs["README.md"] += "\nSee REQ-arch-packages for details.\n" }},
 		{"spec_emdash", "em-dash (U+2014)", func(c *moduleCorpusSnapshot) { c.specDocs["README.md"] += "\nBad \u2014 dash.\n" }},
+		{"spec_broken_relative_link", "docs/specs/README.md contains broken relative markdown link \"no-such-spec.md\"", func(c *moduleCorpusSnapshot) { c.specDocs["README.md"] += "\nSee [Missing](no-such-spec.md).\n" }},
 		{"law_example_references_sibling_xtest_helper", "references sibling xtest symbol siblingLawHelper", func(c *moduleCorpusSnapshot) {
 			c.pkgs[lawPkgPath].xtestFiles["law_models_test.go"] = parseSynthetic("law_test", "func siblingLawHelper() {}\n")
 			mut := strings.Replace(validLawExampleBody, "diff := law.Equal[int]()", "siblingLawHelper()\n\tdiff := law.Equal[int]()", 1)
@@ -7990,6 +8535,14 @@ type ExportedHolder struct {
 	*ExportedBase
 }
 `)
+		docValid.userDocs["mental-model.md"] += "\n## Repeated Heading ##\n\n## Repeated Heading\n\n" +
+			"## Heading `code_id` [Specs](specs/README.md) *Bold* _Em_ foo_bar\n\n" +
+			"See [Dup1](#repeated-heading-1), [Complex](#heading-code_id-specs-bold-em-foo_bar),\n" +
+			"[Wrapped\nGuide](<../README.md#assay> \"Overview Guide\"),\n" +
+			"[PlainHTTP](http://example.com), [Mail](mailto:dev@example.com), and\n" +
+			"[ExtQuery](https://example.com/wiki/Go_(lang)?q=[a](missing.md)).\n\n" +
+			"[ref-ok]: ../LICENSE 'Apache 2.0'\n\n" +
+			"~~~text\n\t~~~\n[IgnoredInsideFence](no-such-file.md)\n~~~\n"
 		if err := auditDocOnly(docValid); err != nil {
 			t.Fatalf("valid grouped-const and embedded-star-field doc control failed: %v", err)
 		}
@@ -8024,8 +8577,8 @@ type ExportedHolder struct {
 			t.Fatalf("%s: doc analyzer error = %q, missing expected %q", tc.name, err.Error(), tc.wantSub)
 		}
 	}
-	if len(seenFaultNames) != 199 {
-		t.Fatalf("analyzer fault matrix executed %d vectors, want exact 199", len(seenFaultNames))
+	if len(seenFaultNames) != 222 {
+		t.Fatalf("analyzer fault matrix executed %d vectors, want exact 222", len(seenFaultNames))
 	}
 }
 

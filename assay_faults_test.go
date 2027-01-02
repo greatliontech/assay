@@ -1940,7 +1940,10 @@ func TestHealthCheckCoverageGateAndStrictReplayFaultMatrix(t *testing.T) {
 	})
 	sMisName := newSpyTB(t, "ReplayTarget")
 	stMis1 := runReplayTarget(sMisName, func(at *T) { _ = intG.Draw(at, "x") }, tokWrongName)
-	sMisName.requireFail(t, spyFailReplayTargetMismatch, "enclosing hash", "go test -run '^TestOther$/^Case\\+1$'")
+	errMisName := sMisName.requireFail(t, spyFailReplayTargetMismatch, "enclosing hash", ", run with: go test -run '^TestOther$/^Case\\+1$'")
+	if strings.Contains(errMisName, ";") {
+		t.Fatalf("target mismatch rendered semicolon:\n%s", errMisName)
+	}
 	if stMis1.Checks != 0 {
 		t.Fatalf("target mismatch ran %d checks", stMis1.Checks)
 	}
@@ -1961,7 +1964,10 @@ func TestHealthCheckCoverageGateAndStrictReplayFaultMatrix(t *testing.T) {
 	})
 	sMisSame := newSpyTB(t, "ReplayTarget")
 	_ = runReplayTarget(sMisSame, func(at *T) { _ = intG.Draw(at, "x") }, tokSameNameWrongHash)
-	sMisSame.requireFail(t, spyFailReplayTargetMismatch, `(test "ReplayTarget")`, "go test -run '^ReplayTarget$'", subtestIsolationHint)
+	errMisSame := sMisSame.requireFail(t, spyFailReplayTargetMismatch, `(test "ReplayTarget")`, ", run with: go test -run '^ReplayTarget$'", subtestIsolationHint)
+	if strings.Contains(errMisSame, ";") {
+		t.Fatalf("same-name target mismatch rendered semicolon:\n%s", errMisSame)
+	}
 
 	tokEmptyNameWrongHash := ir.EncodeToken(ir.Token{
 		Target: ir.TargetID{EnclosingFuncHash: 0xdeadbeef, TestName: ""},

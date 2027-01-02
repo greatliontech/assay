@@ -702,7 +702,7 @@ func Slice[E any](elem *Gen[E], min, max int, opts ...LenOption) *Gen[[]E] {
 }
 
 // DepSlice returns a dependent slice generator with length in [min, max] where
-// each element is drawn by elemFn(t, prefix) given the capacity-clamped prefix
+// each element is drawn by elemFn(at, prefix) given the capacity-clamped prefix
 // of previously drawn elements. Placing unconditional draws before
 // len(prefix) > 0 conditional draws inside elemFn and giving each [Gen.Draw]
 // call a distinct label keeps per-element draw frames aligned when shrinking

@@ -269,10 +269,10 @@ func ExampleTargetAs() {
 		}
 		return nil
 	}
-	epGen := assay.Custom(func(t *assay.T) endpoint {
+	epGen := assay.Custom(func(at *assay.T) endpoint {
 		return endpoint{
-			Host: assay.String(1, 10, assay.RuneRange('a', 'z')).Draw(t, "host"),
-			Port: assay.Range(1, 65535).Draw(t, "port"),
+			Host: assay.String(1, 10, assay.RuneRange('a', 'z')).Draw(at, "host"),
+			Port: assay.Range(1, 65535).Draw(at, "port"),
 		}
 	})
 	portDiff := func(got, want *examplePortError) string {
@@ -449,10 +449,10 @@ func ExampleBijectionCanonical() {
 			return coord{Row: r, Col: c}, nil
 		},
 	}
-	coordGen := assay.Custom(func(t *assay.T) coord {
+	coordGen := assay.Custom(func(at *assay.T) coord {
 		return coord{
-			Row: assay.Range(0, 99).Draw(t, "row"),
-			Col: assay.Range(0, 99).Draw(t, "col"),
+			Row: assay.Range(0, 99).Draw(at, "row"),
+			Col: assay.Range(0, 99).Draw(at, "col"),
 		}
 	})
 	probeGen := assay.OneOf(
@@ -625,10 +625,10 @@ func ExampleTotalOrder() {
 		major int
 		minor int
 	}
-	verGen := assay.Custom(func(t *assay.T) version {
+	verGen := assay.Custom(func(at *assay.T) version {
 		return version{
-			major: assay.Range(0, 5).Draw(t, "major"),
-			minor: assay.Range(0, 5).Draw(t, "minor"),
+			major: assay.Range(0, 5).Draw(at, "major"),
+			minor: assay.Range(0, 5).Draw(at, "minor"),
 		}
 	})
 	cmpVersion := func(a, b version) int {
@@ -681,10 +681,10 @@ func ExamplePureFault() {
 		}
 		return nil
 	}
-	ruleGen := assay.Custom(func(t *assay.T) routeRule {
+	ruleGen := assay.Custom(func(at *assay.T) routeRule {
 		return routeRule{
-			Path:    "/" + assay.String(1, 8, assay.RuneRange('a', 'z')).Draw(t, "seg"),
-			Retries: assay.Range(0, 5).Draw(t, "retries"),
+			Path:    "/" + assay.String(1, 8, assay.RuneRange('a', 'z')).Draw(at, "seg"),
+			Retries: assay.Range(0, 5).Draw(at, "retries"),
 		}
 	})
 
@@ -738,10 +738,10 @@ func ExamplePureFaultFn() {
 		}
 		return nil
 	}
-	epGen := assay.Custom(func(t *assay.T) endpoint {
+	epGen := assay.Custom(func(at *assay.T) endpoint {
 		return endpoint{
-			Host: assay.String(1, 10, assay.RuneRange('a', 'z')).Draw(t, "host"),
-			Port: assay.Range(1, 65535).Draw(t, "port"),
+			Host: assay.String(1, 10, assay.RuneRange('a', 'z')).Draw(at, "host"),
+			Port: assay.Range(1, 65535).Draw(at, "port"),
 		}
 	})
 	portErrDiff := law.ErrAs(func(got, want *examplePortError) string {
@@ -806,11 +806,11 @@ func ExampleSingleFault() {
 		}
 		return nil
 	}
-	cfgGen := assay.Custom(func(t *assay.T) endpointConfig {
+	cfgGen := assay.Custom(func(at *assay.T) endpointConfig {
 		return endpointConfig{
-			Host:       assay.String(1, 12, assay.ASCII()).Draw(t, "host"),
-			Port:       assay.Range(1, 65535).Draw(t, "port"),
-			MaxRetries: assay.Range(0, 5).Draw(t, "max_retries"),
+			Host:       assay.String(1, 12, assay.ASCII()).Draw(at, "host"),
+			Port:       assay.Range(1, 65535).Draw(at, "port"),
+			MaxRetries: assay.Range(0, 5).Draw(at, "max_retries"),
 		}
 	})
 
@@ -826,11 +826,11 @@ func ExampleSingleFault() {
 			}),
 			{
 				Name: "port-out-of-range",
-				Apply: func(t *assay.T, cfg endpointConfig) endpointConfig {
+				Apply: func(at *assay.T, cfg endpointConfig) endpointConfig {
 					cfg.Port = assay.OneOf(
 						assay.Range(-100, 0),
 						assay.Range(65536, 70000),
-					).Draw(t, "bad_port")
+					).Draw(at, "bad_port")
 					return cfg
 				},
 				Want: errInvalidPort,
@@ -876,10 +876,10 @@ func ExampleSingleFault_diagnosticCodes() {
 		}
 		return codes
 	}
-	ruleGen := assay.Custom(func(t *assay.T) ruleSpec {
+	ruleGen := assay.Custom(func(at *assay.T) ruleSpec {
 		return ruleSpec{
-			Name:   assay.String(1, 10, assay.ASCII()).Draw(t, "name"),
-			Weight: assay.Range(1, 100).Draw(t, "weight"),
+			Name:   assay.String(1, 10, assay.ASCII()).Draw(at, "name"),
+			Weight: assay.Range(1, 100).Draw(at, "weight"),
 		}
 	})
 
@@ -895,8 +895,8 @@ func ExampleSingleFault_diagnosticCodes() {
 			}),
 			{
 				Name: "non-positive-weight",
-				Apply: func(t *assay.T, r ruleSpec) ruleSpec {
-					r.Weight = assay.Range(-20, 0).Draw(t, "bad_weight")
+				Apply: func(at *assay.T, r ruleSpec) ruleSpec {
+					r.Weight = assay.Range(-20, 0).Draw(at, "bad_weight")
 					return r
 				},
 				Want: []string{"E_NON_POSITIVE_WEIGHT"},

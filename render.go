@@ -94,7 +94,7 @@ func renderReplayTargetMismatch(want, got ir.TargetID) string {
 		}
 	}
 	if runFlag := ir.FormatGoTestRunFlag(want.TestName); runFlag != "" {
-		b.WriteString("; run with: go test ")
+		b.WriteString(", run with: go test ")
 		b.WriteString(runFlag)
 	}
 	if want.TestName == got.TestName {
@@ -185,7 +185,7 @@ func (env *runnerEnv) renderFinalFailure(tr *trialResult, onFailureOutputs []str
 	var b strings.Builder
 	b.WriteString("assay: property failed")
 	if !isReplay {
-		fmt.Fprintf(&b, " (failed on check #%d, shrunk in %d trials; seed=%d)", checkNum, shrinkTrials, env.cfg.seed)
+		fmt.Fprintf(&b, " (failed on check #%d, shrunk in %d trials, seed=%d)", checkNum, shrinkTrials, env.cfg.seed)
 	}
 	if tr.displaySite != "" {
 		b.WriteString(" at ")

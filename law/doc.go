@@ -123,7 +123,7 @@
 // resolves the expected target outcome from static Fault.Want or dynamic
 // Fault.WantFn inside [assay.T.WithoutDraws] (failing immediately if
 // diff(clean, want) == "" on a dynamic Fault.WantFn target), evaluates
-// got := eval(t, faulted) inside [assay.T.WithoutDraws], and checks with
+// got := eval(at, faulted) inside [assay.T.WithoutDraws], and checks with
 // distinct failure verdicts that diff(got, want) == "" first (attributing
 // mismatches where diff(got, clean) == "" to the clean-baseline match verdict
 // and other mismatches to outcome mismatch) followed by optional Fault.Post

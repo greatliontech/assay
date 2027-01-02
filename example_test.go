@@ -140,15 +140,15 @@ func ExampleCheck() {
 	tb := newExampleTB("ExampleCheck")
 	defer tb.close()
 
-	stats := assay.Check(tb, func(t *assay.T) {
-		xs := assay.Slice(assay.Range(-100, 100), 0, 16).Draw(t, "xs")
-		t.Classify("empty", len(xs) == 0)
+	stats := assay.Check(tb, func(at *assay.T) {
+		xs := assay.Slice(assay.Range(-100, 100), 0, 16).Draw(at, "xs")
+		at.Classify("empty", len(xs) == 0)
 
 		got := slices.Clone(xs)
 		slices.Reverse(got)
 		slices.Reverse(got)
 		if !slices.Equal(got, xs) {
-			t.Fatalf("double reverse changed %v to %v", xs, got)
+			at.Fatalf("double reverse changed %v to %v", xs, got)
 		}
 	}, assay.WithChecks(50), assay.WithSeed(1), assay.WithEnv(nil), assay.RequireReached("empty"))
 
@@ -163,11 +163,11 @@ func ExampleMustExhaust() {
 	defer tb.close()
 
 	seen := 0
-	stats := assay.Check(tb, func(t *assay.T) {
-		a := assay.Bool().Draw(t, "a")
-		b := assay.Range(0, 2).Draw(t, "b")
+	stats := assay.Check(tb, func(at *assay.T) {
+		a := assay.Bool().Draw(at, "a")
+		b := assay.Range(0, 2).Draw(at, "b")
 		if b < 0 || b > 2 {
-			t.Fatalf("out of range: a=%v b=%d", a, b)
+			at.Fatalf("out of range: a=%v b=%d", a, b)
 		}
 		seen++
 	}, assay.MustExhaust(10), assay.WithEnv(nil))
@@ -187,17 +187,17 @@ func ExampleOneOf() {
 		func(self *assay.Gen[int]) *assay.Gen[int] {
 			return assay.OneOf(
 				assay.Map(self, func(v int) int { return v }),
-				assay.Custom(func(t *assay.T) int {
-					return self.Draw(t, "left") + self.Draw(t, "right")
+				assay.Custom(func(at *assay.T) int {
+					return self.Draw(at, "left") + self.Draw(at, "right")
 				}),
 			)
 		},
 	)
 
-	stats := assay.Check(tb, func(t *assay.T) {
-		leaves := treeGen.Draw(t, "tree")
+	stats := assay.Check(tb, func(at *assay.T) {
+		leaves := treeGen.Draw(at, "tree")
 		if leaves < 1 {
-			t.Fatalf("invalid leaf count %d", leaves)
+			at.Fatalf("invalid leaf count %d", leaves)
 		}
 	}, assay.WithChecks(25), assay.WithSeed(7), assay.WithEnv(nil))
 
@@ -221,10 +221,10 @@ func ExampleWithWeights() {
 			return &intTree{leaf: v}
 		}),
 		func(self *assay.Gen[*intTree]) *assay.Gen[*intTree] {
-			return assay.Custom(func(t *assay.T) *intTree {
+			return assay.Custom(func(at *assay.T) *intTree {
 				return &intTree{
-					left:  self.Draw(t, "left"),
-					right: self.Draw(t, "right"),
+					left:  self.Draw(at, "left"),
+					right: self.Draw(at, "right"),
 				}
 			})
 		},
@@ -233,10 +233,10 @@ func ExampleWithWeights() {
 	)
 
 	containers := 0
-	stats := assay.Check(tb, func(t *assay.T) {
-		root := treeGen.Draw(t, "tree")
+	stats := assay.Check(tb, func(at *assay.T) {
+		root := treeGen.Draw(at, "tree")
 		if root == nil {
-			t.Fatal("nil tree")
+			at.Fatal("nil tree")
 		}
 		if root.left != nil {
 			containers++
@@ -263,10 +263,10 @@ func ExampleWeightedAlt_Pinned() {
 		assay.Alt(2, tag("delete")),
 	)
 
-	stats := assay.Check(tb, func(t *assay.T) {
-		batch := assay.Slice(opGen, 24, 24).Draw(t, "batch")
-		t.Classify("committed", slices.Contains(batch, "commit"))
-		t.Classify("omitted_delete", !slices.Contains(batch, "delete"))
+	stats := assay.Check(tb, func(at *assay.T) {
+		batch := assay.Slice(opGen, 24, 24).Draw(at, "batch")
+		at.Classify("committed", slices.Contains(batch, "commit"))
+		at.Classify("omitted_delete", !slices.Contains(batch, "delete"))
 	}, assay.WithChecks(40), assay.WithSeed(3), assay.WithSwarm(), assay.WithEnv(nil),
 		assay.RequireReached("committed", "omitted_delete"))
 
@@ -283,12 +283,12 @@ func ExampleFraction_Index() {
 	small := []string{"alpha", "beta"}
 	large := []string{"alpha", "beta", "gamma", "delta"}
 
-	stats := assay.Check(tb, func(t *assay.T) {
-		f := assay.Frac().Draw(t, "f")
+	stats := assay.Check(tb, func(at *assay.T) {
+		f := assay.Frac().Draw(at, "f")
 		iSmall := f.Index(len(small))
 		iLarge := f.Index(len(large))
 		if iSmall > iLarge {
-			t.Fatalf("non-monotonic index projection: %d > %d", iSmall, iLarge)
+			at.Fatalf("non-monotonic index projection: %d > %d", iSmall, iLarge)
 		}
 	}, assay.WithChecks(20), assay.WithSeed(1), assay.WithEnv(nil))
 
@@ -304,10 +304,10 @@ func ExamplePermSlice() {
 
 	seen := make(map[string]bool)
 	gen := assay.PermSlice([]string{"a", "b", "c"}, 2, 2)
-	stats := assay.Check(tb, func(t *assay.T) {
-		pair := gen.Draw(t, "pair")
+	stats := assay.Check(tb, func(at *assay.T) {
+		pair := gen.Draw(at, "pair")
 		if len(pair) != 2 || pair[0] == pair[1] {
-			t.Fatalf("expected 2 distinct elements, got %v", pair)
+			at.Fatalf("expected 2 distinct elements, got %v", pair)
 		}
 		seen[pair[0]+pair[1]] = true
 	}, assay.MustExhaust(10), assay.WithEnv(nil))
@@ -335,11 +335,11 @@ func buildStackDriver() (*assay.Driver[[]int, *stackSUT], *assay.InputOp[[]int, 
 			*m = (*m)[:len(*m)-1]
 			return top
 		},
-		func(t *assay.T, s *stackSUT, want int) {
+		func(at *assay.T, s *stackSUT, want int) {
 			got := s.items[len(s.items)-1]
 			s.items = s.items[:len(s.items)-1]
 			if got != want {
-				t.Fatalf("Pop() = %d, want %d", got, want)
+				at.Fatalf("Pop() = %d, want %d", got, want)
 			}
 		},
 	).Pre(func(m *[]int) bool { return len(*m) > 0 })
@@ -351,9 +351,9 @@ func buildStackDriver() (*assay.Driver[[]int, *stackSUT], *assay.InputOp[[]int, 
 	)
 	drv = assay.WithInvariant(drv,
 		func(m *[]int) int { return len(*m) },
-		func(t *assay.T, s *stackSUT, wantLen int) {
+		func(at *assay.T, s *stackSUT, wantLen int) {
 			if len(s.items) != wantLen {
-				t.Fatalf("len = %d, want %d", len(s.items), wantLen)
+				at.Fatalf("len = %d, want %d", len(s.items), wantLen)
 			}
 		},
 	)
@@ -389,10 +389,10 @@ func ExampleDriver_GenPlan() {
 	drv, _, _ := buildStackDriver()
 	planGen := drv.GenPlan(func() []int { return nil })
 
-	stats := assay.Check(tb, func(t *assay.T) {
-		plan := planGen.Draw(t, "plan")
+	stats := assay.Check(tb, func(at *assay.T) {
+		plan := planGen.Draw(at, "plan")
 		sut := &stackSUT{}
-		plan.Run(t, sut)
+		plan.Run(at, sut)
 	}, assay.WithChecks(20), assay.WithSeed(3), assay.WithEnv(nil))
 
 	fmt.Println("failed:", tb.Failed(), "checks:", stats.Checks)
@@ -440,9 +440,9 @@ func ExampleT_TestingTB() {
 
 	distinct := true
 	seen := make(map[string]bool)
-	stats := assay.Check(tb, func(t *assay.T) {
-		name := assay.String(1, 8, assay.ASCII()).Draw(t, "name")
-		dir := makeExampleTempFixture(t.TestingTB(), name)
+	stats := assay.Check(tb, func(at *assay.T) {
+		name := assay.String(1, 8, assay.ASCII()).Draw(at, "name")
+		dir := makeExampleTempFixture(at.TestingTB(), name)
 		if seen[dir] {
 			distinct = false
 		}

@@ -12,10 +12,11 @@
 //
 // # Running Properties
 //
-// [Check] runs a property function receiving *[T] across generated, exhausted,
+// [Check] runs a property function func(at *[T]) across generated, exhausted,
 // or replayed trials against any [TB] (such as [*testing.T], [*testing.B], or
-// [*testing.F]) and returns a [Stats] summary. Each [Check] or [AssertShrinks]
-// call claims its live [*testing.T] scope for the lifetime of that test or
+// [*testing.F]) and returns a [Stats] summary, naming the trial context at so
+// per-trial calls remain distinct from outer t *[testing.T] subtests. Each
+// [Check] or [AssertShrinks] call claims its live [*testing.T] scope for the lifetime of that test or
 // subtest, panicking on nil or typed-nil t and if called more than once on the
 // same live [*testing.T] or on a tearing-down or completed [*testing.T]. When
 // grouping multiple properties in one test function, wrap every [Check] or
